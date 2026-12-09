@@ -5,11 +5,13 @@ members = ["crates/core", "crates/store", "crates/cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/AryanK1511/tokonomi"
 
 [workspace.dependencies]
+diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
+diesel_migrations = { version = "2.4", default-features = false, features = ["sqlite"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 proptest = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
