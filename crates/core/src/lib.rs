@@ -1,1 +1,3 @@
-//! Core parsing, deduplication, and integer pricing primitives for Tokonomi.
+pub mod model;
+pub mod parsers;
+pub mod pricing;

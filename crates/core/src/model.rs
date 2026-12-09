@@ -1,0 +1,344 @@
+use std::fmt::Write as _;
+use std::str::FromStr;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    ClaudeCode,
+    Codex,
+    Antigravity,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[error("unknown tool: {0}")]
+pub struct ParseToolError(pub String);
+
+impl Tool {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+impl FromStr for Tool {
+    type Err = ParseToolError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "claude_code" | "claude-code" | "claude" => Ok(Self::ClaudeCode),
+            "codex" | "openai_codex" | "openai-codex" => Ok(Self::Codex),
+            "antigravity" | "agy" => Ok(Self::Antigravity),
+            _ => Err(ParseToolError(s.to_owned())),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TokenCounts {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub thinking_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_5m_tokens: u64,
+    pub cache_write_1h_tokens: u64,
+}
+
+impl TokenCounts {
+    pub fn total(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.thinking_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_5m_tokens)
+            .saturating_add(self.cache_write_1h_tokens)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.thinking_tokens == 0
+            && self.cache_read_tokens == 0
+            && self.cache_write_5m_tokens == 0
+            && self.cache_write_1h_tokens == 0
+    }
+
+    pub fn max_with(&self, other: &Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.max(other.input_tokens),
+            output_tokens: self.output_tokens.max(other.output_tokens),
+            thinking_tokens: self.thinking_tokens.max(other.thinking_tokens),
+            cache_read_tokens: self.cache_read_tokens.max(other.cache_read_tokens),
+            cache_write_5m_tokens: self.cache_write_5m_tokens.max(other.cache_write_5m_tokens),
+            cache_write_1h_tokens: self.cache_write_1h_tokens.max(other.cache_write_1h_tokens),
+        }
+    }
+
+    pub fn saturating_add(&self, other: &Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_add(other.input_tokens),
+            output_tokens: self.output_tokens.saturating_add(other.output_tokens),
+            thinking_tokens: self.thinking_tokens.saturating_add(other.thinking_tokens),
+            cache_read_tokens: self
+                .cache_read_tokens
+                .saturating_add(other.cache_read_tokens),
+            cache_write_5m_tokens: self
+                .cache_write_5m_tokens
+                .saturating_add(other.cache_write_5m_tokens),
+            cache_write_1h_tokens: self
+                .cache_write_1h_tokens
+                .saturating_add(other.cache_write_1h_tokens),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UsageEvent {
+    pub event_id: String,
+    pub tool: Tool,
+    pub model: String,
+    pub session_id: String,
+    pub is_subagent: bool,
+    pub subagent_id: Option<String>,
+    pub timestamp: DateTime<Utc>,
+    pub tokens: TokenCounts,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ParseWarning {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParseOutput<C = ()> {
+    pub events: Vec<UsageEvent>,
+    pub warnings: Vec<ParseWarning>,
+    pub next_offset: u64,
+    pub checkpoint: C,
+}
+
+pub fn compute_event_id(tool: Tool, session_id: &str, native_key: &str) -> String {
+    let tool_id = tool.as_str();
+    let capacity = 24 + tool_id.len() + session_id.len() + native_key.len();
+    let mut payload = Vec::with_capacity(capacity);
+    for field in [tool_id, session_id, native_key] {
+        let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
+        payload.extend_from_slice(&len.to_be_bytes());
+        payload.extend_from_slice(field.as_bytes());
+    }
+    sha256_hex(&payload)
+}
+
+fn is_known_value(value: &str) -> bool {
+    !value.is_empty() && !value.eq_ignore_ascii_case("unknown")
+}
+
+fn pick_preferred_string(existing: &str, incoming: &str, incoming_is_newer: bool) -> String {
+    let existing_known = is_known_value(existing);
+    let incoming_known = is_known_value(incoming);
+    if existing_known && !incoming_known {
+        existing.to_owned()
+    } else if (incoming_known && !existing_known) || (incoming_is_newer && !incoming.is_empty()) {
+        incoming.to_owned()
+    } else if !existing.is_empty() {
+        existing.to_owned()
+    } else {
+        incoming.to_owned()
+    }
+}
+
+pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent {
+    let incoming_is_newer = incoming.timestamp >= existing.timestamp;
+    let model = pick_preferred_string(&existing.model, &incoming.model, incoming_is_newer);
+    let session_id = pick_preferred_string(
+        &existing.session_id,
+        &incoming.session_id,
+        incoming_is_newer,
+    );
+    let is_subagent = existing.is_subagent || incoming.is_subagent;
+
+    let existing_sub = existing.subagent_id.as_deref().filter(|s| !s.is_empty());
+    let incoming_sub = incoming.subagent_id.as_deref().filter(|s| !s.is_empty());
+    let subagent_id = match (existing_sub, incoming_sub) {
+        (Some(a), Some(b)) => {
+            if incoming_is_newer {
+                Some(b.to_owned())
+            } else {
+                Some(a.to_owned())
+            }
+        }
+        (Some(a), None) => Some(a.to_owned()),
+        (None, Some(b)) => Some(b.to_owned()),
+        (None, None) => None,
+    };
+
+    UsageEvent {
+        event_id: existing.event_id.clone(),
+        tool: existing.tool,
+        model,
+        session_id,
+        is_subagent,
+        subagent_id,
+        timestamp: existing.timestamp.max(incoming.timestamp),
+        tokens: existing.tokens.max_with(&incoming.tokens),
+    }
+}
+
+pub fn normalize_event(event: UsageEvent) -> Option<UsageEvent> {
+    if event.tokens.is_zero() {
+        None
+    } else {
+        Some(event)
+    }
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    let mut state: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    let bit_len = u64::try_from(data.len())
+        .unwrap_or(u64::MAX)
+        .wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in state {
+        let _ = write!(hex, "{word:08x}");
+    }
+    hex
+}

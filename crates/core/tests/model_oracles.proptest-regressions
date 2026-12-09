@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d9f7ea19e64b17ce7b67dc41ba19cc87b32b7913ba97ffc90e9844e1a7295bfe # shrinks to tokens = TokenCounts { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_5m_tokens: 0, cache_write_1h_tokens: 0 }
+cc 7d59fe59e1dc946e06c784efd15f9ea2de8704c7ebd2b40d7915d22d16fa2f38 # shrinks to tool = ClaudeCode, session = "a", native_key = "_"
+cc 69aca11264bf53a5085b6052965b2b53a3173c067017c8d5a28e7865f4ec5538 # shrinks to t1 = TokenCounts { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_5m_tokens: 0, cache_write_1h_tokens: 0 }, t2 = TokenCounts { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_5m_tokens: 0, cache_write_1h_tokens: 0 }, ts1 = 1700000000, ts2 = 1700000000

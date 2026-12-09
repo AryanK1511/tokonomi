@@ -1,0 +1,254 @@
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::model::{
+    ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
+};
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CodexTotalSnapshot {
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub cache_write_input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CodexCheckpoint {
+    pub session_id: Option<String>,
+    pub active_model: Option<String>,
+    pub is_subagent: bool,
+    pub subagent_id: Option<String>,
+    pub last_total: Option<CodexTotalSnapshot>,
+    pub event_seq: u64,
+}
+
+pub fn is_codex_archived_path(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == "archived_sessions")
+}
+
+fn non_empty_str(val: Option<&Value>) -> Option<&str> {
+    val.and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn extract_subagent_label(subagent_val: &Value) -> Option<String> {
+    match subagent_val {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Object(map) => {
+            if let Some(other) = non_empty_str(map.get("other")) {
+                return Some(other.to_owned());
+            }
+            for (k, v) in map {
+                if let Some(s) = extract_subagent_label(v) {
+                    return Some(s);
+                }
+                if !k.is_empty() {
+                    return Some(k.clone());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn parse_usage_snapshot(val: &Value) -> CodexTotalSnapshot {
+    CodexTotalSnapshot {
+        input_tokens: val.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+        cached_input_tokens: val
+            .get("cached_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_write_input_tokens: val
+            .get("cache_write_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        output_tokens: val
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        reasoning_output_tokens: val
+            .get("reasoning_output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        total_tokens: val.get("total_tokens").and_then(Value::as_u64).unwrap_or(0),
+    }
+}
+
+pub fn parse_codex_bytes(
+    bytes: &[u8],
+    start_offset: u64,
+    mut checkpoint: CodexCheckpoint,
+) -> ParseOutput<CodexCheckpoint> {
+    let start = usize::try_from(start_offset)
+        .unwrap_or(bytes.len())
+        .min(bytes.len());
+    let mut events = Vec::new();
+    let mut warnings = Vec::new();
+
+    let mut cursor = start;
+    let mut line_no: usize = 0;
+
+    while let Some(rel_nl) = bytes[cursor..].iter().position(|&b| b == b'\n') {
+        let line_start = cursor;
+        let line_end = cursor + rel_nl;
+        cursor = line_end + 1;
+        line_no += 1;
+
+        let mut line = &bytes[line_start..line_end];
+        if line.ends_with(b"\r") {
+            line = &line[..line.len() - 1];
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+
+        let value: Value = match serde_json::from_slice(line) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                warnings.push(ParseWarning {
+                    line: Some(line_no),
+                    message: err.to_string(),
+                });
+                continue;
+            }
+        };
+
+        let Some(record_type) = value.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(payload) = value.get("payload") else {
+            continue;
+        };
+
+        match record_type {
+            "session_meta" => {
+                if let Some(sid) = non_empty_str(payload.get("id"))
+                    .or_else(|| non_empty_str(payload.get("session_id")))
+                {
+                    checkpoint.session_id = Some(sid.to_owned());
+                }
+
+                let subagent_field = payload
+                    .get("source")
+                    .and_then(Value::as_object)
+                    .and_then(|obj| obj.get("subagent"))
+                    .filter(|v| !v.is_null());
+                let has_parent = non_empty_str(payload.get("parent_thread_id")).is_some();
+
+                if subagent_field.is_some() || has_parent {
+                    checkpoint.is_subagent = true;
+                    let label = subagent_field
+                        .and_then(extract_subagent_label)
+                        .or_else(|| checkpoint.session_id.clone());
+                    if label.is_some() {
+                        checkpoint.subagent_id = label;
+                    }
+                }
+            }
+            "turn_context" => {
+                let model = non_empty_str(payload.get("model")).or_else(|| {
+                    non_empty_str(
+                        payload
+                            .get("collaboration_mode")
+                            .and_then(|cm| cm.get("settings"))
+                            .and_then(|s| s.get("model")),
+                    )
+                });
+                if let Some(model) = model {
+                    checkpoint.active_model = Some(model.to_owned());
+                }
+            }
+            "event_msg" => {
+                if payload.get("type").and_then(Value::as_str) != Some("token_count") {
+                    continue;
+                }
+                let Some(info) = payload.get("info").filter(|v| v.is_object()) else {
+                    continue;
+                };
+
+                if let Some(total_val) = info.get("total_token_usage").filter(|v| v.is_object()) {
+                    let snapshot = parse_usage_snapshot(total_val);
+                    if checkpoint.last_total == Some(snapshot) {
+                        continue;
+                    }
+                    checkpoint.last_total = Some(snapshot);
+                }
+
+                let Some(last_val) = info.get("last_token_usage").filter(|v| v.is_object()) else {
+                    continue;
+                };
+                let raw = parse_usage_snapshot(last_val);
+                let includes_reasoning = info
+                    .get("last_usage_includes_reasoning")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
+                let output_tokens = if includes_reasoning {
+                    raw.output_tokens
+                        .saturating_sub(raw.reasoning_output_tokens)
+                } else {
+                    raw.output_tokens
+                };
+                let tokens = TokenCounts {
+                    input_tokens: raw.input_tokens.saturating_sub(raw.cached_input_tokens),
+                    output_tokens,
+                    thinking_tokens: raw.reasoning_output_tokens,
+                    cache_read_tokens: raw.cached_input_tokens,
+                    cache_write_5m_tokens: raw.cache_write_input_tokens,
+                    cache_write_1h_tokens: 0,
+                };
+
+                if tokens.is_zero() {
+                    continue;
+                }
+
+                let seq = checkpoint.event_seq;
+                checkpoint.event_seq = checkpoint.event_seq.saturating_add(1);
+
+                let session_id = checkpoint
+                    .session_id
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned());
+                let model = checkpoint
+                    .active_model
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned());
+                let timestamp = value
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map_or(DateTime::UNIX_EPOCH, |dt| dt.with_timezone(&Utc));
+
+                let event = UsageEvent {
+                    event_id: compute_event_id(Tool::Codex, &session_id, &format!("seq:{seq}")),
+                    tool: Tool::Codex,
+                    model,
+                    session_id,
+                    is_subagent: checkpoint.is_subagent,
+                    subagent_id: checkpoint.subagent_id.clone(),
+                    timestamp,
+                    tokens,
+                };
+
+                if let Some(normalized) = normalize_event(event) {
+                    events.push(normalized);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    ParseOutput {
+        events,
+        warnings,
+        next_offset: u64::try_from(cursor).unwrap_or(start_offset),
+        checkpoint,
+    }
+}
