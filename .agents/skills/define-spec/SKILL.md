@@ -15,12 +15,14 @@ Define behavior and locked test oracles before any production code is written.
 ## Workflow
 
 1. **Ground, then grill (no `SPEC.md` edits yet):**
-   - First read `docs/context.md`, `GLOSSARY.md`, `docs/adr/`, `SPEC.md`, and the public API and tests of the crates the feature touches.
-   - Map the feature as a design tree and work it in rounds. Each round asks every decision whose prerequisites are settled; a question that depends on an answer still open waits for a later round. Format each question as `❓ **Q<n>** - **<title>**: <body>`, then `➡️ <recommended answer>` on its own line. Word each question so "yes" accepts the recommendation.
-   - Facts are your job: look them up (dispatch a sub-agent for wide searches) and never ask the user for them. Decisions are the user's: ask and wait.
-   - For each behavior, probe trigger (`When`), state (`While`), config (`Where`), failure (`If ... then`), and bounds, so every rule gets its unwanted-behavior counterpart.
-   - Domain language and decisions: follow [domain.md](domain.md) throughout the session.
-   - Done when no open questions remain and the user confirms shared understanding.
+   - **Ground first.** Read `docs/context.md`, `GLOSSARY.md`, `docs/adr/`, `SPEC.md`, and the public API and tests of the crates the feature touches.
+   - **Grill relentlessly.** Interview the user about every aspect of the feature until you reach a shared understanding. Map it as a design tree and walk down each branch, resolving dependencies between decisions one by one: never ask a question whose answer depends on a decision that is still open.
+   - **One question at a time.** Ask a single question, then stop and wait for the answer before asking the next. Each answer can reshape the next question.
+   - **Always recommend.** Format each question as `❓ **Q<n>** - **<title>**: <body>`, then `➡️ <recommended answer>` on its own line. Word each question so "yes" accepts the recommendation.
+   - **Explore, don't ask.** Facts are your job: if the code, tests, or docs can answer a question, explore them instead of asking (dispatch a sub-agent for wide searches). Only decisions go to the user.
+   - **Probe every behavior.** For each one, cover trigger (`When`), state (`While`), config (`Where`), failure (`If ... then`), and bounds, so every rule gets its unwanted-behavior counterpart.
+   - **Domain language.** Follow [domain.md](domain.md) throughout the session.
+   - **Done** when no open questions remain and the user confirms shared understanding.
 
 2. **Draft `SPEC.md`:**
    - Add or refine EARS requirements (`R-<AREA>-<N>`) and universal invariants (`INV-<N>`), using `GLOSSARY.md` terms for every domain noun.
