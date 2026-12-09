@@ -1,0 +1,552 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use tempfile::TempDir;
+use tokonomi_cli::cli::run_cli_with_fetcher;
+use tokonomi_cli::config::{ConfigError, LocalConfig, load_config};
+use tokonomi_cli::pricing_cache::{
+    CatalogEndpoints, CatalogFetcher, FETCH_TIMEOUT, FetchOutcome, load_active_catalog,
+    refresh_cached_catalog,
+};
+use tokonomi_core::pricing::{PriceCatalog, lookup_rate_card};
+
+const FIXTURE_LITELLM_JSON: &str = r#"{
+  "claude-opus-5-5": {
+    "litellm_provider": "anthropic",
+    "input_cost_per_token": 0.000015,
+    "output_cost_per_token": 0.000075,
+    "cache_read_input_token_cost": 0.0000015,
+    "cache_creation_input_token_cost": 0.00001875,
+    "cache_creation_input_token_cost_above_1hr": 0.00003
+  },
+  "claude-haiku-5-5": {
+    "litellm_provider": "anthropic",
+    "input_cost_per_token": 0.000001,
+    "output_cost_per_token": 0.000005,
+    "cache_read_input_token_cost": 0.0000001,
+    "cache_creation_input_token_cost": 0.00000125,
+    "cache_creation_input_token_cost_above_1hr": 0.000002
+  },
+  "gpt-5.2-codex": {
+    "litellm_provider": "openai",
+    "input_cost_per_token": 0.000002,
+    "output_cost_per_token": 0.00001,
+    "cache_read_input_token_cost": 0.0000002
+  }
+}"#;
+
+const FIXTURE_MODELS_DEV_JSON: &str = r#"{
+  "google": {
+    "models": {
+      "gemini-4-neon": {
+        "cost": {
+          "input": 1.25,
+          "output": 10
+        }
+      }
+    }
+  }
+}"#;
+
+struct RecordedCall {
+    url: String,
+    etag: Option<String>,
+    timeout: Duration,
+}
+
+struct MockFetcher {
+    litellm: FetchOutcome,
+    models_dev: FetchOutcome,
+    calls: Mutex<Vec<RecordedCall>>,
+}
+
+impl MockFetcher {
+    fn new(litellm: FetchOutcome, models_dev: FetchOutcome) -> Self {
+        Self {
+            litellm,
+            models_dev,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn ok_fixtures() -> Self {
+        Self::new(
+            FetchOutcome::Updated {
+                body: FIXTURE_LITELLM_JSON.to_owned(),
+                etag: Some("\"litellm-v1\"".to_owned()),
+            },
+            FetchOutcome::Updated {
+                body: FIXTURE_MODELS_DEV_JSON.to_owned(),
+                etag: Some("\"mdev-v1\"".to_owned()),
+            },
+        )
+    }
+
+    fn recorded_calls(&self) -> Vec<RecordedCall> {
+        self.calls
+            .lock()
+            .map(|g| {
+                g.iter()
+                    .map(|c| RecordedCall {
+                        url: c.url.clone(),
+                        etag: c.etag.clone(),
+                        timeout: c.timeout,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl CatalogFetcher for MockFetcher {
+    fn fetch(&self, url: &str, etag: Option<&str>, timeout: Duration) -> FetchOutcome {
+        if let Ok(mut guard) = self.calls.lock() {
+            guard.push(RecordedCall {
+                url: url.to_owned(),
+                etag: etag.map(str::to_owned),
+                timeout,
+            });
+        }
+        if url.contains("models.dev") {
+            self.models_dev.clone()
+        } else {
+            self.litellm.clone()
+        }
+    }
+}
+
+fn ts(secs: i64) -> Timestamp {
+    Timestamp::from_second(secs).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+fn seed_sample_sources(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let claude_proj = root.join("claude/proj-a");
+    let claude_sub = claude_proj.join("sess-1/subagents");
+    std::fs::create_dir_all(&claude_sub)?;
+    std::fs::write(
+        claude_proj.join("sess-1.jsonl"),
+        concat!(
+            r#"{"type":"assistant","sessionId":"sess-1","isSidechain":false,"requestId":"r1","timestamp":"2026-12-08T10:00:00Z","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":100000,"output_tokens":10000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#,
+            "\n",
+            r#"{"type":"assistant","sessionId":"sess-1","isSidechain":false,"requestId":"r2","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m2","role":"assistant","model":"unpriced-beta-model","usage":{"input_tokens":500,"output_tokens":100}}}"#,
+            "\n"
+        ),
+    )?;
+    std::fs::write(
+        claude_sub.join("agent-1.jsonl"),
+        concat!(
+            r#"{"type":"assistant","sessionId":"sess-1","isSidechain":true,"agentId":"agent-1","requestId":"r3","timestamp":"2026-12-09T11:00:00Z","message":{"id":"m3","role":"assistant","model":"claude-haiku-5-5","usage":{"input_tokens":50000,"output_tokens":5000}}}"#,
+            "\n"
+        ),
+    )?;
+
+    let codex_dir = root.join("codex/2026/12/09");
+    std::fs::create_dir_all(&codex_dir)?;
+    std::fs::write(
+        codex_dir.join("rollout-1.jsonl"),
+        concat!(
+            r#"{"timestamp":"2026-12-09T12:00:00Z","type":"session_meta","payload":{"id":"cx-1","source":"vscode"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-09T12:00:01Z","type":"turn_context","payload":{"model":"gpt-5.2-codex"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-09T12:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20000,"cached_input_tokens":5000,"cache_write_input_tokens":0,"output_tokens":2000,"reasoning_output_tokens":500,"total_tokens":22000},"last_token_usage":{"input_tokens":20000,"cached_input_tokens":5000,"cache_write_input_tokens":0,"output_tokens":2000,"reasoning_output_tokens":500,"total_tokens":22000},"last_usage_includes_reasoning":true}}}"#,
+            "\n"
+        ),
+    )?;
+    Ok(())
+}
+
+fn write_config(root: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let cfg_path = root.join("config.toml");
+    let db_path = root.join("tokonomi.sqlite");
+    let claude_dir = root.join("claude");
+    let codex_dir = root.join("codex");
+    let toml_body = format!(
+        r#"db_path = "{db}"
+
+[sources]
+claude_projects_dir = "{claude}"
+codex_sessions_dir = "{codex}"
+antigravity_dirs = []
+
+[pricing.plan_prices_nanodollars]
+claude_code = 200000000000
+codex = 20000000000
+"#,
+        db = db_path.display(),
+        claude = claude_dir.display(),
+        codex = codex_dir.display(),
+    );
+    std::fs::write(&cfg_path, toml_body)?;
+    Ok(cfg_path)
+}
+
+// Covers: R-CLI-1
+#[test]
+fn tokonomi_local_scans_renders_deterministic_summary_and_supports_no_scan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let cache_dir = dir.path().join("cache");
+    seed_sample_sources(dir.path())?;
+    let cfg = write_config(dir.path())?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+    let fetcher = MockFetcher::ok_fixtures();
+    let now = ts(1_796_810_600);
+
+    let out1 = run_cli_with_fetcher(
+        ["tokonomi", "local", "--config", &cfg_str],
+        &cache_dir,
+        &fetcher,
+        now,
+    )?;
+    assert!(out1.contains("claude_code") || out1.contains("Claude"));
+    assert!(out1.contains("codex") || out1.contains("Codex"));
+    assert!(out1.contains("unpriced-beta-model"));
+
+    let out2 = run_cli_with_fetcher(
+        ["tokonomi", "local", "--config", &cfg_str, "--no-scan"],
+        &cache_dir,
+        &fetcher,
+        now,
+    )?;
+    assert_eq!(out1, out2);
+    Ok(())
+}
+
+// Covers: R-CLI-2
+#[test]
+fn tokonomi_local_json_outputs_exact_nanodollars_roi_and_breakdowns()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let cache_dir = dir.path().join("cache");
+    seed_sample_sources(dir.path())?;
+    let cfg = write_config(dir.path())?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+    let fetcher = MockFetcher::ok_fixtures();
+    let now = ts(1_796_810_600);
+
+    for group_by in ["tool", "model", "subagent", "day"] {
+        let json_str = run_cli_with_fetcher(
+            [
+                "tokonomi", "local", "--config", &cfg_str, "--json", "--by", group_by,
+            ],
+            &cache_dir,
+            &fetcher,
+            now,
+        )?;
+        let val: serde_json::Value = serde_json::from_str(&json_str)?;
+        assert!(
+            val.get("total_cost_nanodollars")
+                .and_then(serde_json::Value::as_u64)
+                .is_some()
+        );
+        assert!(
+            val.get("total_cost_usd")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        );
+        assert!(
+            val.get("unpriced_models")
+                .and_then(serde_json::Value::as_array)
+                .is_some()
+        );
+        assert!(
+            val.get("breakdowns")
+                .and_then(serde_json::Value::as_array)
+                .is_some()
+        );
+    }
+    Ok(())
+}
+
+// Covers: R-CLI-3
+#[test]
+fn tokonomi_local_filters_by_date_month_tool_and_subagent_flags()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let cache_dir = dir.path().join("cache");
+    seed_sample_sources(dir.path())?;
+    let cfg = write_config(dir.path())?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+    let fetcher = MockFetcher::ok_fixtures();
+    let now = ts(1_796_810_600);
+
+    let sub_json = run_cli_with_fetcher(
+        [
+            "tokonomi",
+            "local",
+            "--config",
+            &cfg_str,
+            "--json",
+            "--subagents-only",
+        ],
+        &cache_dir,
+        &fetcher,
+        now,
+    )?;
+    let sub_val: serde_json::Value = serde_json::from_str(&sub_json)?;
+    assert_eq!(
+        sub_val
+            .get("total_cost_nanodollars")
+            .and_then(serde_json::Value::as_u64),
+        Some(75_000_000)
+    );
+
+    let codex_json = run_cli_with_fetcher(
+        [
+            "tokonomi",
+            "local",
+            "--config",
+            &cfg_str,
+            "--json",
+            "--tool",
+            "codex",
+            "--since",
+            "2026-12-09T00:00:00Z",
+            "--until",
+            "2026-12-09T23:59:59Z",
+        ],
+        &cache_dir,
+        &fetcher,
+        now,
+    )?;
+    let codex_val: serde_json::Value = serde_json::from_str(&codex_json)?;
+    assert_eq!(
+        codex_val
+            .get("total_cost_nanodollars")
+            .and_then(serde_json::Value::as_u64),
+        Some(51_000_000)
+    );
+
+    let no_sub_json = run_cli_with_fetcher(
+        [
+            "tokonomi",
+            "local",
+            "--config",
+            &cfg_str,
+            "--json",
+            "--month",
+            "2026-12",
+            "--exclude-subagents",
+        ],
+        &cache_dir,
+        &fetcher,
+        now,
+    )?;
+    let no_sub_val: serde_json::Value = serde_json::from_str(&no_sub_json)?;
+    assert_eq!(
+        no_sub_val
+            .get("total_cost_nanodollars")
+            .and_then(serde_json::Value::as_u64),
+        Some(2_301_000_000)
+    );
+    Ok(())
+}
+
+// Covers: R-CLI-4
+#[test]
+fn config_loading_defaults_and_explicit_missing_or_invalid_toml_errors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let missing_default = dir.path().join("does-not-exist.toml");
+
+    let cfg = load_config(None, &missing_default)?;
+    assert_eq!(cfg, LocalConfig::default());
+
+    let missing_explicit = dir.path().join("explicit-missing.toml");
+    let err = load_config(Some(&missing_explicit), &missing_default);
+    assert!(matches!(err, Err(ConfigError::MissingExplicitFile(_))));
+
+    let bad_toml = dir.path().join("bad.toml");
+    std::fs::write(&bad_toml, "this is = [not valid toml")?;
+    let parse_err = load_config(Some(&bad_toml), &missing_default);
+    assert!(matches!(parse_err, Err(ConfigError::Parse(_))));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tokonomi"))
+        .args(["local", "--config"])
+        .arg(&bad_toml)
+        .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("not yet implemented"),
+        "expected real config error on stderr, got stub panic: {stderr}"
+    );
+    assert!(
+        stderr.to_ascii_lowercase().contains("toml")
+            || stderr.to_ascii_lowercase().contains("config"),
+        "expected descriptive config error on stderr, got: {stderr}"
+    );
+    Ok(())
+}
+
+// Covers: R-CLI-5
+#[test]
+fn pricing_auto_refresh_respects_ttl_etag_timeout_partial_updates_and_corrupt_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let cache_dir = dir.path().join("cache");
+    let endpoints = CatalogEndpoints::default();
+    let t0 = ts(1_796_800_000);
+
+    let f1 = MockFetcher::ok_fixtures();
+    let s1 = refresh_cached_catalog(&cache_dir, &endpoints, &f1, t0, false)?;
+    assert!(s1.litellm_updated);
+    assert!(s1.models_dev_updated);
+    assert!(s1.any_succeeded);
+    let calls1 = f1.recorded_calls();
+    assert_eq!(calls1.len(), 2);
+    for call in &calls1 {
+        assert_eq!(call.timeout, FETCH_TIMEOUT);
+        assert_eq!(call.etag, None);
+    }
+
+    let f_fresh = MockFetcher::ok_fixtures();
+    let s_fresh =
+        refresh_cached_catalog(&cache_dir, &endpoints, &f_fresh, ts(1_796_803_600), false)?;
+    assert!(!s_fresh.litellm_updated);
+    assert!(!s_fresh.models_dev_updated);
+    assert_eq!(f_fresh.recorded_calls().len(), 0);
+
+    let t_stale = ts(1_796_800_000 + 25 * 3600);
+    let f_304 = MockFetcher::new(FetchOutcome::NotModified, FetchOutcome::NotModified);
+    let s_304 = refresh_cached_catalog(&cache_dir, &endpoints, &f_304, t_stale, false)?;
+    assert!(s_304.any_succeeded);
+    let calls_304 = f_304.recorded_calls();
+    assert_eq!(calls_304.len(), 2);
+    assert!(
+        calls_304
+            .iter()
+            .any(|c| c.etag.as_deref() == Some("\"litellm-v1\""))
+    );
+    assert!(
+        calls_304
+            .iter()
+            .any(|c| c.etag.as_deref() == Some("\"mdev-v1\""))
+    );
+
+    let f_after_304 = MockFetcher::ok_fixtures();
+    let _ = refresh_cached_catalog(
+        &cache_dir,
+        &endpoints,
+        &f_after_304,
+        ts(1_796_800_000 + 26 * 3600),
+        false,
+    )?;
+    assert_eq!(f_after_304.recorded_calls().len(), 0);
+
+    let updated_litellm = r#"{
+      "claude-opus-5-5": {
+        "litellm_provider": "anthropic",
+        "input_cost_per_token": 0.00002,
+        "output_cost_per_token": 0.00008
+      }
+    }"#;
+    let f_partial = MockFetcher::new(
+        FetchOutcome::Updated {
+            body: updated_litellm.to_owned(),
+            etag: Some("\"litellm-v2\"".to_owned()),
+        },
+        FetchOutcome::Failed("timeout".to_owned()),
+    );
+    let s_partial = refresh_cached_catalog(
+        &cache_dir,
+        &endpoints,
+        &f_partial,
+        ts(1_796_800_000 + 60 * 3600),
+        false,
+    )?;
+    assert!(s_partial.litellm_updated);
+    assert!(!s_partial.models_dev_updated);
+    assert!(s_partial.any_succeeded);
+
+    let empty_bundled = PriceCatalog {
+        generated_at: ts(1_000),
+        models: std::collections::BTreeMap::new(),
+    };
+    let active = load_active_catalog(&cache_dir, &empty_bundled);
+    assert_eq!(
+        lookup_rate_card("claude-opus-5-5", &active).map(|c| c.base.input_micro_per_mtok),
+        Some(20_000_000)
+    );
+    assert_eq!(
+        lookup_rate_card("gemini-4-neon", &active).map(|c| c.base.input_micro_per_mtok),
+        Some(1_250_000)
+    );
+
+    seed_sample_sources(dir.path())?;
+    let cfg = write_config(dir.path())?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+    for entry in std::fs::read_dir(&cache_dir)? {
+        let path = entry?.path();
+        if path.is_file() {
+            std::fs::write(path, "{corrupt json")?;
+        }
+    }
+    let f_offline = MockFetcher::new(
+        FetchOutcome::Failed("offline".to_owned()),
+        FetchOutcome::Failed("offline".to_owned()),
+    );
+    let out = run_cli_with_fetcher(
+        ["tokonomi", "local", "--config", &cfg_str],
+        &cache_dir,
+        &f_offline,
+        ts(1_796_800_000 + 100 * 3600),
+    )?;
+    assert!(out.contains("Tokonomi Local Summary"));
+    Ok(())
+}
+
+// Covers: R-CLI-6
+#[test]
+fn pricing_update_bypasses_ttl_and_errors_with_internet_guidance_when_all_fail()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let cache_dir = dir.path().join("cache");
+    let t0 = ts(1_796_800_000);
+
+    let f_ok = MockFetcher::ok_fixtures();
+    let msg = run_cli_with_fetcher(["tokonomi", "pricing", "update"], &cache_dir, &f_ok, t0)?;
+    assert!(!msg.is_empty());
+    assert_eq!(f_ok.recorded_calls().len(), 2);
+
+    let f_force = MockFetcher::new(FetchOutcome::NotModified, FetchOutcome::NotModified);
+    let _ = run_cli_with_fetcher(
+        ["tokonomi", "pricing", "update"],
+        &cache_dir,
+        &f_force,
+        ts(1_796_800_060),
+    )?;
+    assert_eq!(f_force.recorded_calls().len(), 2);
+
+    let f_fail = MockFetcher::new(
+        FetchOutcome::Failed("dns error".to_owned()),
+        FetchOutcome::Failed("timeout".to_owned()),
+    );
+    let err = match run_cli_with_fetcher(
+        ["tokonomi", "pricing", "update"],
+        &cache_dir,
+        &f_fail,
+        ts(1_796_800_120),
+    ) {
+        Ok(out) => return Err(format!("expected error when both sources fail, got: {out}").into()),
+        Err(err) => err,
+    };
+    let err_msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        err_msg.contains("internet") && err_msg.contains("tokonomi pricing update"),
+        "expected actionable internet/re-run guidance, got: {err_msg}"
+    );
+
+    let empty_bundled = PriceCatalog {
+        generated_at: ts(1_000),
+        models: std::collections::BTreeMap::new(),
+    };
+    let preserved = load_active_catalog(&cache_dir, &empty_bundled);
+    assert!(lookup_rate_card("claude-opus-5-5", &preserved).is_some());
+    assert!(lookup_rate_card("gemini-4-neon", &preserved).is_some());
+    Ok(())
+}

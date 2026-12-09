@@ -1,0 +1,118 @@
+# Tokonomi Specification — Local Collection, Queue, Pricing & CLI
+
+> Scope: Vertical Slice 1 (Local Pipeline). Covers `tokonomi-core` (domain model, deterministic event IDs, Claude Code / Codex / Antigravity parsers, deduplication, exact integer pricing & ROI), `tokonomi-store` (sync-ready local SQLite queue, atomic incremental cursors, read-only Antigravity DB reader), and `tokonomi-cli` (filesystem watcher with debounce/periodic/wake rescan, local config, and `tokonomi local` CLI).
+>
+> Deferred to later specs: Hub HTTP sender (`POST /ingest` & backoff), Hub server, SSE dashboard, and opt-in encrypted archive.
+
+## Crate Boundaries
+
+- **`crates/core` (`tokonomi-core`)**: Pure, sans-IO domain types, SHA-256 deterministic event IDs, incremental JSONL parsers (Claude Code, Codex), Antigravity `gen_metadata`/`steps` protobuf parser, monotonic event merger, and integer nanodollar pricing/ROI engine.
+- **`crates/store` (`tokonomi-store`)**: Local SQLite event queue (`synced_at` ready for future Hub sync), atomic cursor/checkpoint store, query aggregations, and read-only Antigravity SQLite conversation reader.
+- **`crates/cli` (`tokonomi-cli`, binary `tokonomi`)**: OS filesystem watcher with debounce, periodic/wake rescan loop, TOML configuration loader, and `tokonomi local` / `tokonomi agent` commands.
+
+## Explicit Non-Goals
+
+- Never proxy or intercept API requests between coding tools and model providers.
+- Never require OAuth, provider API keys, or external network access for local collection or `tokonomi local`.
+- Never store prompt text, assistant completions, tool inputs, or source code in `UsageEvent` or SQLite.
+- Never backfill legacy compressed archives or Codex `archived_sessions`.
+
+---
+
+## Universal Invariants
+
+- `INV-1` [proptest, lint]: All six token buckets in a `UsageEvent` (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `cache_write_5m_tokens`, `cache_write_1h_tokens`) are non-negative and mutually disjoint so total tokens equals their exact sum without double-counting cached input or thinking output.
+- `INV-2` [proptest, golden]: Deterministic event IDs are pure functions of `(tool, session_id, native_key)` encoded as 64-character lowercase hexadecimal SHA-256 digests; re-parsing identical input across restarts or machines produces identical event IDs.
+- `INV-3` [lint, negative]: `UsageEvent` values and local SQLite tables never store prompt text, assistant message bodies, tool arguments, or source code.
+- `INV-4` [lint, proptest]: All cost and ROI calculations use checked or saturating integer arithmetic (`u64`/`u128` nanodollars and basis points) with zero floating-point arithmetic (`f32`/`f64`) in pricing code.
+- `INV-5` [proptest, differential]: Re-scanning unchanged log files or re-ingesting previously parsed events into `tokonomi-store` is idempotent: stored row counts and aggregated token totals do not change.
+- `INV-6` [proptest]: Merging or upserting events with the same deterministic event ID is monotonic: no token bucket count ever decreases.
+
+---
+
+## Common Model & Deterministic IDs (`CORE`)
+
+- `R-CORE-1` [golden, proptest]: The core ID generator shall compute each event ID as the 64-character lowercase hexadecimal SHA-256 digest of the length-prefixed canonical tuple `(tool_id, session_id, native_key)`.
+- `R-CORE-2` [proptest]: When two `UsageEvent` records share the same event ID, the core merger shall retain the element-wise maximum of all six token buckets, keep the latest timestamp, and prefer non-empty model and subagent metadata over empty or unknown values.
+- `R-CORE-3` [negative, golden]: If a parsed usage record has zero across all six token buckets, then the core normalizer shall discard it without emitting a `UsageEvent`.
+
+---
+
+## Claude Code Parser (`CL`)
+
+Default source root: `~/.claude/projects/` (overridable via config or CLI).
+
+- `R-CL-1` [golden, proptest]: When multiple `assistant` JSONL records share `(message.id, requestId)`, the Claude parser shall collapse them into one `UsageEvent` retaining the element-wise maximum of all six token buckets (including the highest `output_tokens`).
+- `R-CL-2` [golden]: While scanning a Claude project directory, the Claude parser shall traverse `*/subagents/*.jsonl` and mark events from those files, or records with `isSidechain = true` or a non-empty `agentId`, with `is_subagent = true` and populate `subagent_id` when available.
+- `R-CL-3` [golden]: When `message.usage.cache_creation` contains `ephemeral_5m_input_tokens` or `ephemeral_1h_input_tokens`, the Claude parser shall map them to `cache_write_5m_tokens` and `cache_write_1h_tokens` respectively; where `cache_creation` is absent or both fields are zero while `cache_creation_input_tokens` is positive, the Claude parser shall map `cache_creation_input_tokens` to `cache_write_5m_tokens`.
+- `R-CL-4` [golden]: When `message.usage.output_tokens_details.thinking_tokens` is present, the Claude parser shall populate `thinking_tokens` with that value and set `output_tokens` to `message.usage.output_tokens.saturating_sub(thinking_tokens)`.
+- `R-CL-5` [golden, proptest]: When parsing a Claude JSONL file incrementally from a saved byte offset, the Claude parser shall parse only complete newline-terminated lines starting at that offset and advance the cursor to the byte immediately after the last complete newline without consuming a trailing partial line.
+- `R-CL-6` [negative, golden]: If a Claude JSONL line fails JSON parsing, is not `type = "assistant"`, has `message.model = "<synthetic>"`, or omits `message.usage`, then the Claude parser shall skip that line, record a `ParseWarning` for malformed JSON, and continue parsing subsequent lines.
+
+---
+
+## OpenAI Codex Parser (`CX`)
+
+Default source root: `~/.codex/sessions/` (overridable via config or CLI; excludes `~/.codex/archived_sessions/`).
+
+- `R-CX-1` [golden]: When reading a Codex rollout JSONL file, the Codex parser shall extract `session_id` from `session_meta` (`payload.id` or `payload.session_id`), track the active `model` from each `turn_context` (`payload.model` or `payload.collaboration_mode.settings.model`), and emit `UsageEvent` records exclusively from `event_msg` records with `payload.type = "token_count"` and non-null `payload.info`, ignoring duplicate `token_usage_record` mirrors.
+- `R-CX-2` [golden, proptest]: When `payload.info.last_token_usage` is parsed, the Codex parser shall set `input_tokens = raw.input_tokens.saturating_sub(raw.cached_input_tokens)`, `cache_read_tokens = raw.cached_input_tokens`, `cache_write_5m_tokens = raw.cache_write_input_tokens`, `thinking_tokens = raw.reasoning_output_tokens`, and `output_tokens = raw.output_tokens.saturating_sub(raw.reasoning_output_tokens)` when `last_usage_includes_reasoning` is true or omitted (keeping `output_tokens = raw.output_tokens` when `last_usage_includes_reasoning` is explicitly false).
+- `R-CX-3` [golden]: When consecutive `token_count` records in a session report identical `payload.info.total_token_usage`, the Codex parser shall suppress the duplicate snapshot and emit only the first occurrence.
+- `R-CX-4` [golden]: When `session_meta` contains a `payload.source` object with a `subagent` field or a non-empty `payload.parent_thread_id`, the Codex parser shall mark all events in that session with `is_subagent = true` and populate `subagent_id` from the subagent label or session ID.
+- `R-CX-5` [golden, proptest]: When resuming a Codex rollout file from a saved byte offset and checkpoint state, the Codex parser shall preserve carried-over `session_id`, active `model`, `is_subagent`, `subagent_id`, last `total_token_usage`, and event sequence index so incremental parses produce identical `UsageEvent` records and event IDs to a full single-pass parse.
+- `R-CX-6` [negative, golden]: If a Codex JSONL line fails JSON parsing, if `token_count` has `payload.info = null`, or if a rollout file resides under `archived_sessions`, then the Codex parser shall skip malformed or null records (recording a `ParseWarning` on malformed JSON) and exclude `archived_sessions` from active scans.
+
+---
+
+## Antigravity Parser (`AG`)
+
+Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-hosted `agy-sessions/*/conversations/*.db` (overridable via config or CLI).
+
+- `R-AG-1` [golden]: When decoding an Antigravity `gen_metadata` protobuf blob, the Antigravity parser shall extract `input_tokens` (field `1.4.2`), `cache_read_tokens` (field `1.4.5`), `thinking_tokens` (field `1.4.10`), `output_tokens` (field `1.4.9`, falling back to `1.4.3.saturating_sub(thinking_tokens)` when `1.4.9` is absent), `model` (field `1.19`, falling back to `1.20["model_enum"]` or `model-<1.3>`), `session_id` (`1.20["cascade_id"]`, falling back to database stem), and native event key (`1.20["request_id"]`, falling back to `1.4.7` or row `idx`).
+- `R-AG-2` [golden]: When `1.20["cascade_id"]` differs from non-empty `1.20["root_cascade_id"]`, or the sibling `conversation_summaries.db` records a non-empty `parent_conversation_id` or `nesting_depth > 0`, the Antigravity parser shall mark emitted events with `is_subagent = true` and set `subagent_id` to `cascade_id`.
+- `R-AG-3` [golden]: When resolving an event timestamp for a `gen_metadata` row, the Antigravity parser shall decode the protobuf timestamp from the linked `steps.metadata` row referenced by top-level field `2` step indices (preferring completion timestamp field `8`, then creation timestamp field `1`), falling back to the conversation summary timestamp or file modification timestamp when unavailable.
+- `R-AG-4` [golden, negative]: If an Antigravity `gen_metadata` row contains no token fields or malformed protobuf bytes, then the Antigravity parser shall ignore that row (recording a `ParseWarning` on malformed protobuf) without emitting a `UsageEvent` or failing the scan.
+- `R-AG-5` [golden, proptest]: When scanning an Antigravity conversation SQLite database incrementally, the Antigravity reader shall open the database read-only, query only `gen_metadata` rows with `idx > last_processed_idx` ordered by `idx ASC`, and advance the cursor to the highest processed `idx`.
+
+---
+
+## Pricing Engine, Price Catalog & ROI (`PR`)
+
+- `R-PR-1` [lint, proptest, differential]: The pricing engine shall compute token costs in integer nanodollars using `u128` intermediate arithmetic from rates specified in integer microdollars per 1,000,000 tokens, rounding half-up (`(picodollars + 500) / 1_000`) without floating-point operations.
+- `R-PR-3` [golden, negative]: If a model does not match any **Rate Card** in the active **Price Catalog** after exact lookup and fallback normalization, then the pricing engine shall return `cost_nanodollars = 0` and record the model in `unpriced_models` and `unpriced_events` without failing the query.
+- `R-PR-4` [golden, proptest]: When computing subscription ROI for a tool or overall summary, the pricing engine shall compute `roi_bps = (api_cost_nanodollars * 10_000) / plan_price_nanodollars` in integer arithmetic; if `plan_price_nanodollars` is zero or unconfigured, then the pricing engine shall return `None` for ROI.
+- `R-PR-5` [golden, proptest]: When pricing a set of **Usage Events** on read, the pricing engine shall evaluate long-context thresholds (`> 200_000` tokens) per **Usage Event** — applying whole-request `above_200k` rates for Anthropic, Google, and xAI models whenever `input + cache_read + cache_write_5m + cache_write_1h > 200_000`, and marginal `above_200k` rates for other tiered models — accumulating exact `u128` picodollars across events before rounding half-up once per aggregate so updated **Price Catalogs** reprice historical usage without rewriting stored events.
+- `R-PR-6` [golden, proptest, lint]: When ingesting upstream LiteLLM (`USD/token`) or `models.dev` (`USD/1M tokens`) catalog JSON into a **Price Catalog**, the pricing engine shall parse decimal and scientific-notation rates strictly via integer arithmetic into `u64` microdollars per 1,000,000 tokens without floating-point operations, skipping entries that lack valid non-negative `input` or `output` rates, and deriving omitted secondary rates from vendor multipliers (`thinking = output`; Anthropic and default `cache_read = 1/10` input, `cache_write_5m = 5/4` input, `cache_write_1h = 2` input; OpenAI and Google `cache_read = 1/10` input, `cache_write_5m = input`, `cache_write_1h = input`).
+- `R-PR-7` [golden]: When assembling the active **Price Catalog**, the pricing engine shall merge LiteLLM **Rate Cards** as primary with `models.dev` **Rate Cards** filling only absent model IDs, and shall prefer the **Cached Catalog** over the **Bundled Catalog** only when `cached.generated_at >= bundled.generated_at`, falling back to the older catalog for any model ID absent from the newer catalog.
+- `R-PR-8` [golden, proptest]: When a raw model ID misses exact lookup in the active **Price Catalog**, the pricing engine shall normalize the ID deterministically in stages — first structural normalization (ASCII lowercase, stripping a known provider prefix among `anthropic/`, `openai/`, `google/`, `gemini/`, `vertex_ai/`, `bedrock/`, `openrouter/<provider>/`, replacing `.` and `@` with `-`, and stripping trailing `-YYYYMMDD` date stamps), then stripping a trailing effort or alias suffix (`-h`, `-l`, `-m`, `-high`, `-low`, `-medium`, `-latest`) — returning the first matching **Rate Card** without guessing rates for unrecognized model families or codenames.
+- `R-PR-9` [golden, negative]: If an upstream catalog payload fails JSON decoding, has an invalid root structure, or yields zero valid **Rate Cards**, then the catalog parser shall reject the payload with an error rather than returning an empty **Price Catalog**.
+
+---
+
+## Local SQLite Queue & Cursor Store (`ST`)
+
+- `R-ST-1` [golden, proptest]: When upserting a `UsageEvent` into the local SQLite queue, the store shall insert new `event_id` rows with `synced_at = NULL`, and on conflict with an existing `event_id` shall update each token bucket to `MAX(existing, incoming)`, update `timestamp` to `MAX(existing, incoming)`, and reset `synced_at = NULL` whenever any token bucket increases (preserving `synced_at` when no token bucket increases).
+- `R-ST-2` [golden, proptest]: When committing a source scan batch, the store shall persist all parsed `UsageEvent` upserts and the updated source cursor (`source_path`, `file_id`, `byte_offset`, `last_row_idx`, opaque checkpoint JSON) in one atomic SQLite transaction so a failure mid-batch commits neither partial events nor an advanced cursor.
+- `R-ST-3` [golden, negative]: If a tracked JSONL file shrinks below its saved `byte_offset` or its file identity changes due to rotation or replacement, then the scanner shall reset that file's cursor to offset `0` with empty checkpoint state and re-parse from byte `0`.
+- `R-ST-4` [golden]: The store shall open the local SQLite database in WAL mode with `busy_timeout >= 5000` ms and `synchronous = NORMAL` so concurrent readers (`tokonomi local`) and writers (the watcher) operate without returning `SQLITE_BUSY` under contention.
+- `R-ST-5` [golden, proptest]: When querying the local queue with optional filters (`since`, `until`, `tool`, `model`, `subagent_filter`), the store shall return exact aggregated raw token counts grouped by `(tool, model, is_subagent)` or UTC day, and shall expose unsent batches (`synced_at IS NULL` ordered by `(timestamp, event_id)`) plus `mark_synced` for the future Hub sender.
+- `R-ST-6` [golden, proptest]: When querying **Usage Events** for per-event tiered pricing with optional filters (`since`, `until`, `tool`, `model`, `subagent_filter`), the store shall return all matching **Usage Event** records ordered deterministically by `(timestamp, event_id)` without altering stored token counts.
+
+---
+
+## Watcher, Debounce & Periodic Rescan (`WT`)
+
+- `R-WT-1` [golden, proptest]: When filesystem change notifications arrive for watched tool log directories, the watcher shall coalesce bursts within a configurable debounce window defaulting to `300 ms` before triggering an incremental scan of the affected sources.
+- `R-WT-2` [golden]: While running, the watcher shall execute a full scan of all configured tool log directories on startup, on a configurable periodic interval defaulting to `5 minutes`, and immediately upon detecting a sleep/wake clock jump where wall-clock elapsed time exceeds monotonic elapsed time by more than `30 seconds`.
+- `R-WT-3` [negative, golden]: If one or more configured tool log directories do not exist when the watcher starts, then the watcher shall continue watching existing directories without exiting and shall begin scanning missing directories once they appear on a subsequent periodic rescan.
+
+---
+
+## Local CLI & Configuration (`CLI`)
+
+- `R-CLI-1` [golden]: When invoked as `tokonomi local`, the CLI shall scan configured local log directories into the SQLite queue (unless `--no-scan` is passed), refresh the **Cached Catalog** if it is missing or older than `24 hours`, query matching **Usage Events**, apply the active **Price Catalog** and plan configuration, and print a deterministic summary with per-tool tokens, API-equivalent cost, plan price, ROI, and unpriced model warnings.
+- `R-CLI-2` [golden]: Where `--json` is passed to `tokonomi local`, the CLI shall output deterministic JSON containing raw token totals, exact integer `cost_nanodollars`, formatted USD strings, `roi_bps`, breakdowns for the requested `--by` grouping (`tool`, `model`, `subagent`, or `day`), and `unpriced_models`.
+- `R-CLI-3` [golden]: Where filter flags (`--since`, `--until`, `--month`, `--tool`, `--subagents-only`, `--exclude-subagents`) are passed to `tokonomi local`, the CLI shall restrict the local queue query to matching UTC timestamps, tools, and subagent flags.
+- `R-CLI-4` [golden, negative]: If the default config file (`~/.config/tokonomi/config.toml`) does not exist, then the CLI shall run with built-in defaults; if an explicit `--config <path>` file is missing or contains invalid TOML, then the CLI shall exit with a non-zero status code and write a descriptive error to `stderr`.
+- `R-CLI-5` [golden, negative]: While refreshing the **Cached Catalog** for `tokonomi local`, the CLI shall send each upstream source's stored HTTP `ETag` via `If-None-Match` with a `3 second` timeout, reset the source's freshness timestamp on `304 Not Modified`, validate and atomically replace each source's cache file independently on `200 OK`, and if any source is unreachable, times out, returns invalid data, or has a corrupted cache file on disk, then the CLI shall fall back to the remaining valid **Cached Catalog** or **Bundled Catalog** without failing `tokonomi local`.
+- `R-CLI-6` [golden, negative]: When invoked as `tokonomi pricing update`, the CLI shall bypass the `24 hour` TTL and fetch LiteLLM and `models.dev` with a `3 second` timeout per source, atomically updating each source that returns a valid catalog or `304 Not Modified`; if both upstream sources fail to return valid data, then the CLI shall preserve any existing **Cached Catalog**, exit with a non-zero status code, and write an error to `stderr` instructing the user to connect to the internet and re-run `tokonomi pricing update`.

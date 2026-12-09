@@ -1,0 +1,67 @@
+# Rust / Cargo (Cargo.lock is intentionally committed for binary reproducibility)
+/target/
+**/*.rs.bk
+*.pdb
+mutants.out/
+mutants.out.old/
+*.profraw
+*.profdata
+flamegraph.svg
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Editors / IDEs
+.idea/
+*.swp
+*.swo
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# Agent local overrides
+.claude/settings.local.json
+
+# Future web / site / JS tooling
+node_modules/
+dist/
+.astro/
+.vite/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Local databases, logs, secrets (keep redacted test fixtures tracked)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+!crates/*/tests/fixtures/**
+*.log
+.env
+.env.*
+!.env.example
+*.key
+*.pem
