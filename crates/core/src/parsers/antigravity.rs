@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::model::{
     ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
@@ -11,7 +11,7 @@ pub struct AntigravityRowContext {
     pub row_idx: i64,
     pub fallback_session_id: String,
     pub summary_is_subagent: bool,
-    pub fallback_timestamp: DateTime<Utc>,
+    pub fallback_timestamp: Timestamp,
 }
 
 enum WireValue<'a> {
@@ -122,7 +122,7 @@ pub fn extract_step_indices(gen_metadata_blob: &[u8]) -> Result<Vec<i64>, ParseW
     Ok(indices)
 }
 
-fn decode_proto_timestamp(blob: &[u8]) -> Option<DateTime<Utc>> {
+fn decode_proto_timestamp(blob: &[u8]) -> Option<Timestamp> {
     let mut pos = 0;
     let mut seconds: Option<i64> = None;
     let mut nanos: u32 = 0;
@@ -140,13 +140,13 @@ fn decode_proto_timestamp(blob: &[u8]) -> Option<DateTime<Utc>> {
     if nanos >= 1_000_000_000 {
         return None;
     }
-    DateTime::from_timestamp(secs, nanos)
+    Timestamp::new(secs, i32::try_from(nanos).ok()?).ok()
 }
 
-pub fn decode_step_timestamp(step_metadata_blob: &[u8]) -> Option<DateTime<Utc>> {
+pub fn decode_step_timestamp(step_metadata_blob: &[u8]) -> Option<Timestamp> {
     let mut pos = 0;
-    let mut created: Option<DateTime<Utc>> = None;
-    let mut completed: Option<DateTime<Utc>> = None;
+    let mut created: Option<Timestamp> = None;
+    let mut completed: Option<Timestamp> = None;
     while pos < step_metadata_blob.len() {
         let (field_num, value) = read_field(step_metadata_blob, &mut pos).ok()?;
         if let WireValue::Bytes(sub) = value {
@@ -213,7 +213,7 @@ fn decode_kv_entry(blob: &[u8]) -> Result<Option<(String, String)>, ParseWarning
 
 pub fn parse_gen_metadata_blob(
     gen_metadata_blob: &[u8],
-    resolved_timestamp: Option<DateTime<Utc>>,
+    resolved_timestamp: Option<Timestamp>,
     ctx: &AntigravityRowContext,
 ) -> Result<Option<UsageEvent>, ParseWarning> {
     let mut pos = 0;

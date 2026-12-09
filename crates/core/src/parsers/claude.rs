@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::model::{
@@ -188,8 +188,8 @@ pub fn parse_claude_bytes(
         let timestamp = record
             .timestamp
             .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map_or(DateTime::UNIX_EPOCH, |dt| dt.with_timezone(&Utc));
+            .and_then(|s| s.parse::<Timestamp>().ok())
+            .unwrap_or(Timestamp::UNIX_EPOCH);
 
         let event = UsageEvent {
             event_id: compute_event_id(Tool::ClaudeCode, &session_id, &native_key),

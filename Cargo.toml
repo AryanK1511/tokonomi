@@ -5,14 +5,16 @@ members = ["crates/core", "crates/store", "crates/cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/AryanK1511/tokonomi"
 
 [workspace.dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
+diesel_migrations = { version = "2.4", default-features = false, features = ["sqlite"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "serde"] }
 proptest = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
