@@ -535,6 +535,17 @@ impl LocalStore {
             .collect()
     }
 
+    pub fn query_events(&self, filter: &QueryFilter) -> Result<Vec<UsageEvent>, StoreError> {
+        use usage_events::dsl as ue;
+
+        let rows = ue::usage_events
+            .filter(filter_predicate(filter))
+            .order((ue::timestamp_us.asc(), ue::event_id.asc()))
+            .select(EventRow::as_select())
+            .load(&mut *self.conn.borrow_mut())?;
+        rows.into_iter().map(row_to_event).collect()
+    }
+
     pub fn count_events(&self) -> Result<u64, StoreError> {
         let count: i64 = usage_events::table
             .count()

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use jiff::Timestamp;
@@ -9,9 +9,10 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokonomi_core::model::{TokenCounts, Tool};
+use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{
-    ModelUsageSummary, PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_summaries,
+    PriceCatalog, PricingConfig, bundled_price_catalog, compute_roi_bps,
+    format_usd_from_nanodollars, price_events,
 };
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{LocalStore, QueryFilter, SubagentFilter};
@@ -19,6 +20,10 @@ use tokonomi_store::store::{LocalStore, QueryFilter, SubagentFilter};
 use crate::config::{
     ConfigError, SourcesConfig, default_config_path, default_db_path, load_config,
     resolve_effective_sources,
+};
+use crate::pricing_cache::{
+    CatalogEndpoints, CatalogFetcher, CurlCatalogFetcher, PricingCacheError,
+    default_pricing_cache_dir, load_active_catalog, refresh_cached_catalog,
 };
 use crate::scanner::scan_sources;
 use crate::watcher::plan_watch_directories;
@@ -55,6 +60,8 @@ pub enum CliError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    PricingCache(#[from] PricingCacheError),
     #[error("{0}")]
     Args(String),
 }
@@ -274,43 +281,25 @@ fn format_roi_bps(roi_bps: Option<u64>) -> String {
 }
 
 fn build_breakdowns(
-    store: &LocalStore,
-    filter: &QueryFilter,
+    events: &[UsageEvent],
     group_by: GroupBy,
+    catalog: &PriceCatalog,
     pricing: &PricingConfig,
-) -> Result<(Vec<ModelUsageSummary>, Vec<BreakdownRow>), StoreError> {
+) -> Vec<BreakdownRow> {
     match group_by {
         GroupBy::Tool => {
-            let grouped = store.query_grouped(filter)?;
-            let summaries: Vec<ModelUsageSummary> = grouped
-                .iter()
-                .map(|g| ModelUsageSummary {
-                    tool: g.tool,
-                    model: g.model.clone(),
-                    tokens: g.tokens,
-                    event_count: g.event_count,
-                })
-                .collect();
-
-            let mut by_tool: BTreeMap<Tool, (TokenCounts, u64, Vec<ModelUsageSummary>)> =
-                BTreeMap::new();
-            for g in grouped {
+            let mut by_tool: BTreeMap<Tool, (TokenCounts, Vec<UsageEvent>)> = BTreeMap::new();
+            for ev in events {
                 let entry = by_tool
-                    .entry(g.tool)
-                    .or_insert_with(|| (TokenCounts::default(), 0, Vec::new()));
-                entry.0 = entry.0.saturating_add(&g.tokens);
-                entry.1 = entry.1.saturating_add(g.event_count);
-                entry.2.push(ModelUsageSummary {
-                    tool: g.tool,
-                    model: g.model,
-                    tokens: g.tokens,
-                    event_count: g.event_count,
-                });
+                    .entry(ev.tool)
+                    .or_insert_with(|| (TokenCounts::default(), Vec::new()));
+                entry.0 = entry.0.saturating_add(&ev.tokens);
+                entry.1.push(ev.clone());
             }
 
             let mut rows = Vec::new();
-            for (tool, (tokens, event_count, tool_summaries)) in by_tool {
-                let rep = price_summaries(&tool_summaries, pricing);
+            for (tool, (tokens, group_events)) in by_tool {
+                let rep = price_events(&group_events, catalog, pricing);
                 let plan_price = pricing.plan_prices_nanodollars.get(&tool).copied();
                 let roi_bps =
                     plan_price.and_then(|p| compute_roi_bps(rep.total_cost_nanodollars, p));
@@ -318,147 +307,95 @@ fn build_breakdowns(
                     key: tool.as_str().to_owned(),
                     total_tokens: tokens.total(),
                     tokens,
-                    event_count,
+                    event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: plan_price,
                     roi_bps,
                 });
             }
-            Ok((summaries, rows))
+            rows
         }
         GroupBy::Model => {
-            let grouped = store.query_grouped(filter)?;
-            let summaries: Vec<ModelUsageSummary> = grouped
-                .iter()
-                .map(|g| ModelUsageSummary {
-                    tool: g.tool,
-                    model: g.model.clone(),
-                    tokens: g.tokens,
-                    event_count: g.event_count,
-                })
-                .collect();
-
-            let mut by_model: BTreeMap<String, (TokenCounts, u64, Vec<ModelUsageSummary>)> =
-                BTreeMap::new();
-            for g in grouped {
+            let mut by_model: BTreeMap<String, (TokenCounts, Vec<UsageEvent>)> = BTreeMap::new();
+            for ev in events {
                 let entry = by_model
-                    .entry(g.model.clone())
-                    .or_insert_with(|| (TokenCounts::default(), 0, Vec::new()));
-                entry.0 = entry.0.saturating_add(&g.tokens);
-                entry.1 = entry.1.saturating_add(g.event_count);
-                entry.2.push(ModelUsageSummary {
-                    tool: g.tool,
-                    model: g.model,
-                    tokens: g.tokens,
-                    event_count: g.event_count,
-                });
+                    .entry(ev.model.clone())
+                    .or_insert_with(|| (TokenCounts::default(), Vec::new()));
+                entry.0 = entry.0.saturating_add(&ev.tokens);
+                entry.1.push(ev.clone());
             }
 
             let mut rows = Vec::new();
-            for (model, (tokens, event_count, model_summaries)) in by_model {
-                let rep = price_summaries(&model_summaries, pricing);
+            for (model, (tokens, group_events)) in by_model {
+                let rep = price_events(&group_events, catalog, pricing);
                 rows.push(BreakdownRow {
                     key: model,
                     total_tokens: tokens.total(),
                     tokens,
-                    event_count,
+                    event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: None,
                     roi_bps: None,
                 });
             }
-            Ok((summaries, rows))
+            rows
         }
         GroupBy::Subagent => {
-            let grouped = store.query_grouped(filter)?;
-            let summaries: Vec<ModelUsageSummary> = grouped
-                .iter()
-                .map(|g| ModelUsageSummary {
-                    tool: g.tool,
-                    model: g.model.clone(),
-                    tokens: g.tokens,
-                    event_count: g.event_count,
-                })
-                .collect();
-
-            let mut by_sub: BTreeMap<&'static str, (TokenCounts, u64, Vec<ModelUsageSummary>)> =
+            let mut by_sub: BTreeMap<&'static str, (TokenCounts, Vec<UsageEvent>)> =
                 BTreeMap::new();
-            for g in grouped {
-                let label = if g.is_subagent { "subagent" } else { "main" };
+            for ev in events {
+                let label = if ev.is_subagent { "subagent" } else { "main" };
                 let entry = by_sub
                     .entry(label)
-                    .or_insert_with(|| (TokenCounts::default(), 0, Vec::new()));
-                entry.0 = entry.0.saturating_add(&g.tokens);
-                entry.1 = entry.1.saturating_add(g.event_count);
-                entry.2.push(ModelUsageSummary {
-                    tool: g.tool,
-                    model: g.model,
-                    tokens: g.tokens,
-                    event_count: g.event_count,
-                });
+                    .or_insert_with(|| (TokenCounts::default(), Vec::new()));
+                entry.0 = entry.0.saturating_add(&ev.tokens);
+                entry.1.push(ev.clone());
             }
 
             let mut rows = Vec::new();
-            for (label, (tokens, event_count, sub_summaries)) in by_sub {
-                let rep = price_summaries(&sub_summaries, pricing);
+            for (label, (tokens, group_events)) in by_sub {
+                let rep = price_events(&group_events, catalog, pricing);
                 rows.push(BreakdownRow {
                     key: label.to_owned(),
                     total_tokens: tokens.total(),
                     tokens,
-                    event_count,
+                    event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: None,
                     roi_bps: None,
                 });
             }
-            Ok((summaries, rows))
+            rows
         }
         GroupBy::Day => {
-            let daily = store.query_daily(filter)?;
-            let summaries: Vec<ModelUsageSummary> = daily
-                .iter()
-                .map(|d| ModelUsageSummary {
-                    tool: d.tool,
-                    model: d.model.clone(),
-                    tokens: d.tokens,
-                    event_count: d.event_count,
-                })
-                .collect();
-
-            let mut by_day: BTreeMap<String, (TokenCounts, u64, Vec<ModelUsageSummary>)> =
-                BTreeMap::new();
-            for d in daily {
+            let mut by_day: BTreeMap<String, (TokenCounts, Vec<UsageEvent>)> = BTreeMap::new();
+            for ev in events {
+                let day = ev.timestamp.strftime("%Y-%m-%d").to_string();
                 let entry = by_day
-                    .entry(d.day_utc)
-                    .or_insert_with(|| (TokenCounts::default(), 0, Vec::new()));
-                entry.0 = entry.0.saturating_add(&d.tokens);
-                entry.1 = entry.1.saturating_add(d.event_count);
-                entry.2.push(ModelUsageSummary {
-                    tool: d.tool,
-                    model: d.model,
-                    tokens: d.tokens,
-                    event_count: d.event_count,
-                });
+                    .entry(day)
+                    .or_insert_with(|| (TokenCounts::default(), Vec::new()));
+                entry.0 = entry.0.saturating_add(&ev.tokens);
+                entry.1.push(ev.clone());
             }
 
             let mut rows = Vec::new();
-            for (day, (tokens, event_count, day_summaries)) in by_day {
-                let rep = price_summaries(&day_summaries, pricing);
+            for (day, (tokens, group_events)) in by_day {
+                let rep = price_events(&group_events, catalog, pricing);
                 rows.push(BreakdownRow {
                     key: day,
                     total_tokens: tokens.total(),
                     tokens,
-                    event_count,
+                    event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: None,
                     roi_bps: None,
                 });
             }
-            Ok((summaries, rows))
+            rows
         }
     }
 }
@@ -511,7 +448,12 @@ fn render_text_report(report: &LocalJsonReport) -> String {
     out
 }
 
-fn run_local(args: &[String]) -> Result<String, CliError> {
+fn run_local(
+    args: &[String],
+    cache_dir: &Path,
+    fetcher: &dyn CatalogFetcher,
+    now: Timestamp,
+) -> Result<String, CliError> {
     let parsed = parse_local_args(args)?;
     let default_cfg = default_config_path();
     let config = load_config(parsed.config_path.as_deref(), &default_cfg)?;
@@ -525,6 +467,11 @@ fn run_local(args: &[String]) -> Result<String, CliError> {
         let sources = resolve_effective_sources(&config.sources, use_default_ag);
         let _ = scan_sources(&mut store, &sources)?;
     }
+
+    let endpoints = CatalogEndpoints::default();
+    let _ = refresh_cached_catalog(cache_dir, &endpoints, fetcher, now, false);
+    let bundled = bundled_price_catalog();
+    let catalog = load_active_catalog(cache_dir, &bundled);
 
     let (mut since, mut until) = match parsed.month {
         Some((y, m)) => {
@@ -548,17 +495,16 @@ fn run_local(args: &[String]) -> Result<String, CliError> {
         subagents: parsed.subagents,
     };
 
-    let (summaries, breakdowns) =
-        build_breakdowns(&store, &filter, parsed.group_by, &config.pricing)?;
+    let events = store.query_events(&filter)?;
+    let breakdowns = build_breakdowns(&events, parsed.group_by, &catalog, &config.pricing);
 
     let mut total_tokens = TokenCounts::default();
-    let mut total_events: u64 = 0;
-    for s in &summaries {
-        total_tokens = total_tokens.saturating_add(&s.tokens);
-        total_events = total_events.saturating_add(s.event_count);
+    for ev in &events {
+        total_tokens = total_tokens.saturating_add(&ev.tokens);
     }
+    let total_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
 
-    let pricing_report = price_summaries(&summaries, &config.pricing);
+    let pricing_report = price_events(&events, &catalog, &config.pricing);
     let plan_price_nanodollars: u64 = match parsed.tool {
         Some(tool) => config
             .pricing
@@ -636,7 +582,52 @@ fn run_agent(args: &[String]) -> Result<String, CliError> {
     ))
 }
 
-pub fn run_cli<I, T>(args: I) -> Result<String, CliError>
+fn run_pricing(
+    args: &[String],
+    cache_dir: &Path,
+    fetcher: &dyn CatalogFetcher,
+    now: Timestamp,
+) -> Result<String, CliError> {
+    match args.first().map(String::as_str) {
+        Some("update") => {
+            if args.len() > 1 {
+                return Err(CliError::Args(format!(
+                    "unknown argument for `tokonomi pricing update`: {}",
+                    args[1]
+                )));
+            }
+            let endpoints = CatalogEndpoints::default();
+            let summary = refresh_cached_catalog(cache_dir, &endpoints, fetcher, now, true)?;
+            if !summary.any_succeeded {
+                return Err(CliError::PricingCache(PricingCacheError::UpdateFailed(
+                    "failed to refresh pricing catalogs; connect to the internet and re-run `tokonomi pricing update`"
+                        .to_owned(),
+                )));
+            }
+            let bundled = bundled_price_catalog();
+            let active = load_active_catalog(cache_dir, &bundled);
+            Ok(format!(
+                "Pricing catalog up to date ({} models; litellm_updated={}, models_dev_updated={})\n",
+                active.models.len(),
+                summary.litellm_updated,
+                summary.models_dev_updated
+            ))
+        }
+        Some(other) => Err(CliError::Args(format!(
+            "unknown subcommand for `tokonomi pricing`: {other} (expected `update`)"
+        ))),
+        None => Err(CliError::Args(
+            "missing subcommand for `tokonomi pricing` (expected `update`)".to_owned(),
+        )),
+    }
+}
+
+pub fn run_cli_with_fetcher<I, T>(
+    args: I,
+    cache_dir: &Path,
+    fetcher: &dyn CatalogFetcher,
+    now: Timestamp,
+) -> Result<String, CliError>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
@@ -648,19 +639,30 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local` or `agent`)".to_owned(),
+            "missing subcommand (expected `local`, `agent`, or `pricing`)".to_owned(),
         ));
     };
 
     match subcommand {
-        "local" => run_local(&strings[2..]),
+        "local" => run_local(&strings[2..], cache_dir, fetcher, now),
         "agent" => run_agent(&strings[2..]),
+        "pricing" => run_pricing(&strings[2..], cache_dir, fetcher, now),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent> [OPTIONS]\n\nCommands:\n  local  Scan local tool logs and display usage & ROI summary\n  agent  Run local collector scan\n"
+            "Usage: tokonomi <local|agent|pricing> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Run local collector scan\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local` or `agent`)"
+            "unknown subcommand `{other}` (expected `local`, `agent`, or `pricing`)"
         ))),
     }
+}
+
+pub fn run_cli<I, T>(args: I) -> Result<String, CliError>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cache_dir = default_pricing_cache_dir();
+    let fetcher = CurlCatalogFetcher;
+    run_cli_with_fetcher(args, &cache_dir, &fetcher, Timestamp::now())
 }
