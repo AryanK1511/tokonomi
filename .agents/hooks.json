@@ -1,0 +1,11 @@
+{
+  "verify-on-turn-end": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "../scripts/hooks/verify-antigravity.sh",
+        "timeout": 120
+      }
+    ]
+  }
+}

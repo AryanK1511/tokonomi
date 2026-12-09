@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "scripts/hooks/verify-claude-codex.sh",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
