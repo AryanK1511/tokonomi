@@ -3,7 +3,6 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
 use diesel::connection::SimpleConnection;
 use diesel::dsl::count_star;
 use diesel::migration::{Migration, MigrationSource};
@@ -11,6 +10,7 @@ use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Nullable, Text};
 use diesel::sqlite::{Sqlite, SqliteConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, merge_events};
 
@@ -48,8 +48,8 @@ pub enum SubagentFilter {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct QueryFilter {
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
     pub tool: Option<Tool>,
     pub model: Option<String>,
     pub subagents: SubagentFilter,
@@ -187,8 +187,8 @@ fn event_to_row(event: &UsageEvent) -> EventRow {
         session_id: event.session_id.clone(),
         is_subagent: event.is_subagent,
         subagent_id: event.subagent_id.clone(),
-        timestamp_us: event.timestamp.timestamp_micros(),
-        day_utc: event.timestamp.format("%Y-%m-%d").to_string(),
+        timestamp_us: event.timestamp.as_microsecond(),
+        day_utc: event.timestamp.strftime("%Y-%m-%d").to_string(),
         input_tokens: u64_to_i64(event.tokens.input_tokens),
         output_tokens: u64_to_i64(event.tokens.output_tokens),
         thinking_tokens: u64_to_i64(event.tokens.thinking_tokens),
@@ -206,8 +206,7 @@ fn row_to_event(row: EventRow) -> Result<UsageEvent, StoreError> {
         session_id: row.session_id,
         is_subagent: row.is_subagent,
         subagent_id: row.subagent_id,
-        timestamp: DateTime::from_timestamp_micros(row.timestamp_us)
-            .unwrap_or(DateTime::UNIX_EPOCH),
+        timestamp: Timestamp::from_microsecond(row.timestamp_us).unwrap_or(Timestamp::UNIX_EPOCH),
         tokens: TokenCounts {
             input_tokens: i64_to_u64(row.input_tokens),
             output_tokens: i64_to_u64(row.output_tokens),
@@ -224,10 +223,10 @@ fn filter_predicate(filter: &QueryFilter) -> Predicate {
 
     let mut predicate: Predicate = Box::new(true.into_sql::<Bool>());
     if let Some(since) = filter.since {
-        predicate = Box::new(predicate.and(ue::timestamp_us.ge(since.timestamp_micros())));
+        predicate = Box::new(predicate.and(ue::timestamp_us.ge(since.as_microsecond())));
     }
     if let Some(until) = filter.until {
-        predicate = Box::new(predicate.and(ue::timestamp_us.le(until.timestamp_micros())));
+        predicate = Box::new(predicate.and(ue::timestamp_us.le(until.as_microsecond())));
     }
     if let Some(tool) = filter.tool {
         predicate = Box::new(predicate.and(ue::tool.eq(tool.as_str())));
@@ -428,14 +427,14 @@ impl LocalStore {
     pub fn mark_synced(
         &mut self,
         event_ids: &[String],
-        synced_at: DateTime<Utc>,
+        synced_at: Timestamp,
     ) -> Result<usize, StoreError> {
         use usage_events::dsl as ue;
 
         if event_ids.is_empty() {
             return Ok(0);
         }
-        let synced_secs = synced_at.timestamp();
+        let synced_secs = synced_at.as_second();
         self.conn.get_mut().immediate_transaction(|conn| {
             let mut total = 0usize;
             for id in event_ids {
@@ -592,5 +591,28 @@ pub fn effective_jsonl_cursor(
             last_row_idx: prev.last_row_idx,
             checkpoint_json: prev.checkpoint_json.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synchronous_mode_reads_live_pragma() -> Result<(), StoreError> {
+        let store = LocalStore::open_in_memory()?;
+        store
+            .conn
+            .borrow_mut()
+            .batch_execute("PRAGMA synchronous = FULL;")?;
+        assert_eq!(store.synchronous_mode()?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn debug_hides_connection() -> Result<(), StoreError> {
+        let store = LocalStore::open_in_memory()?;
+        assert_eq!(format!("{store:?}"), "LocalStore { .. }");
+        Ok(())
     }
 }

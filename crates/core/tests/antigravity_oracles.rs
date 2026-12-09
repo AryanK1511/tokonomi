@@ -1,4 +1,4 @@
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use tokonomi_core::model::Tool;
 use tokonomi_core::parsers::antigravity::{
     AntigravityRowContext, decode_step_timestamp, extract_step_indices, parse_gen_metadata_blob,
@@ -118,15 +118,14 @@ fn antigravity_decodes_tokens_subagent_and_step_timestamps()
 
     let step_blob = build_step_metadata_blob(Some(1_796_580_882), Some(1_796_580_885));
     let ts = decode_step_timestamp(&step_blob).ok_or("missing timestamp")?;
-    assert_eq!(ts.timestamp(), 1_796_580_885);
+    assert_eq!(ts.as_second(), 1_796_580_885);
 
     let step_blob_created_only = build_step_metadata_blob(Some(1_796_580_882), None);
     let ts_created = decode_step_timestamp(&step_blob_created_only).ok_or("missing created ts")?;
-    assert_eq!(ts_created.timestamp(), 1_796_580_882);
+    assert_eq!(ts_created.as_second(), 1_796_580_882);
 
-    let fallback_ts = Utc
-        .timestamp_opt(1_796_000_000, 0)
-        .single()
+    let fallback_ts = Timestamp::from_second(1_796_000_000)
+        .ok()
         .ok_or("invalid ts")?;
     let ctx = AntigravityRowContext {
         row_idx: 0,
@@ -162,9 +161,8 @@ fn antigravity_decodes_tokens_subagent_and_step_timestamps()
 #[test]
 fn antigravity_ignores_empty_usage_and_warns_on_corrupt_protobuf()
 -> Result<(), Box<dyn std::error::Error>> {
-    let fallback_ts = Utc
-        .timestamp_opt(1_796_000_000, 0)
-        .single()
+    let fallback_ts = Timestamp::from_second(1_796_000_000)
+        .ok()
         .ok_or("invalid ts")?;
     let ctx = AntigravityRowContext {
         row_idx: 5,

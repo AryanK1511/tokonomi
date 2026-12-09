@@ -129,9 +129,9 @@ fn antigravity_reader_reads_readonly_incrementally_by_idx() -> Result<(), Box<dy
     assert_eq!(res1.events[0].tool, Tool::Antigravity);
     assert!(res1.events[0].is_subagent);
     assert_eq!(res1.events[0].tokens.input_tokens, 500);
-    assert_eq!(res1.events[0].timestamp.timestamp(), 1_796_580_900);
+    assert_eq!(res1.events[0].timestamp.as_second(), 1_796_580_900);
     assert_eq!(res1.events[1].tokens.input_tokens, 700);
-    assert_eq!(res1.events[1].timestamp.timestamp(), 1_796_580_950);
+    assert_eq!(res1.events[1].timestamp.as_second(), 1_796_580_950);
 
     let res2 =
         read_antigravity_conversation_db(&db_path, Some(&summaries_path), Some(res1.next_row_idx))?;

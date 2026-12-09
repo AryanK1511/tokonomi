@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use proptest::prelude::*;
 use tokonomi_core::model::{
     TokenCounts, Tool, UsageEvent, compute_event_id, merge_events, normalize_event,
@@ -98,10 +98,10 @@ proptest! {
         ts1 in 1_700_000_000i64..1_800_000_000,
         ts2 in 1_700_000_000i64..1_800_000_000,
     ) {
-        let Some(dt1) = Utc.timestamp_opt(ts1, 0).single() else {
+        let Some(dt1) = Timestamp::from_second(ts1).ok() else {
             return Ok(());
         };
-        let Some(dt2) = Utc.timestamp_opt(ts2, 0).single() else {
+        let Some(dt2) = Timestamp::from_second(ts2).ok() else {
             return Ok(());
         };
         let id = compute_event_id(Tool::ClaudeCode, "sess", "key");
@@ -152,9 +152,8 @@ proptest! {
 #[test]
 fn normalize_event_discards_all_zero_tokens_and_keeps_nonzero()
 -> Result<(), Box<dyn std::error::Error>> {
-    let ts = Utc
-        .timestamp_opt(1_765_000_000, 0)
-        .single()
+    let ts = Timestamp::from_second(1_765_000_000)
+        .ok()
         .ok_or("invalid ts")?;
     let zero_event = UsageEvent {
         event_id: compute_event_id(Tool::Codex, "s", "k"),
@@ -178,9 +177,8 @@ fn normalize_event_discards_all_zero_tokens_and_keeps_nonzero()
 #[test]
 fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dyn std::error::Error>>
 {
-    let ts = Utc
-        .timestamp_opt(1_765_000_000, 0)
-        .single()
+    let ts = Timestamp::from_second(1_765_000_000)
+        .ok()
         .ok_or("invalid ts")?;
     let event = UsageEvent {
         event_id: compute_event_id(Tool::ClaudeCode, "s1", "k1"),

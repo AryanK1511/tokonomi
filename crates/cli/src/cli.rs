@@ -4,7 +4,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokonomi_core::model::{TokenCounts, Tool};
@@ -62,8 +64,8 @@ struct LocalArgs {
     no_scan: bool,
     json: bool,
     group_by: GroupBy,
-    since: Option<DateTime<Utc>>,
-    until: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
     month: Option<(i32, u32)>,
     tool: Option<Tool>,
     model: Option<String>,
@@ -100,19 +102,17 @@ struct LocalJsonReport {
     breakdowns: Vec<BreakdownRow>,
 }
 
-fn parse_utc_bound(raw: &str, is_until: bool) -> Result<DateTime<Utc>, CliError> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-        return Ok(dt.with_timezone(&Utc));
+fn day_bound(date: Date, is_until: bool) -> Result<Timestamp, jiff::Error> {
+    let time = if is_until { Time::MAX } else { Time::MIN };
+    TimeZone::UTC.to_timestamp(date.to_datetime(time))
+}
+
+fn parse_utc_bound(raw: &str, is_until: bool) -> Result<Timestamp, CliError> {
+    if let Ok(ts) = raw.parse::<Timestamp>() {
+        return Ok(ts);
     }
-    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-        let dt = if is_until {
-            date.and_hms_nano_opt(23, 59, 59, 999_999_999)
-        } else {
-            date.and_hms_opt(0, 0, 0)
-        };
-        if let Some(naive) = dt {
-            return Ok(Utc.from_utc_datetime(&naive));
-        }
+    if let Ok(ts) = Date::strptime("%Y-%m-%d", raw).and_then(|date| day_bound(date, is_until)) {
+        return Ok(ts);
     }
     Err(CliError::Args(format!(
         "invalid UTC timestamp or date `{raw}` (expected RFC3339 or YYYY-MM-DD)"
@@ -140,28 +140,13 @@ fn parse_month(raw: &str) -> Result<(i32, u32), CliError> {
     Ok((year, month))
 }
 
-fn month_bounds(year: i32, month: u32) -> Result<(DateTime<Utc>, DateTime<Utc>), CliError> {
-    let start_date = NaiveDate::from_ymd_opt(year, month, 1)
-        .ok_or_else(|| CliError::Args(format!("invalid month {year:04}-{month:02}")))?;
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    let next_start = NaiveDate::from_ymd_opt(next_year, next_month, 1)
-        .ok_or_else(|| CliError::Args(format!("invalid next month for {year:04}-{month:02}")))?;
-    let end_date = next_start
-        .pred_opt()
-        .ok_or_else(|| CliError::Args(format!("invalid end date for {year:04}-{month:02}")))?;
-
-    let start = start_date
-        .and_hms_opt(0, 0, 0)
-        .map(|n| Utc.from_utc_datetime(&n))
-        .ok_or_else(|| CliError::Args("failed to construct month start".to_owned()))?;
-    let end = end_date
-        .and_hms_nano_opt(23, 59, 59, 999_999_999)
-        .map(|n| Utc.from_utc_datetime(&n))
-        .ok_or_else(|| CliError::Args("failed to construct month end".to_owned()))?;
+fn month_bounds(year: i32, month: u32) -> Result<(Timestamp, Timestamp), CliError> {
+    let invalid = || CliError::Args(format!("invalid month {year:04}-{month:02}"));
+    let y = i16::try_from(year).map_err(|_| invalid())?;
+    let m = i8::try_from(month).map_err(|_| invalid())?;
+    let start_date = Date::new(y, m, 1).map_err(|_| invalid())?;
+    let start = day_bound(start_date, false).map_err(|_| invalid())?;
+    let end = day_bound(start_date.last_of_month(), true).map_err(|_| invalid())?;
     Ok((start, end))
 }
 

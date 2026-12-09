@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -223,8 +223,8 @@ pub fn parse_codex_bytes(
                 let timestamp = value
                     .get("timestamp")
                     .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map_or(DateTime::UNIX_EPOCH, |dt| dt.with_timezone(&Utc));
+                    .and_then(|s| s.parse::<Timestamp>().ok())
+                    .unwrap_or(Timestamp::UNIX_EPOCH);
 
                 let event = UsageEvent {
                     event_id: compute_event_id(Tool::Codex, &session_id, &format!("seq:{seq}")),

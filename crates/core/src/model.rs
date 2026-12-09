@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -106,7 +106,7 @@ pub struct UsageEvent {
     pub session_id: String,
     pub is_subagent: bool,
     pub subagent_id: Option<String>,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub tokens: TokenCounts,
 }
 

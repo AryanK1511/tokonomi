@@ -1,6 +1,6 @@
 use std::thread;
 
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use proptest::prelude::*;
 use tempfile::TempDir;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
@@ -17,9 +17,8 @@ fn make_event(
     ts_secs: i64,
     tokens: TokenCounts,
 ) -> Result<UsageEvent, Box<dyn std::error::Error>> {
-    let ts = Utc
-        .timestamp_opt(ts_secs, 0)
-        .single()
+    let ts = Timestamp::from_second(ts_secs)
+        .ok()
         .ok_or("invalid timestamp")?;
     Ok(UsageEvent {
         event_id: compute_event_id(tool, session_id, native_key),
@@ -61,9 +60,8 @@ fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
     assert_eq!(unsent.len(), 1);
     assert_eq!(unsent[0].event_id, e1.event_id);
 
-    let synced_at = Utc
-        .timestamp_opt(1_765_000_100, 0)
-        .single()
+    let synced_at = Timestamp::from_second(1_765_000_100)
+        .ok()
         .ok_or("invalid ts")?;
     let marked = store.mark_synced(std::slice::from_ref(&e1.event_id), synced_at)?;
     assert_eq!(marked, 1);
@@ -108,7 +106,7 @@ fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
     assert_eq!(unsent_after.len(), 1);
     assert_eq!(unsent_after[0].tokens.input_tokens, 100);
     assert_eq!(unsent_after[0].tokens.output_tokens, 120);
-    assert_eq!(unsent_after[0].timestamp.timestamp(), 1_765_000_050);
+    assert_eq!(unsent_after[0].timestamp.as_second(), 1_765_000_050);
     Ok(())
 }
 
@@ -439,9 +437,8 @@ fn query_filters_daily_grouping_unsent_order_and_schema_privacy()
     assert_eq!(sub_only[0].model, "claude-haiku-5-5");
     assert_eq!(sub_only[0].tokens.input_tokens, 40);
 
-    let day2_start = Utc
-        .timestamp_opt(1_796_800_000, 0)
-        .single()
+    let day2_start = Timestamp::from_second(1_796_800_000)
+        .ok()
         .ok_or("invalid ts")?;
     let daily = store.query_daily(&QueryFilter {
         since: Some(day2_start),
