@@ -537,6 +537,23 @@ impl LocalStore {
         Ok(rows)
     }
 
+    pub fn query_events(&self, filter: &QueryFilter) -> Result<Vec<UsageEvent>, StoreError> {
+        let (where_sql, values) = build_filter_clause(filter);
+        let sql = format!(
+            "SELECT event_id, tool, model, session_id, is_subagent, subagent_id,
+                    timestamp_secs, timestamp_nanos,
+                    input_tokens, output_tokens, thinking_tokens,
+                    cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens
+             FROM usage_events{where_sql}
+             ORDER BY timestamp_secs ASC, timestamp_nanos ASC, event_id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(values), row_to_event)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn count_events(&self) -> Result<u64, StoreError> {
         let count: i64 = self
             .conn

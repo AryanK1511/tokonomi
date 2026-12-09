@@ -1,36 +1,110 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use chrono::{TimeZone, Utc};
 use proptest::prelude::*;
-use tokonomi_core::model::{TokenCounts, Tool};
+use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::pricing::{
-    ModelRates, ModelUsageSummary, PricingConfig, compute_roi_bps, default_price_table,
-    format_usd_from_nanodollars, lookup_rates, price_summaries, price_tokens, resolve_model_alias,
+    CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, PricingConfig,
+    RateCard, TierMode, bundled_price_catalog, compute_roi_bps, format_usd_from_nanodollars,
+    lookup_rate_card, merge_source_catalogs, parse_litellm_catalog, parse_models_dev_catalog,
+    price_events, price_tokens, select_active_catalog,
 };
 
-fn naive_price_tokens_u128(tokens: &TokenCounts, rates: &ModelRates) -> u64 {
-    let picodollars: u128 = u128::from(tokens.input_tokens)
-        * u128::from(rates.input_micro_per_mtok)
+fn ts(secs: i64) -> chrono::DateTime<Utc> {
+    Utc.timestamp_opt(secs, 0)
+        .single()
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+}
+
+fn make_event(tool: Tool, model: &str, key: &str, tokens: TokenCounts) -> UsageEvent {
+    UsageEvent {
+        event_id: compute_event_id(tool, "sess-1", key),
+        tool,
+        model: model.to_owned(),
+        session_id: "sess-1".to_owned(),
+        is_subagent: false,
+        subagent_id: None,
+        timestamp: ts(1_765_000_000),
+        tokens,
+    }
+}
+
+fn naive_picodollars(tokens: &TokenCounts, rates: &ModelRates) -> u128 {
+    u128::from(tokens.input_tokens) * u128::from(rates.input_micro_per_mtok)
         + u128::from(tokens.output_tokens) * u128::from(rates.output_micro_per_mtok)
         + u128::from(tokens.thinking_tokens) * u128::from(rates.thinking_micro_per_mtok)
         + u128::from(tokens.cache_read_tokens) * u128::from(rates.cache_read_micro_per_mtok)
-        + u128::from(tokens.cache_write_5m_tokens)
-            * u128::from(rates.cache_write_5m_micro_per_mtok)
-        + u128::from(tokens.cache_write_1h_tokens)
-            * u128::from(rates.cache_write_1h_micro_per_mtok);
-    let rounded = (picodollars + 500) / 1_000;
+        + u128::from(tokens.cache_write_5m_tokens) * u128::from(rates.cache_write_5m_micro_per_mtok)
+        + u128::from(tokens.cache_write_1h_tokens) * u128::from(rates.cache_write_1h_micro_per_mtok)
+}
+
+fn naive_price_tokens_u128(tokens: &TokenCounts, rates: &ModelRates) -> u64 {
+    let rounded = (naive_picodollars(tokens, rates) + 500) / 1_000;
     u64::try_from(rounded).unwrap_or(u64::MAX)
 }
 
-// Covers: INV-4 R-PR-1
+fn naive_event_picodollars(tokens: &TokenCounts, card: &RateCard) -> u128 {
+    let Some(high) = card.above_200k else {
+        return naive_picodollars(tokens, &card.base);
+    };
+    match card.tier_mode {
+        TierMode::WholeRequest => {
+            let prompt_tokens = tokens
+                .input_tokens
+                .saturating_add(tokens.cache_read_tokens)
+                .saturating_add(tokens.cache_write_5m_tokens)
+                .saturating_add(tokens.cache_write_1h_tokens);
+            if prompt_tokens > LONG_CONTEXT_THRESHOLD_TOKENS {
+                naive_picodollars(tokens, &high)
+            } else {
+                naive_picodollars(tokens, &card.base)
+            }
+        }
+        TierMode::Marginal => {
+            let split = |n: u64, base_r: u64, high_r: u64| -> u128 {
+                let lo = n.min(LONG_CONTEXT_THRESHOLD_TOKENS);
+                let hi = n.saturating_sub(LONG_CONTEXT_THRESHOLD_TOKENS);
+                u128::from(lo) * u128::from(base_r) + u128::from(hi) * u128::from(high_r)
+            };
+            split(
+                tokens.input_tokens,
+                card.base.input_micro_per_mtok,
+                high.input_micro_per_mtok,
+            ) + split(
+                tokens.output_tokens,
+                card.base.output_micro_per_mtok,
+                high.output_micro_per_mtok,
+            ) + split(
+                tokens.thinking_tokens,
+                card.base.thinking_micro_per_mtok,
+                high.thinking_micro_per_mtok,
+            ) + split(
+                tokens.cache_read_tokens,
+                card.base.cache_read_micro_per_mtok,
+                high.cache_read_micro_per_mtok,
+            ) + split(
+                tokens.cache_write_5m_tokens,
+                card.base.cache_write_5m_micro_per_mtok,
+                high.cache_write_5m_micro_per_mtok,
+            ) + split(
+                tokens.cache_write_1h_tokens,
+                card.base.cache_write_1h_micro_per_mtok,
+                high.cache_write_1h_micro_per_mtok,
+            )
+        }
+    }
+}
+
+// Covers: INV-4 R-PR-1 R-PR-6
 #[test]
 fn pricing_source_contains_zero_floating_point_types_and_computes_exact_nanodollars()
 -> Result<(), Box<dyn std::error::Error>> {
-    let src_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pricing.rs");
-    let src = std::fs::read_to_string(&src_path)?;
+    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let pricing_src = std::fs::read_to_string(src_dir.join("pricing.rs"))?;
     for forbidden in ["f32", "f64", "as f32", "as f64"] {
         assert!(
-            !src.contains(forbidden),
+            !pricing_src.contains(forbidden),
             "pricing.rs must not use floating-point token `{forbidden}`"
         );
     }
@@ -90,77 +164,60 @@ proptest! {
     }
 }
 
-// Covers: R-PR-2
-#[test]
-fn alias_resolution_cycle_safety_and_rate_override_precedence() {
-    let mut aliases = BTreeMap::new();
-    aliases.insert("my-fast-model".to_owned(), "mid-alias".to_owned());
-    aliases.insert("mid-alias".to_owned(), "claude-sonnet-4-6".to_owned());
-    aliases.insert("cyc-a".to_owned(), "cyc-b".to_owned());
-    aliases.insert("cyc-b".to_owned(), "cyc-a".to_owned());
-
-    assert_eq!(
-        resolve_model_alias("my-fast-model", &aliases),
-        "claude-sonnet-4-6"
-    );
-    let resolved_cycle = resolve_model_alias("cyc-a", &aliases);
-    assert!(resolved_cycle == "cyc-a" || resolved_cycle == "cyc-b");
-
-    let defaults = default_price_table();
-    assert!(!defaults.is_empty());
-
-    let override_rate = ModelRates {
-        input_micro_per_mtok: 9_999_000,
-        output_micro_per_mtok: 19_999_000,
-        ..ModelRates::default()
-    };
-    let mut cfg = PricingConfig {
-        aliases,
-        ..PricingConfig::default()
-    };
-    cfg.rate_overrides
-        .insert("claude-sonnet-4-6".to_owned(), override_rate);
-
-    assert_eq!(lookup_rates("my-fast-model", &cfg), Some(override_rate));
-}
-
 // Covers: R-PR-3
 #[test]
 fn unpriced_models_are_reported_without_failing_query() {
-    let mut cfg = PricingConfig::default();
-    cfg.rate_overrides.insert(
+    let mut models = BTreeMap::new();
+    models.insert(
         "known-model".to_owned(),
-        ModelRates {
-            input_micro_per_mtok: 1_000_000,
-            ..ModelRates::default()
+        RateCard {
+            base: ModelRates {
+                input_micro_per_mtok: 1_000_000,
+                ..ModelRates::default()
+            },
+            above_200k: None,
+            tier_mode: TierMode::WholeRequest,
         },
     );
-
-    let summaries = vec![
-        ModelUsageSummary {
-            tool: Tool::ClaudeCode,
-            model: "known-model".to_owned(),
-            tokens: TokenCounts {
+    let catalog = PriceCatalog {
+        generated_at: ts(1_765_000_000),
+        models,
+    };
+    let events = vec![
+        make_event(
+            Tool::ClaudeCode,
+            "known-model",
+            "k1",
+            TokenCounts {
                 input_tokens: 1_000,
                 ..TokenCounts::default()
             },
-            event_count: 2,
-        },
-        ModelUsageSummary {
-            tool: Tool::Codex,
-            model: "mystery-model-99".to_owned(),
-            tokens: TokenCounts {
-                input_tokens: 5_000,
+        ),
+        make_event(
+            Tool::Codex,
+            "gpt-6.2-sol",
+            "k2",
+            TokenCounts {
+                input_tokens: 2_000,
                 ..TokenCounts::default()
             },
-            event_count: 3,
-        },
+        ),
+        make_event(
+            Tool::Codex,
+            "gpt-6.2-sol",
+            "k3",
+            TokenCounts {
+                input_tokens: 3_000,
+                ..TokenCounts::default()
+            },
+        ),
     ];
 
-    let report = price_summaries(&summaries, &cfg);
+    let report = price_events(&events, &catalog, &PricingConfig::default());
     assert_eq!(report.total_cost_nanodollars, 1_000_000);
-    assert_eq!(report.unpriced_events, 3);
-    assert!(report.unpriced_models.contains("mystery-model-99"));
+    assert_eq!(report.unpriced_events, 2);
+    assert!(report.unpriced_models.contains("gpt-6.2-sol"));
+    assert_eq!(report.cost_by_tool.get(&Tool::Codex), Some(&0));
 }
 
 // Covers: R-PR-4
@@ -179,47 +236,565 @@ proptest! {
 
 // Covers: R-PR-5
 #[test]
-fn pricing_on_read_sums_raw_tokens_per_model_before_pricing_and_reprices_on_config_change() {
-    let summaries = vec![
-        ModelUsageSummary {
-            tool: Tool::Antigravity,
-            model: "custom-gemini".to_owned(),
-            tokens: TokenCounts {
-                cache_read_tokens: 1,
+fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumulation() {
+    let sonnet_card = RateCard {
+        base: ModelRates {
+            input_micro_per_mtok: 3_000_000,
+            output_micro_per_mtok: 15_000_000,
+            thinking_micro_per_mtok: 15_000_000,
+            cache_read_micro_per_mtok: 300_000,
+            cache_write_5m_micro_per_mtok: 3_750_000,
+            cache_write_1h_micro_per_mtok: 6_000_000,
+        },
+        above_200k: Some(ModelRates {
+            input_micro_per_mtok: 6_000_000,
+            output_micro_per_mtok: 22_500_000,
+            thinking_micro_per_mtok: 22_500_000,
+            cache_read_micro_per_mtok: 600_000,
+            cache_write_5m_micro_per_mtok: 7_500_000,
+            cache_write_1h_micro_per_mtok: 12_000_000,
+        }),
+        tier_mode: TierMode::WholeRequest,
+    };
+    let marginal_card = RateCard {
+        base: ModelRates {
+            input_micro_per_mtok: 1_000_000,
+            output_micro_per_mtok: 4_000_000,
+            ..ModelRates::default()
+        },
+        above_200k: Some(ModelRates {
+            input_micro_per_mtok: 2_000_000,
+            output_micro_per_mtok: 8_000_000,
+            ..ModelRates::default()
+        }),
+        tier_mode: TierMode::Marginal,
+    };
+    let mut models = BTreeMap::new();
+    models.insert("claude-sonnet-4-6".to_owned(), sonnet_card);
+    models.insert("tiered-marginal".to_owned(), marginal_card);
+    models.insert(
+        "custom-gemini".to_owned(),
+        RateCard {
+            base: ModelRates {
+                cache_read_micro_per_mtok: 312_500,
+                ..ModelRates::default()
+            },
+            above_200k: None,
+            tier_mode: TierMode::WholeRequest,
+        },
+    );
+    let catalog1 = PriceCatalog {
+        generated_at: ts(1_765_000_000),
+        models,
+    };
+
+    let whole_events = vec![
+        make_event(
+            Tool::ClaudeCode,
+            "claude-sonnet-4-6",
+            "at-200k",
+            TokenCounts {
+                input_tokens: 100_000,
+                cache_read_tokens: 100_000,
+                output_tokens: 1_000,
                 ..TokenCounts::default()
             },
-            event_count: 1,
-        },
-        ModelUsageSummary {
-            tool: Tool::Antigravity,
-            model: "custom-gemini".to_owned(),
-            tokens: TokenCounts {
-                cache_read_tokens: 1,
+        ),
+        make_event(
+            Tool::ClaudeCode,
+            "claude-sonnet-4-6",
+            "above-200k",
+            TokenCounts {
+                input_tokens: 100_001,
+                cache_read_tokens: 100_000,
+                output_tokens: 1_000,
                 ..TokenCounts::default()
             },
-            event_count: 1,
-        },
+        ),
     ];
+    let rep_whole = price_events(&whole_events, &catalog1, &PricingConfig::default());
+    assert_eq!(rep_whole.total_cost_nanodollars, 1_027_506_000);
 
-    let mut cfg1 = PricingConfig::default();
-    cfg1.rate_overrides.insert(
-        "custom-gemini".to_owned(),
-        ModelRates {
-            cache_read_micro_per_mtok: 312_500,
+    let marginal_events = vec![make_event(
+        Tool::Codex,
+        "tiered-marginal",
+        "m1",
+        TokenCounts {
+            input_tokens: 250_000,
+            output_tokens: 10_000,
+            ..TokenCounts::default()
+        },
+    )];
+    let rep_marginal = price_events(&marginal_events, &catalog1, &PricingConfig::default());
+    assert_eq!(rep_marginal.total_cost_nanodollars, 340_000_000);
+
+    let rounding_events = vec![
+        make_event(
+            Tool::Antigravity,
+            "custom-gemini",
+            "r1",
+            TokenCounts {
+                cache_read_tokens: 1,
+                ..TokenCounts::default()
+            },
+        ),
+        make_event(
+            Tool::Antigravity,
+            "custom-gemini",
+            "r2",
+            TokenCounts {
+                cache_read_tokens: 1,
+                ..TokenCounts::default()
+            },
+        ),
+    ];
+    let rep_r1 = price_events(&rounding_events, &catalog1, &PricingConfig::default());
+    assert_eq!(rep_r1.total_cost_nanodollars, 625);
+
+    let mut catalog2 = catalog1;
+    if let Some(card) = catalog2.models.get_mut("custom-gemini") {
+        card.base.cache_read_micro_per_mtok = 1_000_000;
+    }
+    let rep_r2 = price_events(&rounding_events, &catalog2, &PricingConfig::default());
+    assert_eq!(rep_r2.total_cost_nanodollars, 2_000);
+}
+
+// Covers: R-PR-5
+proptest! {
+    #[test]
+    fn per_event_tiered_pricing_matches_picodollar_reference_oracle(
+        in1 in 0u64..400_000,
+        cr1 in 0u64..200_000,
+        out1 in 0u64..250_000,
+        in2 in 0u64..400_000,
+        cr2 in 0u64..200_000,
+        out2 in 0u64..250_000,
+        whole_request in any::<bool>(),
+    ) {
+        let card = RateCard {
+            base: ModelRates {
+                input_micro_per_mtok: 3_000_000,
+                output_micro_per_mtok: 15_000_000,
+                thinking_micro_per_mtok: 15_000_000,
+                cache_read_micro_per_mtok: 300_000,
+                cache_write_5m_micro_per_mtok: 3_750_000,
+                cache_write_1h_micro_per_mtok: 6_000_000,
+            },
+            above_200k: Some(ModelRates {
+                input_micro_per_mtok: 6_000_000,
+                output_micro_per_mtok: 22_500_000,
+                thinking_micro_per_mtok: 22_500_000,
+                cache_read_micro_per_mtok: 600_000,
+                cache_write_5m_micro_per_mtok: 7_500_000,
+                cache_write_1h_micro_per_mtok: 12_000_000,
+            }),
+            tier_mode: if whole_request {
+                TierMode::WholeRequest
+            } else {
+                TierMode::Marginal
+            },
+        };
+        let mut models = BTreeMap::new();
+        models.insert("test-model".to_owned(), card);
+        let catalog = PriceCatalog {
+            generated_at: ts(1_765_000_000),
+            models,
+        };
+        let t1 = TokenCounts {
+            input_tokens: in1,
+            cache_read_tokens: cr1,
+            output_tokens: out1,
+            ..TokenCounts::default()
+        };
+        let t2 = TokenCounts {
+            input_tokens: in2,
+            cache_read_tokens: cr2,
+            output_tokens: out2,
+            ..TokenCounts::default()
+        };
+        let events = vec![
+            make_event(Tool::ClaudeCode, "test-model", "e1", t1),
+            make_event(Tool::ClaudeCode, "test-model", "e2", t2),
+        ];
+        let expected_picos = naive_event_picodollars(&t1, &card) + naive_event_picodollars(&t2, &card);
+        let expected = u64::try_from((expected_picos + 500) / 1_000).unwrap_or(u64::MAX);
+        let report = price_events(&events, &catalog, &PricingConfig::default());
+        prop_assert_eq!(report.total_cost_nanodollars, expected);
+    }
+}
+
+// Covers: R-PR-6
+#[test]
+fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multipliers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let litellm_json = r#"{
+        "sample_spec": { "max_tokens": 4096 },
+        "text-embedding-3-small": { "input_cost_per_token": 2e-8 },
+        "bad-negative": { "input_cost_per_token": -0.000001, "output_cost_per_token": 0.000002 },
+        "claude-sonnet-4-6": {
+            "litellm_provider": "anthropic",
+            "input_cost_per_token": 3e-6,
+            "output_cost_per_token": 0.000015,
+            "input_cost_per_token_above_200k_tokens": 6e-6,
+            "output_cost_per_token_above_200k_tokens": 0.0000225
+        },
+        "gpt-5-codex": {
+            "litellm_provider": "openai",
+            "input_cost_per_token": 0.00000125,
+            "output_cost_per_token": 0.00001
+        },
+        "gemini-3-pro": {
+            "litellm_provider": "gemini",
+            "input_cost_per_token": 0.00000125,
+            "output_cost_per_token": 0.00001
+        }
+    }"#;
+
+    let litellm = parse_litellm_catalog(litellm_json, ts(1_765_000_000))?;
+    assert!(!litellm.models.contains_key("sample_spec"));
+    assert!(!litellm.models.contains_key("text-embedding-3-small"));
+    assert!(!litellm.models.contains_key("bad-negative"));
+
+    let sonnet = litellm
+        .models
+        .get("claude-sonnet-4-6")
+        .ok_or("missing claude-sonnet-4-6")?;
+    assert_eq!(sonnet.base.input_micro_per_mtok, 3_000_000);
+    assert_eq!(sonnet.base.output_micro_per_mtok, 15_000_000);
+    assert_eq!(sonnet.base.thinking_micro_per_mtok, 15_000_000);
+    assert_eq!(sonnet.base.cache_read_micro_per_mtok, 300_000);
+    assert_eq!(sonnet.base.cache_write_5m_micro_per_mtok, 3_750_000);
+    assert_eq!(sonnet.base.cache_write_1h_micro_per_mtok, 6_000_000);
+    assert_eq!(sonnet.tier_mode, TierMode::WholeRequest);
+    let sonnet_hi = sonnet.above_200k.ok_or("missing sonnet above_200k")?;
+    assert_eq!(sonnet_hi.input_micro_per_mtok, 6_000_000);
+    assert_eq!(sonnet_hi.output_micro_per_mtok, 22_500_000);
+    assert_eq!(sonnet_hi.thinking_micro_per_mtok, 22_500_000);
+    assert_eq!(sonnet_hi.cache_read_micro_per_mtok, 600_000);
+    assert_eq!(sonnet_hi.cache_write_5m_micro_per_mtok, 7_500_000);
+    assert_eq!(sonnet_hi.cache_write_1h_micro_per_mtok, 12_000_000);
+
+    let codex = litellm
+        .models
+        .get("gpt-5-codex")
+        .ok_or("missing gpt-5-codex")?;
+    assert_eq!(codex.base.input_micro_per_mtok, 1_250_000);
+    assert_eq!(codex.base.output_micro_per_mtok, 10_000_000);
+    assert_eq!(codex.base.thinking_micro_per_mtok, 10_000_000);
+    assert_eq!(codex.base.cache_read_micro_per_mtok, 125_000);
+    assert_eq!(codex.base.cache_write_5m_micro_per_mtok, 1_250_000);
+    assert_eq!(codex.base.cache_write_1h_micro_per_mtok, 1_250_000);
+
+    let gemini = litellm
+        .models
+        .get("gemini-3-pro")
+        .ok_or("missing gemini-3-pro")?;
+    assert_eq!(gemini.base.cache_read_micro_per_mtok, 125_000);
+    assert_eq!(gemini.base.cache_write_5m_micro_per_mtok, 1_250_000);
+    assert_eq!(gemini.base.cache_write_1h_micro_per_mtok, 1_250_000);
+    assert_eq!(gemini.tier_mode, TierMode::WholeRequest);
+
+    let models_dev_json = r#"{
+        "anthropic": {
+            "models": {
+                "claude-sonnet-5-5": {
+                    "cost": {
+                        "input": 3,
+                        "output": 15,
+                        "cache_read": 0.3,
+                        "cache_write": 3.75
+                    }
+                },
+                "invalid-entry": {
+                    "cost": { "input": 1.0 }
+                }
+            }
+        },
+        "google": {
+            "models": {
+                "gemini-4-neon": {
+                    "cost": {
+                        "input": 1.25,
+                        "output": 10
+                    }
+                }
+            }
+        }
+    }"#;
+    let mdev = parse_models_dev_catalog(models_dev_json, ts(1_765_000_000))?;
+    assert!(!mdev.models.contains_key("invalid-entry"));
+    let s55 = mdev
+        .models
+        .get("claude-sonnet-5-5")
+        .ok_or("missing claude-sonnet-5-5")?;
+    assert_eq!(s55.base.input_micro_per_mtok, 3_000_000);
+    assert_eq!(s55.base.output_micro_per_mtok, 15_000_000);
+    assert_eq!(s55.base.thinking_micro_per_mtok, 15_000_000);
+    assert_eq!(s55.base.cache_read_micro_per_mtok, 300_000);
+    assert_eq!(s55.base.cache_write_5m_micro_per_mtok, 3_750_000);
+    assert_eq!(s55.base.cache_write_1h_micro_per_mtok, 6_000_000);
+
+    let neon = mdev
+        .models
+        .get("gemini-4-neon")
+        .ok_or("missing gemini-4-neon")?;
+    assert_eq!(neon.base.input_micro_per_mtok, 1_250_000);
+    assert_eq!(neon.base.output_micro_per_mtok, 10_000_000);
+    assert_eq!(neon.base.cache_read_micro_per_mtok, 125_000);
+    assert_eq!(neon.base.cache_write_5m_micro_per_mtok, 1_250_000);
+    assert_eq!(neon.base.cache_write_1h_micro_per_mtok, 1_250_000);
+    Ok(())
+}
+
+// Covers: R-PR-6 INV-4
+proptest! {
+    #[test]
+    fn exact_decimal_parsing_roundtrips_micro_per_mtok_without_float_drift(
+        in_micro in 1u64..100_000_000,
+        out_micro in 1u64..200_000_000,
+    ) {
+        let fmt_per_mtok = |m: u64| format!("{}.{:06}", m / 1_000_000, m % 1_000_000);
+        let fmt_per_tok = |m: u64| format!("0.{m:012}");
+
+        let mdev_json = format!(
+            r#"{{"openai":{{"models":{{"m":{{"cost":{{"input":{},"output":{}}}}}}}}}}}"#,
+            fmt_per_mtok(in_micro),
+            fmt_per_mtok(out_micro),
+        );
+        let mdev = parse_models_dev_catalog(&mdev_json, ts(1_765_000_000))
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let card_m = mdev
+            .models
+            .get("m")
+            .ok_or_else(|| TestCaseError::fail("missing model m"))?;
+        prop_assert_eq!(card_m.base.input_micro_per_mtok, in_micro);
+        prop_assert_eq!(card_m.base.output_micro_per_mtok, out_micro);
+
+        let litellm_json = format!(
+            r#"{{"m":{{"input_cost_per_token":{},"output_cost_per_token":{}}}}}"#,
+            fmt_per_tok(in_micro),
+            fmt_per_tok(out_micro),
+        );
+        let litellm = parse_litellm_catalog(&litellm_json, ts(1_765_000_000))
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        let card_l = litellm
+            .models
+            .get("m")
+            .ok_or_else(|| TestCaseError::fail("missing model m"))?;
+        prop_assert_eq!(card_l.base.input_micro_per_mtok, in_micro);
+        prop_assert_eq!(card_l.base.output_micro_per_mtok, out_micro);
+    }
+}
+
+// Covers: R-PR-7
+#[test]
+fn catalog_merge_prefers_litellm_and_select_active_prefers_newer_timestamp() {
+    let bundled_default = bundled_price_catalog();
+    assert!(!bundled_default.models.is_empty());
+
+    let rate = |v: u64| RateCard {
+        base: ModelRates {
+            input_micro_per_mtok: v,
+            output_micro_per_mtok: v * 2,
             ..ModelRates::default()
         },
-    );
-    let r1 = price_summaries(&summaries, &cfg1);
-    assert_eq!(r1.total_cost_nanodollars, 625);
+        above_200k: None,
+        tier_mode: TierMode::WholeRequest,
+    };
 
-    let mut cfg2 = PricingConfig::default();
-    cfg2.rate_overrides.insert(
-        "custom-gemini".to_owned(),
-        ModelRates {
-            cache_read_micro_per_mtok: 1_000_000,
+    let litellm = PriceCatalog {
+        generated_at: ts(2_000),
+        models: BTreeMap::from([("shared".to_owned(), rate(1_000_000))]),
+    };
+    let models_dev = PriceCatalog {
+        generated_at: ts(2_000),
+        models: BTreeMap::from([
+            ("shared".to_owned(), rate(9_000_000)),
+            ("gap-only".to_owned(), rate(2_000_000)),
+        ]),
+    };
+    let merged = merge_source_catalogs(Some(&litellm), Some(&models_dev));
+    assert_eq!(
+        merged
+            .models
+            .get("shared")
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        merged
+            .models
+            .get("gap-only")
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(2_000_000)
+    );
+
+    let bundled = PriceCatalog {
+        generated_at: ts(5_000),
+        models: BTreeMap::from([
+            ("shared".to_owned(), rate(5_000_000)),
+            ("bundled-only".to_owned(), rate(3_000_000)),
+        ]),
+    };
+    let stale_cached = PriceCatalog {
+        generated_at: ts(4_000),
+        models: BTreeMap::from([
+            ("shared".to_owned(), rate(1_000_000)),
+            ("cached-only".to_owned(), rate(4_000_000)),
+        ]),
+    };
+    let active_when_stale = select_active_catalog(&bundled, Some(&stale_cached));
+    assert_eq!(
+        active_when_stale
+            .models
+            .get("shared")
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(5_000_000)
+    );
+    assert_eq!(
+        active_when_stale
+            .models
+            .get("cached-only")
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(4_000_000)
+    );
+
+    let newer_cached = PriceCatalog {
+        generated_at: ts(5_000),
+        models: BTreeMap::from([("shared".to_owned(), rate(7_000_000))]),
+    };
+    let active_when_newer = select_active_catalog(&bundled, Some(&newer_cached));
+    assert_eq!(
+        active_when_newer
+            .models
+            .get("shared")
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(7_000_000)
+    );
+    assert_eq!(
+        active_when_newer
+            .models
+            .get("bundled-only")
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(3_000_000)
+    );
+}
+
+// Covers: R-PR-8
+#[test]
+fn model_lookup_normalizes_prefixes_punctuation_dates_and_effort_suffixes_without_guessing() {
+    let rate = |v: u64| RateCard {
+        base: ModelRates {
+            input_micro_per_mtok: v,
             ..ModelRates::default()
         },
+        above_200k: None,
+        tier_mode: TierMode::WholeRequest,
+    };
+    let catalog = PriceCatalog {
+        generated_at: ts(1_765_000_000),
+        models: BTreeMap::from([
+            ("claude-sonnet-4-6".to_owned(), rate(3_000_000)),
+            ("bedrock/claude-sonnet-4-6".to_owned(), rate(3_300_000)),
+            ("gemini-4-neon".to_owned(), rate(1_250_000)),
+            ("gpt-5.3-codex".to_owned(), rate(1_500_000)),
+        ]),
+    };
+
+    assert_eq!(
+        lookup_rate_card("bedrock/claude-sonnet-4-6", &catalog)
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(3_300_000)
     );
-    let r2 = price_summaries(&summaries, &cfg2);
-    assert_eq!(r2.total_cost_nanodollars, 2_000);
+    assert_eq!(
+        lookup_rate_card("anthropic/CLAUDE-SONNET-4.6-20260217", &catalog)
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(3_000_000)
+    );
+    assert_eq!(
+        lookup_rate_card("openrouter/anthropic/claude-sonnet-4-6@20260217", &catalog)
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(3_000_000)
+    );
+    assert_eq!(
+        lookup_rate_card("gemini-4-neon-h", &catalog).map(|c| c.base.input_micro_per_mtok),
+        Some(1_250_000)
+    );
+    assert_eq!(
+        lookup_rate_card("google/gemini-4-neon-high", &catalog)
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(1_250_000)
+    );
+    assert_eq!(
+        lookup_rate_card("openai/gpt-5-3-codex-latest", &catalog)
+            .map(|c| c.base.input_micro_per_mtok),
+        Some(1_500_000)
+    );
+    assert_eq!(lookup_rate_card("gpt-6.2-sol", &catalog), None);
+    assert_eq!(lookup_rate_card("gpt-6.2-astra", &catalog), None);
+}
+
+// Covers: R-PR-8
+proptest! {
+    #[test]
+    fn normalized_lookup_resolves_prefixed_dated_and_suffixed_variants(
+        prefix in prop::sample::select(vec![
+            "", "anthropic/", "openai/", "google/", "gemini/", "vertex_ai/", "openrouter/anthropic/"
+        ]),
+        suffix in prop::sample::select(vec![
+            "", "-h", "-l", "-m", "-high", "-low", "-medium", "-latest"
+        ]),
+        with_date in any::<bool>(),
+        uppercase in any::<bool>(),
+    ) {
+        let card = RateCard {
+            base: ModelRates {
+                input_micro_per_mtok: 3_000_000,
+                ..ModelRates::default()
+            },
+            above_200k: None,
+            tier_mode: TierMode::WholeRequest,
+        };
+        let catalog = PriceCatalog {
+            generated_at: ts(1_765_000_000),
+            models: BTreeMap::from([("claude-sonnet-4-6".to_owned(), card)]),
+        };
+        let date = if with_date { "-20260217" } else { "" };
+        let mut candidate = format!("{prefix}claude-sonnet-4.6{date}{suffix}");
+        if uppercase {
+            candidate = candidate.to_ascii_uppercase();
+        }
+        prop_assert_eq!(lookup_rate_card(&candidate, &catalog), Some(&card));
+    }
+}
+
+// Covers: R-PR-9
+#[test]
+fn rejects_malformed_wrong_root_or_empty_upstream_catalogs() {
+    let now = ts(1_765_000_000);
+    assert!(matches!(
+        parse_litellm_catalog("{not valid json", now),
+        Err(CatalogParseError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        parse_litellm_catalog("[1, 2, 3]", now),
+        Err(CatalogParseError::InvalidStructure(_))
+    ));
+    assert!(matches!(
+        parse_litellm_catalog(r#"{"sample_spec":{"max_tokens":100}}"#, now),
+        Err(CatalogParseError::EmptyCatalog)
+    ));
+
+    assert!(matches!(
+        parse_models_dev_catalog("{not valid json", now),
+        Err(CatalogParseError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        parse_models_dev_catalog(r#""hello""#, now),
+        Err(CatalogParseError::InvalidStructure(_))
+    ));
+    assert!(matches!(
+        parse_models_dev_catalog(r#"{"anthropic":{"models":{}}}"#, now),
+        Err(CatalogParseError::EmptyCatalog)
+    ));
 }

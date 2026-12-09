@@ -1,0 +1,394 @@
+{
+  "generated_at": "2026-12-09T00:00:00Z",
+  "models": {
+    "claude-3-5-haiku": {
+      "base": {
+        "input_micro_per_mtok": 1000000,
+        "output_micro_per_mtok": 5000000,
+        "thinking_micro_per_mtok": 5000000,
+        "cache_read_micro_per_mtok": 100000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 2000000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "claude-haiku-4-5": {
+      "base": {
+        "input_micro_per_mtok": 1000000,
+        "output_micro_per_mtok": 5000000,
+        "thinking_micro_per_mtok": 5000000,
+        "cache_read_micro_per_mtok": 100000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 2000000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "claude-haiku-5-5": {
+      "base": {
+        "input_micro_per_mtok": 1000000,
+        "output_micro_per_mtok": 5000000,
+        "thinking_micro_per_mtok": 5000000,
+        "cache_read_micro_per_mtok": 100000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 2000000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "claude-opus-4": {
+      "base": {
+        "input_micro_per_mtok": 15000000,
+        "output_micro_per_mtok": 75000000,
+        "thinking_micro_per_mtok": 75000000,
+        "cache_read_micro_per_mtok": 1500000,
+        "cache_write_5m_micro_per_mtok": 18750000,
+        "cache_write_1h_micro_per_mtok": 30000000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "claude-opus-4-1": {
+      "base": {
+        "input_micro_per_mtok": 15000000,
+        "output_micro_per_mtok": 75000000,
+        "thinking_micro_per_mtok": 75000000,
+        "cache_read_micro_per_mtok": 1500000,
+        "cache_write_5m_micro_per_mtok": 18750000,
+        "cache_write_1h_micro_per_mtok": 30000000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "claude-opus-4-5": {
+      "base": {
+        "input_micro_per_mtok": 5000000,
+        "output_micro_per_mtok": 25000000,
+        "thinking_micro_per_mtok": 25000000,
+        "cache_read_micro_per_mtok": 500000,
+        "cache_write_5m_micro_per_mtok": 6250000,
+        "cache_write_1h_micro_per_mtok": 10000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 10000000,
+        "output_micro_per_mtok": 37500000,
+        "thinking_micro_per_mtok": 37500000,
+        "cache_read_micro_per_mtok": 1000000,
+        "cache_write_5m_micro_per_mtok": 12500000,
+        "cache_write_1h_micro_per_mtok": 20000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "claude-opus-4-6": {
+      "base": {
+        "input_micro_per_mtok": 5000000,
+        "output_micro_per_mtok": 25000000,
+        "thinking_micro_per_mtok": 25000000,
+        "cache_read_micro_per_mtok": 500000,
+        "cache_write_5m_micro_per_mtok": 6250000,
+        "cache_write_1h_micro_per_mtok": 10000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 10000000,
+        "output_micro_per_mtok": 37500000,
+        "thinking_micro_per_mtok": 37500000,
+        "cache_read_micro_per_mtok": 1000000,
+        "cache_write_5m_micro_per_mtok": 12500000,
+        "cache_write_1h_micro_per_mtok": 20000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "claude-opus-5-5": {
+      "base": {
+        "input_micro_per_mtok": 5000000,
+        "output_micro_per_mtok": 25000000,
+        "thinking_micro_per_mtok": 25000000,
+        "cache_read_micro_per_mtok": 500000,
+        "cache_write_5m_micro_per_mtok": 6250000,
+        "cache_write_1h_micro_per_mtok": 10000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 10000000,
+        "output_micro_per_mtok": 37500000,
+        "thinking_micro_per_mtok": 37500000,
+        "cache_read_micro_per_mtok": 1000000,
+        "cache_write_5m_micro_per_mtok": 12500000,
+        "cache_write_1h_micro_per_mtok": 20000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "claude-sonnet-4": {
+      "base": {
+        "input_micro_per_mtok": 3000000,
+        "output_micro_per_mtok": 15000000,
+        "thinking_micro_per_mtok": 15000000,
+        "cache_read_micro_per_mtok": 300000,
+        "cache_write_5m_micro_per_mtok": 3750000,
+        "cache_write_1h_micro_per_mtok": 6000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 6000000,
+        "output_micro_per_mtok": 22500000,
+        "thinking_micro_per_mtok": 22500000,
+        "cache_read_micro_per_mtok": 600000,
+        "cache_write_5m_micro_per_mtok": 7500000,
+        "cache_write_1h_micro_per_mtok": 12000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "claude-sonnet-4-5": {
+      "base": {
+        "input_micro_per_mtok": 3000000,
+        "output_micro_per_mtok": 15000000,
+        "thinking_micro_per_mtok": 15000000,
+        "cache_read_micro_per_mtok": 300000,
+        "cache_write_5m_micro_per_mtok": 3750000,
+        "cache_write_1h_micro_per_mtok": 6000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 6000000,
+        "output_micro_per_mtok": 22500000,
+        "thinking_micro_per_mtok": 22500000,
+        "cache_read_micro_per_mtok": 600000,
+        "cache_write_5m_micro_per_mtok": 7500000,
+        "cache_write_1h_micro_per_mtok": 12000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "claude-sonnet-4-6": {
+      "base": {
+        "input_micro_per_mtok": 3000000,
+        "output_micro_per_mtok": 15000000,
+        "thinking_micro_per_mtok": 15000000,
+        "cache_read_micro_per_mtok": 300000,
+        "cache_write_5m_micro_per_mtok": 3750000,
+        "cache_write_1h_micro_per_mtok": 6000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 6000000,
+        "output_micro_per_mtok": 22500000,
+        "thinking_micro_per_mtok": 22500000,
+        "cache_read_micro_per_mtok": 600000,
+        "cache_write_5m_micro_per_mtok": 7500000,
+        "cache_write_1h_micro_per_mtok": 12000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "claude-sonnet-5-5": {
+      "base": {
+        "input_micro_per_mtok": 3000000,
+        "output_micro_per_mtok": 15000000,
+        "thinking_micro_per_mtok": 15000000,
+        "cache_read_micro_per_mtok": 300000,
+        "cache_write_5m_micro_per_mtok": 3750000,
+        "cache_write_1h_micro_per_mtok": 6000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 6000000,
+        "output_micro_per_mtok": 22500000,
+        "thinking_micro_per_mtok": 22500000,
+        "cache_read_micro_per_mtok": 600000,
+        "cache_write_5m_micro_per_mtok": 7500000,
+        "cache_write_1h_micro_per_mtok": 12000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "codex-auto-review": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 125000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "gemini-2.5-flash": {
+      "base": {
+        "input_micro_per_mtok": 300000,
+        "output_micro_per_mtok": 2500000,
+        "thinking_micro_per_mtok": 2500000,
+        "cache_read_micro_per_mtok": 75000,
+        "cache_write_5m_micro_per_mtok": 300000,
+        "cache_write_1h_micro_per_mtok": 300000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "gemini-2.5-pro": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 312500,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 2500000,
+        "output_micro_per_mtok": 15000000,
+        "thinking_micro_per_mtok": 15000000,
+        "cache_read_micro_per_mtok": 625000,
+        "cache_write_5m_micro_per_mtok": 2500000,
+        "cache_write_1h_micro_per_mtok": 2500000
+      },
+      "tier_mode": "whole_request"
+    },
+    "gemini-3-flash": {
+      "base": {
+        "input_micro_per_mtok": 300000,
+        "output_micro_per_mtok": 2500000,
+        "thinking_micro_per_mtok": 2500000,
+        "cache_read_micro_per_mtok": 75000,
+        "cache_write_5m_micro_per_mtok": 300000,
+        "cache_write_1h_micro_per_mtok": 300000
+      },
+      "above_200k": null,
+      "tier_mode": "whole_request"
+    },
+    "gemini-3-pro": {
+      "base": {
+        "input_micro_per_mtok": 2000000,
+        "output_micro_per_mtok": 12000000,
+        "thinking_micro_per_mtok": 12000000,
+        "cache_read_micro_per_mtok": 200000,
+        "cache_write_5m_micro_per_mtok": 2000000,
+        "cache_write_1h_micro_per_mtok": 2000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 4000000,
+        "output_micro_per_mtok": 18000000,
+        "thinking_micro_per_mtok": 18000000,
+        "cache_read_micro_per_mtok": 400000,
+        "cache_write_5m_micro_per_mtok": 4000000,
+        "cache_write_1h_micro_per_mtok": 4000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "gemini-3.1-pro": {
+      "base": {
+        "input_micro_per_mtok": 2000000,
+        "output_micro_per_mtok": 12000000,
+        "thinking_micro_per_mtok": 12000000,
+        "cache_read_micro_per_mtok": 200000,
+        "cache_write_5m_micro_per_mtok": 2000000,
+        "cache_write_1h_micro_per_mtok": 2000000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 4000000,
+        "output_micro_per_mtok": 18000000,
+        "thinking_micro_per_mtok": 18000000,
+        "cache_read_micro_per_mtok": 400000,
+        "cache_write_5m_micro_per_mtok": 4000000,
+        "cache_write_1h_micro_per_mtok": 4000000
+      },
+      "tier_mode": "whole_request"
+    },
+    "gemini-4-neon": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 312500,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": {
+        "input_micro_per_mtok": 2500000,
+        "output_micro_per_mtok": 15000000,
+        "thinking_micro_per_mtok": 15000000,
+        "cache_read_micro_per_mtok": 625000,
+        "cache_write_5m_micro_per_mtok": 2500000,
+        "cache_write_1h_micro_per_mtok": 2500000
+      },
+      "tier_mode": "whole_request"
+    },
+    "gpt-5": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 125000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "gpt-5-codex": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 125000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "gpt-5-mini": {
+      "base": {
+        "input_micro_per_mtok": 250000,
+        "output_micro_per_mtok": 2000000,
+        "thinking_micro_per_mtok": 2000000,
+        "cache_read_micro_per_mtok": 25000,
+        "cache_write_5m_micro_per_mtok": 250000,
+        "cache_write_1h_micro_per_mtok": 250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "gpt-5.1-codex": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 125000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "gpt-5.2-codex": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 125000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "gpt-5.3-codex": {
+      "base": {
+        "input_micro_per_mtok": 1250000,
+        "output_micro_per_mtok": 10000000,
+        "thinking_micro_per_mtok": 10000000,
+        "cache_read_micro_per_mtok": 125000,
+        "cache_write_5m_micro_per_mtok": 1250000,
+        "cache_write_1h_micro_per_mtok": 1250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    },
+    "o4-mini": {
+      "base": {
+        "input_micro_per_mtok": 250000,
+        "output_micro_per_mtok": 2000000,
+        "thinking_micro_per_mtok": 2000000,
+        "cache_read_micro_per_mtok": 25000,
+        "cache_write_5m_micro_per_mtok": 250000,
+        "cache_write_1h_micro_per_mtok": 250000
+      },
+      "above_200k": null,
+      "tier_mode": "marginal"
+    }
+  }
+}
