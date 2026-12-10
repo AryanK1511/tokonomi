@@ -57,20 +57,20 @@ pub enum AssetLookup {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct EmbeddedAssets;
 
+#[cfg(tokonomi_has_web_dist)]
 impl AssetSource for EmbeddedAssets {
     fn get(&self, path: &str) -> Option<RawAsset> {
-        #[cfg(tokonomi_has_web_dist)]
-        {
-            DistEmbed::get(path).map(|file| RawAsset {
-                bytes: file.data,
-                sha256: file.metadata.sha256_hash(),
-            })
-        }
-        #[cfg(not(tokonomi_has_web_dist))]
-        {
-            let _ = path;
-            None
-        }
+        DistEmbed::get(path).map(|file| RawAsset {
+            bytes: file.data,
+            sha256: file.metadata.sha256_hash(),
+        })
+    }
+}
+
+#[cfg(not(tokonomi_has_web_dist))]
+impl AssetSource for EmbeddedAssets {
+    fn get(&self, _path: &str) -> Option<RawAsset> {
+        None
     }
 }
 
