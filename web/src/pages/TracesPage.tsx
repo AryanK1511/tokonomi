@@ -36,14 +36,40 @@ import {
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-function renderSafeHighlightedSnippet(snippet: string) {
-  const parts = snippet.split(/(<mark>.*?<\/mark>)/gi);
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function renderSafeHighlightedSnippet(snippet: string, query: string) {
+  if (/<mark>.*?<\/mark>/i.test(snippet)) {
+    const parts = snippet.split(/(<mark>.*?<\/mark>)/gi);
+    return parts.map((part, idx) => {
+      const match = part.match(/^<mark>(.*)<\/mark>$/i);
+      if (match) {
+        return (
+          <mark key={idx} className="trace-hit">
+            {match[1]}
+          </mark>
+        );
+      }
+      return <Fragment key={idx}>{part}</Fragment>;
+    });
+  }
+  const terms = query
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+  if (terms.length === 0) {
+    return snippet;
+  }
+  const pattern = new RegExp(`(${terms.map(escapeRegex).join("|")})`, "gi");
+  const parts = snippet.split(pattern);
   return parts.map((part, idx) => {
-    const match = part.match(/^<mark>(.*)<\/mark>$/i);
-    if (match) {
+    const isHit = terms.some((t) => t.toLowerCase() === part.toLowerCase());
+    if (isHit) {
       return (
         <mark key={idx} className="trace-hit">
-          {match[1]}
+          {part}
         </mark>
       );
     }
@@ -433,7 +459,7 @@ export function TracesPage({
                     </div>
 
                     <p className="mt-2 line-clamp-3 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
-                      {renderSafeHighlightedSnippet(hit.snippet)}
+                      {renderSafeHighlightedSnippet(hit.snippet, query)}
                     </p>
 
                     <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">

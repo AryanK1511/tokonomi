@@ -315,7 +315,11 @@ fn hub_store_opens_single_wal_database_with_all_tables_and_refuses_newer_schema(
                 "hostname",
                 "secret_hash",
                 "created_at_us",
-                "revoked_at_us"
+                "revoked_at_us",
+                "os",
+                "arch",
+                "agent_version",
+                "last_seen_at_us"
             ])
         );
         assert_eq!(

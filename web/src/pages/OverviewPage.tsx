@@ -37,6 +37,8 @@ const RANGES = [
   { id: "24h", label: "24h" },
   { id: "7d", label: "7d" },
   { id: "30d", label: "30d" },
+  { id: "90d", label: "90d" },
+  { id: "all", label: "All" },
 ] as const;
 
 export function OverviewPage({
@@ -457,7 +459,8 @@ export function OverviewPage({
                         {machine.hostname}
                       </div>
                       <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                        {machine.os} · {machine.arch} · v{machine.agent_version}
+                        {machine.os ?? "unknown"} · {machine.arch ?? "unknown"} ·{" "}
+                        {machine.agent_version ? `v${machine.agent_version}` : "—"}
                       </div>
                     </div>
                     <StatusPill status={machine.status} />

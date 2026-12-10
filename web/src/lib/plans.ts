@@ -1,124 +1,195 @@
 import type { ToolId } from "@/api/types";
 import { NANODOLLARS_PER_USD } from "./format";
 
+export type ProviderId = "anthropic" | "openai" | "google";
+
 export interface PlanOption {
   id: string;
   tool: ToolId;
-  provider: string;
+  provider: ProviderId;
+  providerLabel: string;
   name: string;
   monthlyUsd: number | null;
+  monthlyNanodollars: number | null;
   description: string;
+}
+
+export function providerForTool(tool: ToolId): ProviderId {
+  switch (tool) {
+    case "claude_code":
+      return "anthropic";
+    case "codex":
+      return "openai";
+    case "antigravity":
+      return "google";
+  }
 }
 
 export const BUNDLED_PLAN_CATALOG: Record<ToolId, PlanOption[]> = {
   claude_code: [
     {
-      id: "claude_pro",
+      id: "free",
       tool: "claude_code",
-      provider: "Anthropic",
+      provider: "anthropic",
+      providerLabel: "Anthropic",
+      name: "Claude Free / Pay-as-you-go",
+      monthlyUsd: 0,
+      monthlyNanodollars: 0,
+      description: "No flat subscription ($0/mo)",
+    },
+    {
+      id: "pro",
+      tool: "claude_code",
+      provider: "anthropic",
+      providerLabel: "Anthropic",
       name: "Claude Pro",
       monthlyUsd: 20,
+      monthlyNanodollars: 20_000_000_000,
       description: "Individual plan ($20/mo)",
     },
     {
-      id: "claude_max_5x",
+      id: "max",
       tool: "claude_code",
-      provider: "Anthropic",
-      name: "Claude Max 5×",
+      provider: "anthropic",
+      providerLabel: "Anthropic",
+      name: "Claude Max",
       monthlyUsd: 100,
+      monthlyNanodollars: 100_000_000_000,
       description: "Expanded usage tier ($100/mo)",
     },
     {
-      id: "claude_max_20x",
+      id: "ultra",
       tool: "claude_code",
-      provider: "Anthropic",
-      name: "Claude Max 20×",
+      provider: "anthropic",
+      providerLabel: "Anthropic",
+      name: "Claude Ultra",
       monthlyUsd: 200,
+      monthlyNanodollars: 200_000_000_000,
       description: "Highest individual usage tier ($200/mo)",
-    },
-    {
-      id: "custom",
-      tool: "claude_code",
-      provider: "Anthropic",
-      name: "Custom / Team Override",
-      monthlyUsd: null,
-      description: "Specify custom monthly USD",
-    },
-    {
-      id: "none",
-      tool: "claude_code",
-      provider: "Anthropic",
-      name: "Pay-as-you-go / None",
-      monthlyUsd: 0,
-      description: "API billing only (ROI hidden)",
     },
   ],
   codex: [
     {
-      id: "chatgpt_plus",
+      id: "free",
       tool: "codex",
-      provider: "OpenAI",
+      provider: "openai",
+      providerLabel: "OpenAI",
+      name: "OpenAI Free / Pay-as-you-go",
+      monthlyUsd: 0,
+      monthlyNanodollars: 0,
+      description: "No flat subscription ($0/mo)",
+    },
+    {
+      id: "go",
+      tool: "codex",
+      provider: "openai",
+      providerLabel: "OpenAI",
+      name: "ChatGPT Go",
+      monthlyUsd: 8,
+      monthlyNanodollars: 8_000_000_000,
+      description: "Entry subscription ($8/mo)",
+    },
+    {
+      id: "plus",
+      tool: "codex",
+      provider: "openai",
+      providerLabel: "OpenAI",
       name: "ChatGPT Plus",
       monthlyUsd: 20,
+      monthlyNanodollars: 20_000_000_000,
       description: "Standard Codex subscription ($20/mo)",
     },
     {
-      id: "chatgpt_pro",
+      id: "pro_100",
       tool: "codex",
-      provider: "OpenAI",
-      name: "ChatGPT Pro",
+      provider: "openai",
+      providerLabel: "OpenAI",
+      name: "ChatGPT Pro ($100)",
+      monthlyUsd: 100,
+      monthlyNanodollars: 100_000_000_000,
+      description: "Pro tier ($100/mo)",
+    },
+    {
+      id: "pro_200",
+      tool: "codex",
+      provider: "openai",
+      providerLabel: "OpenAI",
+      name: "ChatGPT Pro ($200)",
       monthlyUsd: 200,
+      monthlyNanodollars: 200_000_000_000,
       description: "High-throughput Pro tier ($200/mo)",
     },
     {
-      id: "custom",
+      id: "pro_500",
       tool: "codex",
-      provider: "OpenAI",
-      name: "Custom / Team Override",
-      monthlyUsd: null,
-      description: "Specify custom monthly USD",
+      provider: "openai",
+      providerLabel: "OpenAI",
+      name: "ChatGPT Pro ($500)",
+      monthlyUsd: 500,
+      monthlyNanodollars: 500_000_000_000,
+      description: "Max-throughput Pro tier ($500/mo)",
     },
     {
-      id: "none",
+      id: "business",
       tool: "codex",
-      provider: "OpenAI",
-      name: "Pay-as-you-go / None",
-      monthlyUsd: 0,
-      description: "API billing only (ROI hidden)",
+      provider: "openai",
+      providerLabel: "OpenAI",
+      name: "ChatGPT Business",
+      monthlyUsd: 20,
+      monthlyNanodollars: 20_000_000_000,
+      description: "Team seat ($20/mo)",
     },
   ],
   antigravity: [
     {
-      id: "google_ai_pro",
+      id: "free",
       tool: "antigravity",
-      provider: "Google",
-      name: "Google AI Pro",
-      monthlyUsd: 20,
-      description: "Individual Gemini / Antigravity tier ($20/mo)",
-    },
-    {
-      id: "google_ai_ultra",
-      tool: "antigravity",
-      provider: "Google",
-      name: "Google AI Ultra",
-      monthlyUsd: 250,
-      description: "Max capacity Ultra tier ($250/mo)",
-    },
-    {
-      id: "custom",
-      tool: "antigravity",
-      provider: "Google",
-      name: "Custom / Workspace Override",
-      monthlyUsd: null,
-      description: "Specify custom monthly USD",
-    },
-    {
-      id: "none",
-      tool: "antigravity",
-      provider: "Google",
-      name: "Pay-as-you-go / None",
+      provider: "google",
+      providerLabel: "Google",
+      name: "Google Free / Pay-as-you-go",
       monthlyUsd: 0,
-      description: "API billing only (ROI hidden)",
+      monthlyNanodollars: 0,
+      description: "No flat subscription ($0/mo)",
+    },
+    {
+      id: "ai_pro",
+      tool: "antigravity",
+      provider: "google",
+      providerLabel: "Google",
+      name: "Google AI Pro",
+      monthlyUsd: 19.99,
+      monthlyNanodollars: 19_990_000_000,
+      description: "Individual Gemini / Antigravity tier ($19.99/mo)",
+    },
+    {
+      id: "ai_ultra_5x",
+      tool: "antigravity",
+      provider: "google",
+      providerLabel: "Google",
+      name: "Google AI Ultra 5×",
+      monthlyUsd: 99.99,
+      monthlyNanodollars: 99_990_000_000,
+      description: "Expanded Ultra tier ($99.99/mo)",
+    },
+    {
+      id: "ai_ultra_20x",
+      tool: "antigravity",
+      provider: "google",
+      providerLabel: "Google",
+      name: "Google AI Ultra 20×",
+      monthlyUsd: 199.99,
+      monthlyNanodollars: 199_990_000_000,
+      description: "Max capacity Ultra tier ($199.99/mo)",
+    },
+    {
+      id: "enterprise",
+      tool: "antigravity",
+      provider: "google",
+      providerLabel: "Google",
+      name: "Google Enterprise",
+      monthlyUsd: 30,
+      monthlyNanodollars: 30_000_000_000,
+      description: "Workspace enterprise tier ($30/mo)",
     },
   ],
 };
@@ -132,10 +203,10 @@ export function resolvePlanPriceNanodollars(
     return Math.round(customMonthlyUsd * NANODOLLARS_PER_USD);
   }
   const match = BUNDLED_PLAN_CATALOG[tool].find((p) => p.id === planId);
-  if (!match || !match.monthlyUsd || match.monthlyUsd <= 0) {
+  if (!match || !match.monthlyNanodollars || match.monthlyNanodollars <= 0) {
     return null;
   }
-  return match.monthlyUsd * NANODOLLARS_PER_USD;
+  return match.monthlyNanodollars;
 }
 
 export function resolvePlanLabel(
@@ -144,8 +215,8 @@ export function resolvePlanLabel(
   customMonthlyUsd?: number | null,
 ): string {
   const match = BUNDLED_PLAN_CATALOG[tool].find((p) => p.id === planId);
-  if (planId === "custom" && customMonthlyUsd && customMonthlyUsd > 0) {
-    return `Custom ($${customMonthlyUsd}/mo)`;
+  if (customMonthlyUsd !== undefined && customMonthlyUsd !== null && customMonthlyUsd > 0) {
+    return match ? `${match.name} ($${customMonthlyUsd}/mo)` : `Custom ($${customMonthlyUsd}/mo)`;
   }
   return match ? match.name : planId;
 }

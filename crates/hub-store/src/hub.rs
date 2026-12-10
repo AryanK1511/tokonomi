@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -11,6 +11,7 @@ use diesel::sql_types::{BigInt, Nullable, Text};
 use diesel::sqlite::{Sqlite, SqliteConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use jiff::Timestamp;
+use serde_json::Value;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, merge_events, sha256_hex};
 use tokonomi_core::trace::{
     TOOL_OUTPUT_INDEX_BYTES, TraceDocKind, blob_key, decode_chunk, extract_trace_docs,
@@ -18,9 +19,11 @@ use tokonomi_core::trace::{
 
 use crate::schema::{hub_usage_events, machines, sessions, trace_chunks};
 use crate::{
-    ChunkBlobStore, ChunkUpload, DeletionReport, HubStoreError, IndexReport, IngestOutcome,
-    NewMachine, PutChunkOutcome, SEARCH_LIMIT_CAP, SearchFilter, SessionRollup, TraceChunkRecord,
-    TraceDeletion, TraceHit,
+    ChunkBlobStore, ChunkUpload, DeletionReport, HubStoreError, HubUsageEvent, IndexReport,
+    IngestOutcome, MachineRecord, NewMachine, PutChunkOutcome, SEARCH_LIMIT_CAP, SearchFilter,
+    SessionDetailRecord, SessionListFilter, SessionRollup, SessionTranscript, SubagentFilter,
+    TraceChunkRecord, TraceDeletion, TraceHit, TranscriptTurn, TranscriptTurnKind,
+    UsageQueryFilter,
 };
 
 const BUSY_TIMEOUT_MS: u64 = 5_000;
@@ -47,6 +50,20 @@ struct HubEventRow {
     cache_read_tokens: i64,
     cache_write_5m_tokens: i64,
     cache_write_1h_tokens: i64,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = machines)]
+#[diesel(check_for_backend(Sqlite))]
+struct MachineRow {
+    machine_id: String,
+    hostname: String,
+    os: Option<String>,
+    arch: Option<String>,
+    agent_version: Option<String>,
+    last_seen_at_us: Option<i64>,
+    created_at_us: i64,
+    revoked_at_us: Option<i64>,
 }
 
 #[derive(Queryable, Selectable)]
@@ -197,6 +214,270 @@ fn chunk_to_record(r: ChunkRow) -> Result<TraceChunkRecord, HubStoreError> {
         parser_version: r.parser_version,
         indexed_at_us: r.indexed_at_us,
     })
+}
+
+fn session_row_to_rollup(r: SessionRow) -> Result<SessionRollup, HubStoreError> {
+    Ok(SessionRollup {
+        tool: parse_tool(&r.tool)?,
+        machine_id: r.machine_id,
+        session_id: r.session_id,
+        project: r.project,
+        parent_session_id: r.parent_session_id,
+        is_subagent: r.is_subagent,
+        first_event_us: r.first_event_us,
+        last_event_us: r.last_event_us,
+        event_count: to_u64(r.event_count),
+        tokens: TokenCounts {
+            input_tokens: to_u64(r.input_tokens),
+            output_tokens: to_u64(r.output_tokens),
+            thinking_tokens: to_u64(r.thinking_tokens),
+            cache_read_tokens: to_u64(r.cache_read_tokens),
+            cache_write_5m_tokens: to_u64(r.cache_write_5m_tokens),
+            cache_write_1h_tokens: to_u64(r.cache_write_1h_tokens),
+        },
+    })
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn json_timestamp_us(value: &Value) -> Option<i64> {
+    value
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<Timestamp>().ok())
+        .map(|t| t.as_microsecond())
+}
+
+fn json_value_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.get("text").and_then(Value::as_str).or_else(|| i.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn push_turn(
+    turns: &mut Vec<TranscriptTurn>,
+    kind: TranscriptTurnKind,
+    timestamp_us: Option<i64>,
+    model: Option<String>,
+    tool_name: Option<String>,
+    content: String,
+) {
+    if !content.is_empty() {
+        let turn_index = turns.len();
+        turns.push(TranscriptTurn {
+            turn_index,
+            kind,
+            timestamp_us,
+            model,
+            tool_name,
+            content,
+        });
+    }
+}
+
+fn extract_claude_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<TranscriptTurn>) {
+    let role_kind = match line.get("type").and_then(Value::as_str) {
+        Some("user") => TranscriptTurnKind::Prompt,
+        Some("assistant") => TranscriptTurnKind::Reply,
+        _ => return,
+    };
+    let Some(message) = line.get("message") else {
+        return;
+    };
+    let model = message
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let Some(content) = message.get("content") else {
+        return;
+    };
+    match content {
+        Value::String(s) => push_turn(turns, role_kind, ts, model, None, s.clone()),
+        Value::Array(items) => {
+            for item in items {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        push_turn(
+                            turns,
+                            role_kind,
+                            ts,
+                            model.clone(),
+                            None,
+                            json_value_text(&item["text"]),
+                        );
+                    }
+                    Some("thinking") => {
+                        let text = item
+                            .get("thinking")
+                            .or_else(|| item.get("text"))
+                            .map(json_value_text)
+                            .unwrap_or_default();
+                        push_turn(
+                            turns,
+                            TranscriptTurnKind::Thinking,
+                            ts,
+                            model.clone(),
+                            None,
+                            text,
+                        );
+                    }
+                    Some("tool_use") => {
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let input = item
+                            .get("input")
+                            .map(|v| {
+                                serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+                            })
+                            .unwrap_or_default();
+                        let text = if input.is_empty() {
+                            name.clone().unwrap_or_default()
+                        } else {
+                            input
+                        };
+                        push_turn(
+                            turns,
+                            TranscriptTurnKind::ToolCall,
+                            ts,
+                            model.clone(),
+                            name,
+                            text,
+                        );
+                    }
+                    Some("tool_result") => {
+                        let tool_name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        push_turn(
+                            turns,
+                            TranscriptTurnKind::ToolOutput,
+                            ts,
+                            None,
+                            tool_name,
+                            json_value_text(&item["content"]),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_codex_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<TranscriptTurn>) {
+    if line.get("type").and_then(Value::as_str) != Some("response_item") {
+        return;
+    }
+    let Some(payload) = line.get("payload") else {
+        return;
+    };
+    match payload.get("type").and_then(Value::as_str) {
+        Some("message") => {
+            let kind = match payload.get("role").and_then(Value::as_str) {
+                Some("user") => TranscriptTurnKind::Prompt,
+                Some("assistant") => TranscriptTurnKind::Reply,
+                _ => return,
+            };
+            push_turn(
+                turns,
+                kind,
+                ts,
+                None,
+                None,
+                json_value_text(&payload["content"]),
+            );
+        }
+        Some("reasoning") => {
+            let text = payload
+                .get("summary")
+                .or_else(|| payload.get("content"))
+                .or_else(|| payload.get("text"))
+                .map(json_value_text)
+                .unwrap_or_default();
+            push_turn(turns, TranscriptTurnKind::Thinking, ts, None, None, text);
+        }
+        Some("function_call") => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let args = json_value_text(&payload["arguments"]);
+            let text = if args.is_empty() {
+                name.clone().unwrap_or_default()
+            } else {
+                args
+            };
+            push_turn(turns, TranscriptTurnKind::ToolCall, ts, None, name, text);
+        }
+        Some("function_call_output") => {
+            push_turn(
+                turns,
+                TranscriptTurnKind::ToolOutput,
+                ts,
+                None,
+                None,
+                json_value_text(&payload["output"]),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn collect_antigravity_turns(value: &Value, turns: &mut Vec<TranscriptTurn>) {
+    match value {
+        Value::String(s) => push_turn(
+            turns,
+            TranscriptTurnKind::Reply,
+            None,
+            None,
+            None,
+            s.clone(),
+        ),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|v| collect_antigravity_turns(v, turns)),
+        Value::Object(map) => map
+            .values()
+            .for_each(|v| collect_antigravity_turns(v, turns)),
+        _ => {}
+    }
+}
+
+fn extract_transcript_turns(tool: Tool, raw: &[u8], turns: &mut Vec<TranscriptTurn>) {
+    for line_bytes in raw.split(|b| *b == b'\n') {
+        let Ok(line) = serde_json::from_slice::<Value>(line_bytes) else {
+            continue;
+        };
+        let ts = json_timestamp_us(&line);
+        match tool {
+            Tool::ClaudeCode => extract_claude_turns(&line, ts, turns),
+            Tool::Codex => extract_codex_turns(&line, ts, turns),
+            Tool::Antigravity => {
+                if line.get("table").and_then(Value::as_str) == Some("steps")
+                    && let Some(fields) = line.get("fields")
+                {
+                    collect_antigravity_turns(fields, turns);
+                }
+            }
+        }
+    }
 }
 
 fn migration_error(err: impl fmt::Display) -> HubStoreError {
@@ -512,27 +793,7 @@ impl HubStore {
         query
             .load(&mut *self.conn()?)?
             .into_iter()
-            .map(|r| {
-                Ok(SessionRollup {
-                    tool: parse_tool(&r.tool)?,
-                    machine_id: r.machine_id,
-                    session_id: r.session_id,
-                    project: r.project,
-                    parent_session_id: r.parent_session_id,
-                    is_subagent: r.is_subagent,
-                    first_event_us: r.first_event_us,
-                    last_event_us: r.last_event_us,
-                    event_count: to_u64(r.event_count),
-                    tokens: TokenCounts {
-                        input_tokens: to_u64(r.input_tokens),
-                        output_tokens: to_u64(r.output_tokens),
-                        thinking_tokens: to_u64(r.thinking_tokens),
-                        cache_read_tokens: to_u64(r.cache_read_tokens),
-                        cache_write_5m_tokens: to_u64(r.cache_write_5m_tokens),
-                        cache_write_1h_tokens: to_u64(r.cache_write_1h_tokens),
-                    },
-                })
-            })
+            .map(session_row_to_rollup)
             .collect()
     }
 
@@ -711,6 +972,7 @@ impl HubStore {
         use sessions::dsl as se;
         use trace_chunks::dsl as tc;
 
+        let mut direct_chunks: Vec<ChunkRow> = Vec::new();
         let roots: Vec<(String, String, String)> = match target {
             TraceDeletion::Machine { machine_id } => {
                 return Self::load_chunks(conn, Some(machine_id), false);
@@ -724,35 +986,111 @@ impl HubStore {
                 tool.as_str().to_owned(),
                 session_id.clone(),
             )],
+            TraceDeletion::SessionAnyTool {
+                machine_id,
+                session_id,
+            } => {
+                let mut found: BTreeSet<(String, String, String)> = se::sessions
+                    .filter(se::machine_id.eq(machine_id))
+                    .filter(se::session_id.eq(session_id))
+                    .select((se::machine_id, se::tool, se::session_id))
+                    .load(conn)?
+                    .into_iter()
+                    .collect();
+                let from_chunks: Vec<(String, String, String)> = tc::trace_chunks
+                    .filter(tc::machine_id.eq(machine_id))
+                    .filter(tc::session_id.eq(session_id))
+                    .select((tc::machine_id, tc::tool, tc::session_id))
+                    .distinct()
+                    .load(conn)?;
+                found.extend(from_chunks);
+                found.into_iter().collect()
+            }
             TraceDeletion::Project { project } => se::sessions
                 .filter(se::project.eq(project))
                 .select((se::machine_id, se::tool, se::session_id))
                 .load(conn)?,
+            TraceDeletion::OlderThan { before_us } => {
+                let old_sessions: Vec<(String, String, String)> = se::sessions
+                    .filter(se::last_event_us.lt(*before_us))
+                    .select((se::machine_id, se::tool, se::session_id))
+                    .load(conn)?;
+                let all_session_keys: BTreeSet<(String, String, String)> = se::sessions
+                    .select((se::machine_id, se::tool, se::session_id))
+                    .load(conn)?
+                    .into_iter()
+                    .collect();
+                let indexed_old: Vec<ChunkRow> = tc::trace_chunks
+                    .filter(tc::indexed_at_us.lt(*before_us))
+                    .select(ChunkRow::as_select())
+                    .load(conn)?;
+                for chunk in indexed_old {
+                    let key = (
+                        chunk.machine_id.clone(),
+                        chunk.tool.clone(),
+                        chunk.session_id.clone(),
+                    );
+                    if !all_session_keys.contains(&key) {
+                        direct_chunks.push(chunk);
+                    }
+                }
+                old_sessions
+            }
         };
-        let mut targets: BTreeSet<(String, String, String)> = roots.iter().cloned().collect();
-        for (machine_id, tool, session_id) in &roots {
+
+        let mut targets: BTreeSet<(String, String, String)> = BTreeSet::new();
+        let mut queue: VecDeque<(String, String, String)> = VecDeque::new();
+        for root in roots {
+            if targets.insert(root.clone()) {
+                queue.push_back(root);
+            }
+        }
+        while let Some((machine_id, tool, session_id)) = queue.pop_front() {
             let children: Vec<String> = se::sessions
-                .filter(se::machine_id.eq(machine_id))
-                .filter(se::tool.eq(tool))
-                .filter(se::parent_session_id.eq(session_id))
+                .filter(se::machine_id.eq(&machine_id))
+                .filter(se::tool.eq(&tool))
+                .filter(se::parent_session_id.eq(&session_id))
                 .select(se::session_id)
                 .load(conn)?;
-            targets.extend(
-                children
-                    .into_iter()
-                    .map(|c| (machine_id.clone(), tool.clone(), c)),
-            );
+            for child in children {
+                let key = (machine_id.clone(), tool.clone(), child);
+                if targets.insert(key.clone()) {
+                    queue.push_back(key);
+                }
+            }
         }
+
+        let mut seen_chunks: BTreeSet<(String, String, String, i64)> = BTreeSet::new();
         let mut chunks = Vec::new();
-        for (machine_id, tool, session_id) in &targets {
-            chunks.extend(
-                tc::trace_chunks
-                    .filter(tc::machine_id.eq(machine_id))
-                    .filter(tc::tool.eq(tool))
-                    .filter(tc::session_id.eq(session_id))
-                    .select(ChunkRow::as_select())
-                    .load(conn)?,
+        for chunk in direct_chunks {
+            let k = (
+                chunk.machine_id.clone(),
+                chunk.tool.clone(),
+                chunk.source_hash.clone(),
+                chunk.seq,
             );
+            if seen_chunks.insert(k) {
+                chunks.push(chunk);
+            }
+        }
+        for (machine_id, tool, session_id) in &targets {
+            let matched = tc::trace_chunks
+                .filter(tc::machine_id.eq(machine_id))
+                .filter(tc::tool.eq(tool))
+                .filter(tc::session_id.eq(session_id))
+                .select(ChunkRow::as_select())
+                .load(conn)?;
+            for chunk in matched {
+                let k = (
+                    chunk.machine_id.clone(),
+                    chunk.tool.clone(),
+                    chunk.source_hash.clone(),
+                    chunk.seq,
+                );
+                if seen_chunks.insert(k) {
+                    chunks.push(chunk);
+                }
+            }
         }
         Ok(chunks)
     }
@@ -765,6 +1103,7 @@ impl HubStore {
         let mut conn = self.conn()?;
         let chunks = Self::target_chunks(&mut conn, target)?;
         let mut report = DeletionReport::default();
+        let mut sessions_deleted: BTreeSet<(String, String, String)> = BTreeSet::new();
         for c in &chunks {
             blobs.delete(&c.blob_key)?;
             conn.immediate_transaction(|conn| {
@@ -779,8 +1118,283 @@ impl HubStore {
                 Ok::<_, HubStoreError>(())
             })?;
             report.chunks_deleted += 1;
+            sessions_deleted.insert((c.machine_id.clone(), c.tool.clone(), c.session_id.clone()));
         }
+        report.sessions_deleted = u64::try_from(sessions_deleted.len()).unwrap_or(u64::MAX);
         Ok(report)
+    }
+
+    pub fn record_machine_seen(
+        &self,
+        machine_id: &str,
+        now_us: i64,
+        os: Option<&str>,
+        arch: Option<&str>,
+        agent_version: Option<&str>,
+    ) -> Result<(), HubStoreError> {
+        diesel::sql_query(
+            "UPDATE machines
+             SET last_seen_at_us = ?1,
+                 os = COALESCE(?2, os),
+                 arch = COALESCE(?3, arch),
+                 agent_version = COALESCE(?4, agent_version)
+             WHERE machine_id = ?5",
+        )
+        .bind::<BigInt, _>(now_us)
+        .bind::<Nullable<Text>, _>(non_empty_trimmed(os))
+        .bind::<Nullable<Text>, _>(non_empty_trimmed(arch))
+        .bind::<Nullable<Text>, _>(non_empty_trimmed(agent_version))
+        .bind::<Text, _>(machine_id)
+        .execute(&mut *self.conn()?)?;
+        Ok(())
+    }
+
+    pub fn list_machine_records(&self) -> Result<Vec<MachineRecord>, HubStoreError> {
+        let rows: Vec<MachineRow> = machines::table
+            .order((machines::created_at_us.asc(), machines::machine_id.asc()))
+            .select(MachineRow::as_select())
+            .load(&mut *self.conn()?)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| MachineRecord {
+                machine_id: r.machine_id,
+                hostname: r.hostname,
+                os: r.os,
+                arch: r.arch,
+                agent_version: r.agent_version,
+                last_seen_at_us: r.last_seen_at_us,
+                created_at_us: r.created_at_us,
+                revoked_at_us: r.revoked_at_us,
+            })
+            .collect())
+    }
+
+    pub fn query_usage_events(
+        &self,
+        filter: &UsageQueryFilter,
+    ) -> Result<Vec<HubUsageEvent>, HubStoreError> {
+        use hub_usage_events::dsl as hue;
+
+        let mut query = hue::hub_usage_events
+            .order((
+                hue::timestamp_us.asc(),
+                hue::machine_id.asc(),
+                hue::event_id.asc(),
+            ))
+            .select(HubEventRow::as_select())
+            .into_boxed();
+        if let Some(since) = filter.since_us {
+            query = query.filter(hue::timestamp_us.ge(since));
+        }
+        if let Some(until) = filter.until_us {
+            query = query.filter(hue::timestamp_us.le(until));
+        }
+        if let Some(tool) = filter.tool {
+            query = query.filter(hue::tool.eq(tool.as_str().to_owned()));
+        }
+        if let Some(ref machine_id) = filter.machine_id {
+            query = query.filter(hue::machine_id.eq(machine_id.clone()));
+        }
+        match filter.subagents {
+            SubagentFilter::All => {}
+            SubagentFilter::Only => query = query.filter(hue::is_subagent.eq(true)),
+            SubagentFilter::Exclude => query = query.filter(hue::is_subagent.eq(false)),
+        }
+        query
+            .load(&mut *self.conn()?)?
+            .into_iter()
+            .map(|row| {
+                let machine_id = row.machine_id.clone();
+                Ok(HubUsageEvent {
+                    machine_id,
+                    event: row_to_event(row)?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn list_sessions_filtered(
+        &self,
+        filter: &SessionListFilter,
+    ) -> Result<Vec<SessionRollup>, HubStoreError> {
+        use sessions::dsl as se;
+
+        let mut query = se::sessions
+            .order((
+                se::last_event_us.desc(),
+                se::machine_id.asc(),
+                se::tool.asc(),
+                se::session_id.asc(),
+            ))
+            .select(SessionRow::as_select())
+            .into_boxed();
+        if let Some(tool) = filter.tool {
+            query = query.filter(se::tool.eq(tool.as_str().to_owned()));
+        }
+        if let Some(ref machine_id) = filter.machine_id {
+            query = query.filter(se::machine_id.eq(machine_id.clone()));
+        }
+        let needle = filter
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let mut results = Vec::new();
+        for row in query.load(&mut *self.conn()?)? {
+            let rollup = session_row_to_rollup(row)?;
+            if let Some(ref q) = needle {
+                let id_match = rollup.session_id.to_ascii_lowercase().contains(q);
+                let proj_match = rollup
+                    .project
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_lowercase().contains(q));
+                if !id_match && !proj_match {
+                    continue;
+                }
+            }
+            results.push(rollup);
+        }
+        Ok(results)
+    }
+
+    pub fn sessions_with_traces(&self) -> Result<BTreeSet<(String, Tool, String)>, HubStoreError> {
+        use trace_chunks::dsl as tc;
+
+        let rows: Vec<(String, String, String)> = tc::trace_chunks
+            .select((tc::machine_id, tc::tool, tc::session_id))
+            .distinct()
+            .load(&mut *self.conn()?)?;
+        let mut out = BTreeSet::new();
+        for (machine_id, tool_str, session_id) in rows {
+            out.insert((machine_id, parse_tool(&tool_str)?, session_id));
+        }
+        Ok(out)
+    }
+
+    pub fn get_session_detail(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        tool: Option<Tool>,
+    ) -> Result<Option<SessionDetailRecord>, HubStoreError> {
+        use hub_usage_events::dsl as hue;
+        use sessions::dsl as se;
+        use trace_chunks::dsl as tc;
+
+        let mut conn = self.conn()?;
+        let mut root_query = se::sessions
+            .filter(se::machine_id.eq(machine_id))
+            .filter(se::session_id.eq(session_id))
+            .order((se::last_event_us.desc(), se::tool.asc()))
+            .select(SessionRow::as_select())
+            .into_boxed();
+        if let Some(t) = tool {
+            root_query = root_query.filter(se::tool.eq(t.as_str().to_owned()));
+        }
+        let Some(root_row) = root_query.first(&mut *conn).optional()? else {
+            return Ok(None);
+        };
+        let tool_str = root_row.tool.clone();
+        let root = session_row_to_rollup(root_row)?;
+
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        visited.insert(root.session_id.clone());
+        queue.push_back(root.session_id.clone());
+
+        let mut descendants = Vec::new();
+        while let Some(parent_id) = queue.pop_front() {
+            let children: Vec<SessionRow> = se::sessions
+                .filter(se::machine_id.eq(machine_id))
+                .filter(se::tool.eq(&tool_str))
+                .filter(se::parent_session_id.eq(&parent_id))
+                .order((se::first_event_us.asc(), se::session_id.asc()))
+                .select(SessionRow::as_select())
+                .load(&mut *conn)?;
+            for child_row in children {
+                if visited.insert(child_row.session_id.clone()) {
+                    queue.push_back(child_row.session_id.clone());
+                    descendants.push(session_row_to_rollup(child_row)?);
+                }
+            }
+        }
+        descendants.sort_by(|a, b| {
+            a.first_event_us
+                .cmp(&b.first_event_us)
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+
+        let session_ids: Vec<String> = visited.into_iter().collect();
+        let steps: Vec<UsageEvent> = hue::hub_usage_events
+            .filter(hue::machine_id.eq(machine_id))
+            .filter(hue::tool.eq(&tool_str))
+            .filter(hue::session_id.eq_any(&session_ids))
+            .order((hue::timestamp_us.asc(), hue::event_id.asc()))
+            .select(HubEventRow::as_select())
+            .load(&mut *conn)?
+            .into_iter()
+            .map(row_to_event)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let trace_count: i64 = tc::trace_chunks
+            .filter(tc::machine_id.eq(machine_id))
+            .filter(tc::tool.eq(&tool_str))
+            .filter(tc::session_id.eq(&root.session_id))
+            .count()
+            .get_result(&mut *conn)?;
+
+        Ok(Some(SessionDetailRecord {
+            session: root,
+            descendants,
+            steps,
+            has_traces: trace_count > 0,
+        }))
+    }
+
+    pub fn read_session_transcript(
+        &self,
+        blobs: &dyn ChunkBlobStore,
+        machine_id: &str,
+        session_id: &str,
+        tool: Option<Tool>,
+    ) -> Result<Option<SessionTranscript>, HubStoreError> {
+        use trace_chunks::dsl as tc;
+
+        let mut query = tc::trace_chunks
+            .filter(tc::machine_id.eq(machine_id))
+            .filter(tc::session_id.eq(session_id))
+            .order((tc::tool.asc(), tc::source_hash.asc(), tc::seq.asc()))
+            .select(ChunkRow::as_select())
+            .into_boxed();
+        if let Some(t) = tool {
+            query = query.filter(tc::tool.eq(t.as_str().to_owned()));
+        }
+        let rows: Vec<ChunkRow> = query.load(&mut *self.conn()?)?;
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        let selected_tool = match tool {
+            Some(t) => t,
+            None => parse_tool(&first.tool)?,
+        };
+        let selected_tool_str = selected_tool.as_str();
+
+        let mut turns = Vec::new();
+        let mut skipped_chunks = 0u64;
+        for chunk in rows.iter().filter(|c| c.tool == selected_tool_str) {
+            match load_chunk_text(blobs, chunk) {
+                Ok(raw) => extract_transcript_turns(selected_tool, &raw, &mut turns),
+                Err(_) => skipped_chunks = skipped_chunks.saturating_add(1),
+            }
+        }
+        Ok(Some(SessionTranscript {
+            machine_id: machine_id.to_owned(),
+            tool: selected_tool,
+            session_id: session_id.to_owned(),
+            turns,
+            skipped_chunks,
+        }))
     }
 }
 
@@ -817,5 +1431,35 @@ mod tests {
             TOOL_OUTPUT_INDEX_BYTES - 1
         );
         assert_eq!(truncate_utf8("short", TOOL_OUTPUT_INDEX_BYTES), "short");
+    }
+
+    #[test]
+    fn transcript_extractor_handles_codex_and_antigravity_formats() {
+        let codex_raw = concat!(
+            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:00Z\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"Fix bug\"}]}}\n",
+            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:01Z\",\"payload\":{\"type\":\"reasoning\",\"summary\":[{\"text\":\"Check null\"}]}}\n",
+            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:02Z\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"arguments\":\"ls\"}}\n",
+            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:03Z\",\"payload\":{\"type\":\"function_call_output\",\"output\":\"Cargo.toml\"}}\n",
+            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:04Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Done\"}}\n",
+        );
+        let mut turns = Vec::new();
+        extract_transcript_turns(Tool::Codex, codex_raw.as_bytes(), &mut turns);
+        assert_eq!(turns.len(), 5);
+        assert_eq!(turns[0].kind, TranscriptTurnKind::Prompt);
+        assert_eq!(turns[1].kind, TranscriptTurnKind::Thinking);
+        assert_eq!(turns[2].kind, TranscriptTurnKind::ToolCall);
+        assert_eq!(turns[2].tool_name.as_deref(), Some("shell"));
+        assert_eq!(turns[3].kind, TranscriptTurnKind::ToolOutput);
+        assert_eq!(turns[4].kind, TranscriptTurnKind::Reply);
+
+        let agy_raw = concat!(
+            "{\"table\":\"steps\",\"idx\":1,\"fields\":{\"1\":[\"Antigravity reply\"]}}\n",
+            "{\"table\":\"gen_metadata\",\"idx\":1,\"fields\":{\"1\":[\"ignored\"]}}\n",
+        );
+        let mut agy_turns = Vec::new();
+        extract_transcript_turns(Tool::Antigravity, agy_raw.as_bytes(), &mut agy_turns);
+        assert_eq!(agy_turns.len(), 1);
+        assert_eq!(agy_turns[0].kind, TranscriptTurnKind::Reply);
+        assert_eq!(agy_turns[0].content, "Antigravity reply");
     }
 }

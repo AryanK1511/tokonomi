@@ -13,7 +13,7 @@ import {
 import { useEffect, useState } from "react";
 import { ConfigConflictError, hubApi } from "@/api/client";
 import { demoHubStore } from "@/api/demo-data";
-import type { HubConfig, HubConfigResponse, ToolId } from "@/api/types";
+import type { HubConfig, HubConfigResponse, HubSubscription, ToolId } from "@/api/types";
 import {
   Button,
   HubUnavailableBanner,
@@ -28,7 +28,7 @@ import {
   ToolBadge,
 } from "@/components/ui/primitives";
 import { ALL_TOOLS, TOOL_META } from "@/lib/format";
-import { BUNDLED_PLAN_CATALOG } from "@/lib/plans";
+import { BUNDLED_PLAN_CATALOG, providerForTool } from "@/lib/plans";
 
 function StringListEditor({
   label,
@@ -93,6 +93,48 @@ function StringListEditor({
       )}
     </div>
   );
+}
+
+function getProviderSubscription(
+  subscriptions: HubSubscription[],
+  tool: ToolId,
+): HubSubscription {
+  const provider = providerForTool(tool);
+  return (
+    subscriptions.find((s) => s.provider === provider) ?? {
+      provider,
+      plan: "free",
+    }
+  );
+}
+
+function upsertProviderSubscription(
+  subscriptions: HubSubscription[],
+  tool: ToolId,
+  patch: Partial<Pick<HubSubscription, "plan" | "custom_monthly_usd">>,
+): HubSubscription[] {
+  const provider = providerForTool(tool);
+  const existingIdx = subscriptions.findIndex((s) => s.provider === provider);
+  const base =
+    existingIdx >= 0
+      ? { ...subscriptions[existingIdx] }
+      : { provider, plan: "free" };
+  const updated: HubSubscription = {
+    provider,
+    plan: patch.plan ?? base.plan,
+  };
+  const customUsd =
+    "custom_monthly_usd" in patch ? patch.custom_monthly_usd : base.custom_monthly_usd;
+  if (customUsd !== undefined && Number.isFinite(customUsd)) {
+    updated.custom_monthly_usd = customUsd;
+  }
+  const next = [...subscriptions];
+  if (existingIdx >= 0) {
+    next[existingIdx] = updated;
+  } else {
+    next.push(updated);
+  }
+  return next;
 }
 
 export function SettingsPage({
@@ -182,14 +224,19 @@ export function SettingsPage({
     }
   };
 
-  const handleSave = (overrideEtag?: string) => {
+  const handleSave = async (overrideEtag?: string) => {
+    let targetEtag = overrideEtag ?? loadedEtag;
+    if (overrideEtag === undefined && conflict && !conflict.latest) {
+      const latest = await hubApi.getConfig();
+      targetEtag = latest.etag;
+    }
     if (activeTab === "raw") {
       try {
         const parsed = JSON.parse(rawText) as HubConfig;
         setRawError(null);
         saveMutation.mutate({
           nextConfig: parsed,
-          etag: overrideEtag ?? loadedEtag,
+          etag: targetEtag,
         });
       } catch (e) {
         setRawError((e as Error).message);
@@ -199,8 +246,13 @@ export function SettingsPage({
     if (!draft) return;
     saveMutation.mutate({
       nextConfig: draft,
-      etag: overrideEtag ?? loadedEtag,
+      etag: targetEtag,
     });
+  };
+
+  const handleOverwriteRemote = async () => {
+    const etag = conflict?.latest?.etag ?? (await hubApi.getConfig()).etag;
+    await handleSave(etag);
   };
 
   const handleReloadRemote = async () => {
@@ -239,7 +291,7 @@ export function SettingsPage({
         title="Settings"
         subtitle={
           remote
-            ? `Live-synced ${remote.path} · ETag ${loadedEtag}`
+            ? `Live-synced hub.json · ETag ${loadedEtag}`
             : "Live-synced hub.json editor with ETag optimistic locking"
         }
         actions={
@@ -267,7 +319,7 @@ export function SettingsPage({
               variant="default"
               size="sm"
               disabled={saveMutation.isPending || Boolean(rawError) || !draft}
-              onClick={() => handleSave()}
+              onClick={() => void handleSave()}
             >
               <Save className="h-3.5 w-3.5" />
               {saveMutation.isPending ? "Saving…" : "Save hub.json"}
@@ -276,7 +328,7 @@ export function SettingsPage({
         }
       />
 
-      {remote?.parse_error && (
+      {remote?.error && (
         <div
           role="alert"
           data-testid="broken-json-banner"
@@ -289,7 +341,7 @@ export function SettingsPage({
                 External hub.json contains invalid JSON
               </div>
               <p className="mt-1 font-mono text-[11px] text-rose-200/90">
-                {remote.parse_error}
+                {remote.error}
               </p>
               <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Tokonomi preserved the broken file on disk without overwriting it. Inspect and fix
@@ -340,7 +392,7 @@ export function SettingsPage({
             <Button
               variant="danger"
               size="sm"
-              onClick={() => handleSave(conflict.latest?.etag ?? "*")}
+              onClick={() => void handleOverwriteRemote()}
             >
               Overwrite Remote
             </Button>
@@ -371,47 +423,25 @@ export function SettingsPage({
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
                 Canonical Hub URL embedded into generated 15-minute join commands.
               </p>
-              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="server-url"
-                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    server.url
-                  </label>
-                  <Input
-                    id="server-url"
-                    value={draft.server.url}
-                    onChange={(e) =>
-                      updateDraft((c) => ({
-                        ...c,
-                        server: { ...c.server, url: e.target.value },
-                      }))
-                    }
-                    className="font-mono"
-                    placeholder="https://hub.tokonomi.ts.net"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="server-bind"
-                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    server.bind (optional)
-                  </label>
-                  <Input
-                    id="server-bind"
-                    value={draft.server.bind ?? ""}
-                    onChange={(e) =>
-                      updateDraft((c) => ({
-                        ...c,
-                        server: { ...c.server, bind: e.target.value || undefined },
-                      }))
-                    }
-                    className="font-mono"
-                    placeholder="127.0.0.1:7742"
-                  />
-                </div>
+              <div className="mt-3 max-w-xl">
+                <label
+                  htmlFor="server-url"
+                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  server.url
+                </label>
+                <Input
+                  id="server-url"
+                  value={draft.server.url}
+                  onChange={(e) =>
+                    updateDraft((c) => ({
+                      ...c,
+                      server: { url: e.target.value },
+                    }))
+                  }
+                  className="font-mono"
+                  placeholder="https://hub.tokonomi.ts.net"
+                />
               </div>
             </Panel>
 
@@ -423,7 +453,7 @@ export function SettingsPage({
 
               <div className="mt-3.5 grid grid-cols-1 gap-3 lg:grid-cols-3">
                 {ALL_TOOLS.map((tool) => {
-                  const sub = draft.subscriptions[tool];
+                  const sub = getProviderSubscription(draft.subscriptions, tool);
                   const plans = BUNDLED_PLAN_CATALOG[tool];
                   return (
                     <div
@@ -446,17 +476,15 @@ export function SettingsPage({
                         </label>
                         <select
                           id={`plan-${tool}`}
-                          value={sub.plan_id}
+                          value={sub.plan}
                           onChange={(e) =>
                             updateDraft((c) => ({
                               ...c,
-                              subscriptions: {
-                                ...c.subscriptions,
-                                [tool]: {
-                                  ...c.subscriptions[tool],
-                                  plan_id: e.target.value,
-                                },
-                              },
+                              subscriptions: upsertProviderSubscription(
+                                c.subscriptions,
+                                tool,
+                                { plan: e.target.value },
+                              ),
                             }))
                           }
                           className="h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 text-xs text-[var(--text-primary)]"
@@ -487,14 +515,14 @@ export function SettingsPage({
                             const val = e.target.value.trim();
                             updateDraft((c) => ({
                               ...c,
-                              subscriptions: {
-                                ...c.subscriptions,
-                                [tool]: {
-                                  ...c.subscriptions[tool],
+                              subscriptions: upsertProviderSubscription(
+                                c.subscriptions,
+                                tool,
+                                {
                                   custom_monthly_usd:
-                                    val === "" ? null : Number(val),
+                                    val === "" ? undefined : Number(val),
                                 },
-                              },
+                              ),
                             }));
                           }}
                           placeholder="Use plan default"
@@ -526,11 +554,11 @@ export function SettingsPage({
                 </div>
                 <Switch
                   aria-label="Archive trace transcripts"
-                  checked={draft.logging.traces_enabled}
+                  checked={draft.logging.traces}
                   onCheckedChange={(checked) =>
                     updateDraft((c) => ({
                       ...c,
-                      logging: { ...c.logging, traces_enabled: checked },
+                      logging: { ...c.logging, traces: checked },
                     }))
                   }
                 />
@@ -540,7 +568,7 @@ export function SettingsPage({
                 <div className="text-xs font-medium">Enabled Tools</div>
                 <div className="flex flex-wrap gap-2">
                   {ALL_TOOLS.map((tool) => {
-                    const enabled = draft.logging.enabled_tools.includes(tool);
+                    const enabled = draft.logging.tools.includes(tool);
                     return (
                       <label
                         key={tool}
@@ -551,14 +579,14 @@ export function SettingsPage({
                           checked={enabled}
                           onChange={(e) =>
                             updateDraft((c) => {
-                              const set = new Set<ToolId>(c.logging.enabled_tools);
+                              const set = new Set<ToolId>(c.logging.tools);
                               if (e.target.checked) set.add(tool);
                               else set.delete(tool);
                               return {
                                 ...c,
                                 logging: {
                                   ...c.logging,
-                                  enabled_tools: Array.from(set),
+                                  tools: Array.from(set),
                                 },
                               };
                             })
@@ -651,7 +679,7 @@ export function SettingsPage({
                   <Input
                     value={newOverrideMachineId}
                     onChange={(e) => setNewOverrideMachineId(e.target.value)}
-                    placeholder="mach-id-01"
+                    placeholder="m_machine_id"
                     className="w-40 font-mono"
                   />
                   <Button
@@ -659,12 +687,15 @@ export function SettingsPage({
                     size="sm"
                     onClick={() => {
                       const id = newOverrideMachineId.trim();
-                      if (!id || draft.machine_overrides[id]) return;
+                      if (!id || draft.machines[id]) return;
                       updateDraft((c) => ({
                         ...c,
-                        machine_overrides: {
-                          ...c.machine_overrides,
-                          [id]: { traces_enabled: false, exclude_trace_projects: [] },
+                        machines: {
+                          ...c.machines,
+                          [id]: {
+                            hostname: id,
+                            logging: { traces: false, exclude_trace_projects: [] },
+                          },
                         },
                       }));
                       setNewOverrideMachineId("");
@@ -676,32 +707,42 @@ export function SettingsPage({
                 </div>
               </div>
 
-              {Object.keys(draft.machine_overrides).length === 0 ? (
+              {Object.keys(draft.machines).length === 0 ? (
                 <div className="rounded-md border border-dashed border-[var(--border-hairline)] p-4 text-center text-xs text-[var(--text-muted)]">
                   No per-machine overrides configured. All machines inherit global logging settings.
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {Object.entries(draft.machine_overrides).map(([machineId, override]) => (
+                  {Object.entries(draft.machines).map(([machineId, entry]) => (
                     <div
                       key={machineId}
                       className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
                     >
-                      <div className="font-mono font-medium">{machineId}</div>
+                      <div>
+                        <div className="font-mono font-medium">{machineId}</div>
+                        {entry.hostname && entry.hostname !== machineId && (
+                          <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {entry.hostname}
+                          </div>
+                        )}
+                      </div>
                       <div className="flex items-center gap-4">
                         <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
                           <span>Traces enabled</span>
                           <Switch
                             aria-label={`Traces for ${machineId}`}
-                            checked={override.traces_enabled ?? draft.logging.traces_enabled}
+                            checked={entry.logging?.traces ?? draft.logging.traces}
                             onCheckedChange={(checked) =>
                               updateDraft((c) => ({
                                 ...c,
-                                machine_overrides: {
-                                  ...c.machine_overrides,
+                                machines: {
+                                  ...c.machines,
                                   [machineId]: {
-                                    ...c.machine_overrides[machineId],
-                                    traces_enabled: checked,
+                                    ...c.machines[machineId],
+                                    logging: {
+                                      ...c.machines[machineId]?.logging,
+                                      traces: checked,
+                                    },
                                   },
                                 },
                               }))
@@ -713,9 +754,9 @@ export function SettingsPage({
                           aria-label={`Remove override ${machineId}`}
                           onClick={() =>
                             updateDraft((c) => {
-                              const next = { ...c.machine_overrides };
+                              const next = { ...c.machines };
                               delete next[machineId];
-                              return { ...c, machine_overrides: next };
+                              return { ...c, machines: next };
                             })
                           }
                           className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"

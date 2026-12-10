@@ -33,11 +33,11 @@ export interface BurnPoint {
 export interface MachineSummary {
   machine_id: string;
   hostname: string;
-  os: string;
-  arch: string;
-  agent_version: string;
+  os: string | null;
+  arch: string | null;
+  agent_version: string | null;
   status: "online" | "offline" | "revoked";
-  last_seen_at: string;
+  last_seen_at: string | null;
   created_at: string;
   revoked_at: string | null;
   event_count_24h: number;
@@ -163,7 +163,9 @@ export interface TraceSearchHit {
   tool: ToolId;
   project: string | null;
   model: string;
-  timestamp: string;
+  source_hash?: string;
+  seq?: number;
+  timestamp: string | null;
   turn_index: number;
   role: "user" | "assistant" | "tool_call" | "tool_result" | "thinking";
   snippet: string;
@@ -179,7 +181,7 @@ export interface TraceSearchResponse {
 
 export interface TraceTurn {
   turn_index: number;
-  timestamp: string;
+  timestamp: string | null;
   role: "user" | "assistant" | "tool_call" | "tool_result" | "thinking";
   model?: string;
   tool_name?: string;
@@ -195,14 +197,17 @@ export interface TraceSessionResponse {
   session_id: string;
   tool: ToolId;
   project: string | null;
-  started_at: string;
+  started_at: string | null;
   turn_count: number;
+  skipped_chunks?: number;
   turns: TraceTurn[];
 }
 
 export interface DeleteTracesRequest {
   machine_id?: string;
+  project?: string;
   session_id?: string;
+  tool?: ToolId;
   older_than_days?: number;
 }
 
@@ -214,43 +219,47 @@ export interface DeleteTracesResponse {
 
 export interface CreateJoinTokenRequest {
   machine_id?: string;
-  label?: string;
 }
 
 export interface CreateJoinTokenResponse {
-  token: string;
-  expires_at: string;
-  ttl_seconds: number;
-  hub_url: string;
-  target_machine_id: string | null;
-  command: string;
+  join_token: string;
+  expires_at_us: number;
+  machine_id: string | null;
+  join_command: string;
 }
 
-export interface SubscriptionConfig {
-  plan_id: string;
-  custom_monthly_usd?: number | null;
+export interface HubSubscription {
+  provider: string;
+  plan: string;
+  custom_monthly_usd?: number;
 }
 
-export interface MachineOverrideConfig {
-  traces_enabled?: boolean;
-  enabled_tools?: ToolId[];
+export interface HubRedactionOverride {
+  enabled?: boolean;
+  extra_patterns?: string[];
+}
+
+export interface HubLoggingOverride {
+  traces?: boolean;
+  tools?: ToolId[];
   exclude_projects?: string[];
   exclude_trace_projects?: string[];
+  redaction?: HubRedactionOverride;
+}
+
+export interface HubMachineConfigEntry {
+  hostname: string;
+  logging?: HubLoggingOverride;
 }
 
 export interface HubConfig {
   server: {
     url: string;
-    bind?: string;
   };
-  subscriptions: {
-    claude_code: SubscriptionConfig;
-    codex: SubscriptionConfig;
-    antigravity: SubscriptionConfig;
-  };
+  subscriptions: HubSubscription[];
   logging: {
-    traces_enabled: boolean;
-    enabled_tools: ToolId[];
+    traces: boolean;
+    tools: ToolId[];
     exclude_projects: string[];
     exclude_trace_projects: string[];
     redaction: {
@@ -258,16 +267,15 @@ export interface HubConfig {
       extra_patterns: string[];
     };
   };
-  machine_overrides: Record<string, MachineOverrideConfig>;
+  machines: Record<string, HubMachineConfigEntry>;
 }
 
 export interface HubConfigResponse {
   config: HubConfig;
-  raw_json: string;
+  revision: string | null;
+  error: string | null;
   etag: string;
-  path: string;
-  parse_error: string | null;
-  updated_at: string;
+  raw_json: string;
 }
 
 export interface HubStreamEvent {
@@ -275,4 +283,5 @@ export interface HubStreamEvent {
   timestamp: string;
   machine_id?: string;
   event_count?: number;
+  revision?: string;
 }

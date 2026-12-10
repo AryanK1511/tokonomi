@@ -1,7 +1,10 @@
+mod api;
+mod sse;
+
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -24,10 +27,15 @@ use tokonomi_core::config::{
     CollectionPolicy, ConfigError, HubConfig, default_hub_config_json, parse_hub_config,
 };
 use tokonomi_core::model::UsageEvent;
+use tokonomi_core::pricing::{PriceCatalog, bundled_price_catalog};
 
 use tokonomi_hub_store::schema::{join_tokens, machines};
 use tokonomi_hub_store::{ChunkBlobStore, ChunkUpload, HubStore, LocalFsBlobStore};
 pub use tokonomi_hub_store::{DeletionReport, IndexReport, TraceDeletion};
+
+use crate::api::format_ts_us;
+pub use crate::sse::HubStreamEvent;
+use crate::sse::{DEFAULT_SSE_PING_INTERVAL, EventBroadcaster};
 
 const JOIN_TOKEN_TTL_US: i64 = 900_000_000;
 const JOIN_TOKEN_PREFIX: &str = "tkj_";
@@ -97,39 +105,55 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn reload_config(config: &Mutex<ConfigState>) {
-    let Ok(mut state) = config.lock() else {
-        return;
-    };
-    let Some(path) = state.path.clone() else {
-        return;
-    };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return;
-    };
-    let digest = hex_digest(&bytes);
-    if state.disk_digest.as_deref() == Some(digest.as_str()) {
-        return;
-    }
-    let parsed = std::str::from_utf8(&bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|text| parse_config_text(text).map_err(|e| e.message));
-    match parsed {
-        Ok((active, value)) => state.activate(active, value, digest),
-        Err(err) => {
-            state.disk_digest = Some(digest);
-            state.error = Some(err);
+fn reload_config(config: &Mutex<ConfigState>, events: &EventBroadcaster, clock: &dyn Clock) {
+    let activated_digest = {
+        let Ok(mut state) = config.lock() else {
+            return;
+        };
+        let Some(path) = state.path.clone() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let digest = hex_digest(&bytes);
+        if state.disk_digest.as_deref() == Some(digest.as_str()) {
+            return;
         }
+        let parsed = std::str::from_utf8(&bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|text| parse_config_text(text).map_err(|e| e.message));
+        match parsed {
+            Ok((active, value)) => {
+                let changed = state.revision.as_deref() != Some(digest.as_str());
+                state.activate(active, value, digest.clone());
+                changed.then_some(digest)
+            }
+            Err(err) => {
+                state.disk_digest = Some(digest);
+                state.error = Some(err);
+                None
+            }
+        }
+    };
+    if let Some(rev) = activated_digest {
+        events.send(HubStreamEvent::config_changed(
+            format_ts_us(clock.now_us()),
+            rev,
+        ));
     }
 }
 
 #[derive(Clone)]
 pub struct HubState {
-    store: Arc<HubStore>,
-    blobs: Arc<dyn ChunkBlobStore>,
-    clock: Arc<dyn Clock>,
+    pub(crate) store: Arc<HubStore>,
+    pub(crate) blobs: Arc<dyn ChunkBlobStore>,
+    pub(crate) clock: Arc<dyn Clock>,
     audit: AuditWriter,
     config: Arc<Mutex<ConfigState>>,
+    price_catalog: Arc<RwLock<PriceCatalog>>,
+    pub(crate) events: EventBroadcaster,
+    pub(crate) sse_ping_interval: Duration,
 }
 
 impl fmt::Debug for HubState {
@@ -180,7 +204,7 @@ struct CreateJoinTokenRequest {
     machine_id: Option<String>,
 }
 
-fn store_err(err: impl fmt::Display) -> HubError {
+pub(crate) fn store_err(err: impl fmt::Display) -> HubError {
     HubError::Store(err.to_string())
 }
 
@@ -217,6 +241,9 @@ impl HubState {
                 disk_digest: None,
                 error: None,
             })),
+            price_catalog: Arc::new(RwLock::new(bundled_price_catalog())),
+            events: EventBroadcaster::new(),
+            sse_ping_interval: DEFAULT_SSE_PING_INTERVAL,
         })
     }
 
@@ -248,9 +275,11 @@ impl HubState {
 
     pub fn watch_config(&self) {
         let config: Weak<Mutex<ConfigState>> = Arc::downgrade(&self.config);
+        let events = self.events.clone();
+        let clock = Arc::clone(&self.clock);
         std::thread::spawn(move || {
             while let Some(config) = config.upgrade() {
-                reload_config(&config);
+                reload_config(&config, &events, clock.as_ref());
                 drop(config);
                 std::thread::sleep(CONFIG_POLL_INTERVAL);
             }
@@ -261,12 +290,36 @@ impl HubState {
         self.config.lock().ok().and_then(|s| s.revision.clone())
     }
 
+    pub fn with_price_catalog(self, catalog: PriceCatalog) -> Self {
+        self.set_price_catalog(catalog);
+        self
+    }
+
+    pub fn set_price_catalog(&self, catalog: PriceCatalog) {
+        match self.price_catalog.write() {
+            Ok(mut guard) => *guard = catalog,
+            Err(poisoned) => *poisoned.into_inner() = catalog,
+        }
+    }
+
+    pub fn price_catalog(&self) -> PriceCatalog {
+        match self.price_catalog.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn with_sse_ping_interval(mut self, interval: Duration) -> Self {
+        self.sse_ping_interval = interval;
+        self
+    }
+
     pub fn bind_addr(&self) -> String {
         self.with_active(HubConfig::bind_addr)
     }
 
-    fn with_active<T>(&self, f: impl FnOnce(&HubConfig) -> T) -> T {
-        reload_config(&self.config);
+    pub(crate) fn with_active<T>(&self, f: impl FnOnce(&HubConfig) -> T) -> T {
+        reload_config(&self.config, &self.events, self.clock.as_ref());
         match self.config.lock() {
             Ok(state) => f(&state.active),
             Err(poisoned) => f(&poisoned.into_inner().active),
@@ -278,7 +331,7 @@ impl HubState {
     }
 
     fn ensure_machine_entry(&self, machine_id: &str, hostname: &str) -> Result<(), HubError> {
-        reload_config(&self.config);
+        reload_config(&self.config, &self.events, self.clock.as_ref());
         let mut state = self.config.lock().map_err(store_err)?;
         let Some(path) = state.path.clone() else {
             return Ok(());
@@ -439,6 +492,9 @@ impl HubState {
             .get("hostname")
             .and_then(Value::as_str)
             .filter(|h| !h.is_empty() && h.len() <= MAX_HOSTNAME_BYTES);
+        let os = request.get("os").and_then(Value::as_str);
+        let arch = request.get("arch").and_then(Value::as_str);
+        let agent_version = request.get("agent_version").and_then(Value::as_str);
         let token_hash = digest(join_token);
         let new_machine_id = format!("{MACHINE_ID_PREFIX}{}", random_base64url(MACHINE_ID_BYTES)?);
         let machine_secret = format!("{MACHINE_SECRET_PREFIX}{}", random_base64url(SECRET_BYTES)?);
@@ -507,6 +563,9 @@ impl HubState {
 
         match &outcome {
             EnrollOutcome::Created { machine_id, .. } => {
+                self.store
+                    .record_machine_seen(machine_id, now, os, arch, agent_version)
+                    .map_err(store_err)?;
                 self.audit("enroll", Some(machine_id), "success");
             }
             EnrollOutcome::Unauthorized => self.audit("auth_failure", None, "unauthorized"),
@@ -555,7 +614,7 @@ impl HubState {
     }
 }
 
-fn error_response(err: &HubError) -> Response {
+pub(crate) fn error_response(err: &HubError) -> Response {
     let status = match err {
         HubError::MachineNotFound(_) => StatusCode::NOT_FOUND,
         HubError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -595,7 +654,7 @@ async fn revoke_machine_route(
 }
 
 async fn enroll_route(State(state): State<HubState>, body: Bytes) -> Response {
-    reload_config(&state.config);
+    reload_config(&state.config, &state.events, state.clock.as_ref());
     match state.enroll(&body) {
         Ok(EnrollOutcome::Created {
             machine_id,
@@ -638,11 +697,51 @@ fn policy_response(policy: &CollectionPolicy) -> Response {
     (StatusCode::OK, Json(json!({ "collection_policy": policy }))).into_response()
 }
 
-async fn heartbeat_route(State(state): State<HubState>, headers: HeaderMap) -> Response {
-    match authenticated(&state, &headers) {
-        Ok(machine_id) => policy_response(&state.collection_policy(&machine_id)),
-        Err(response) => response,
+#[derive(Default, Deserialize)]
+struct HeartbeatRequest {
+    os: Option<String>,
+    arch: Option<String>,
+    agent_version: Option<String>,
+}
+
+async fn heartbeat_route(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let machine_id = match authenticated(&state, &headers) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        HeartbeatRequest::default()
+    } else {
+        match serde_json::from_slice::<HeartbeatRequest>(&body) {
+            Ok(req) => req,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let now = state.clock.now_us();
+    if let Err(err) = state.store.record_machine_seen(
+        &machine_id,
+        now,
+        req.os.as_deref(),
+        req.arch.as_deref(),
+        req.agent_version.as_deref(),
+    ) {
+        return error_response(&store_err(err));
     }
+    state.events.send(HubStreamEvent::machine_heartbeat(
+        format_ts_us(now),
+        machine_id.clone(),
+    ));
+    policy_response(&state.collection_policy(&machine_id))
 }
 
 #[derive(Deserialize)]
@@ -666,14 +765,33 @@ async fn ingest_route(State(state): State<HubState>, headers: HeaderMap, body: B
                 .into_response();
         }
     };
+    let now = state.clock.now_us();
+    if let Err(err) = state
+        .store
+        .record_machine_seen(&machine_id, now, None, None, None)
+    {
+        return error_response(&store_err(err));
+    }
     let policy = state.collection_policy(&machine_id);
     let allowed: Vec<UsageEvent> = request
         .events
         .into_iter()
-        .filter(|e| policy.allows_tool(e.tool))
+        .filter(|e| {
+            policy.allows_tool(e.tool)
+                && !api::is_project_excluded(e.project.as_deref(), &policy.exclude_projects)
+        })
         .collect();
     match state.store_events(&machine_id, &allowed) {
-        Ok(()) => policy_response(&policy),
+        Ok(()) => {
+            if !allowed.is_empty() {
+                state.events.send(HubStreamEvent::usage_updated(
+                    format_ts_us(now),
+                    machine_id,
+                    u64::try_from(allowed.len()).unwrap_or(u64::MAX),
+                ));
+            }
+            policy_response(&policy)
+        }
         Err(err) => error_response(&err),
     }
 }
@@ -719,6 +837,13 @@ async fn trace_chunks_route(
         Ok(id) => id,
         Err(response) => return response,
     };
+    let now = state.clock.now_us();
+    if let Err(err) = state
+        .store
+        .record_machine_seen(&machine_id, now, None, None, None)
+    {
+        return error_response(&store_err(err));
+    }
     let policy = state.collection_policy(&machine_id);
     if !policy.traces {
         return policy_response(&policy);
@@ -745,7 +870,7 @@ async fn trace_chunks_route(
 }
 
 async fn get_config_route(State(state): State<HubState>) -> Response {
-    reload_config(&state.config);
+    reload_config(&state.config, &state.events, state.clock.as_ref());
     let Ok(config) = state.config.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -770,45 +895,71 @@ async fn put_config_route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    reload_config(&state.config);
+    reload_config(&state.config, &state.events, state.clock.as_ref());
     let Some(if_match) = headers.get(IF_MATCH).and_then(|v| v.to_str().ok()) else {
         return StatusCode::PRECONDITION_REQUIRED.into_response();
     };
     let if_match = if_match.trim().trim_start_matches("W/").trim_matches('"');
-    let Ok(mut config) = state.config.lock() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let Some(path) = config.path.clone() else {
-        return StatusCode::CONFLICT.into_response();
-    };
-    if config.error.is_some() || config.disk_digest.as_deref() != Some(if_match) {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let parsed = std::str::from_utf8(&body)
-        .map_err(|e| e.to_string())
-        .and_then(|text| parse_config_text(text).map_err(|e| e.message));
-    let (active, value) = match parsed {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+    let digest = {
+        let Ok(mut config) = state.config.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let Some(path) = config.path.clone() else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        if config.error.is_some() || config.disk_digest.as_deref() != Some(if_match) {
+            return StatusCode::CONFLICT.into_response();
         }
+        let parsed = std::str::from_utf8(&body)
+            .map_err(|e| e.to_string())
+            .and_then(|text| parse_config_text(text).map_err(|e| e.message));
+        let (active, value) = match parsed {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+            }
+        };
+        if let Err(err) = write_atomic(&path, &body) {
+            return error_response(&store_err(err));
+        }
+        let digest = hex_digest(&body);
+        config.activate(active, value, digest.clone());
+        digest
     };
-    if let Err(err) = write_atomic(&path, &body) {
-        return error_response(&store_err(err));
+    state.events.send(HubStreamEvent::config_changed(
+        format_ts_us(state.clock.now_us()),
+        digest.clone(),
+    ));
+    let mut response = (StatusCode::OK, Json(json!({ "revision": digest }))).into_response();
+    if let Ok(etag) = format!("\"{digest}\"").parse() {
+        response.headers_mut().insert(ETAG, etag);
     }
-    let digest = hex_digest(&body);
-    config.activate(active, value, digest.clone());
-    (StatusCode::OK, Json(json!({ "revision": digest }))).into_response()
+    response
 }
 
 // shortcut: Diesel calls run on the async worker behind one mutex; move to spawn_blocking if Hub latency matters.
 pub fn router(state: HubState) -> Router {
     Router::new()
         .route("/api/v1/join-tokens", post(create_join_token_route))
+        .route("/api/v1/machines", get(api::machines_route))
         .route(
             "/api/v1/machines/{machine_id}",
             delete(revoke_machine_route),
         )
+        .route("/api/v1/overview", get(api::overview_route))
+        .route("/api/v1/attribution", get(api::attribution_route))
+        .route("/api/v1/sessions", get(api::sessions_route))
+        .route(
+            "/api/v1/sessions/{machine_id}/{session_id}",
+            get(api::session_detail_route),
+        )
+        .route("/api/v1/traces/search", get(api::trace_search_route))
+        .route(
+            "/api/v1/traces/sessions/{machine_id}/{session_id}",
+            get(api::trace_session_route),
+        )
+        .route("/api/v1/traces", delete(api::delete_traces_route))
+        .route("/api/v1/stream", get(sse::stream_route))
         .route("/api/v1/agent/enroll", post(enroll_route))
         .route("/api/v1/agent/heartbeat", post(heartbeat_route))
         .route("/api/v1/agent/ingest", post(ingest_route))
@@ -817,7 +968,45 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/config",
             get(get_config_route).put(put_config_route),
         )
+        .fallback(api::spa_fallback_route)
         .with_state(state)
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            let _ = sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}
+
+pub async fn serve_with_shutdown<F>(
+    listener: tokio::net::TcpListener,
+    state: HubState,
+    shutdown: F,
+) -> Result<(), HubError>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown)
+        .await
+        .map_err(store_err)
 }
 
 pub fn serve(state: HubState) -> Result<(), HubError> {
@@ -829,9 +1018,7 @@ pub fn serve(state: HubState) -> Result<(), HubError> {
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
             .map_err(|e| HubError::Store(format!("failed to bind {addr}: {e}")))?;
-        axum::serve(listener, router(state))
-            .await
-            .map_err(store_err)
+        serve_with_shutdown(listener, state, shutdown_signal()).await
     })
 }
 

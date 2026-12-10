@@ -110,7 +110,10 @@ export function formatDuration(ms: number): string {
   return `${seconds}s`;
 }
 
-export function formatRelativeTime(isoTimestamp: string, nowMs = Date.now()): string {
+export function formatRelativeTime(isoTimestamp: string | null, nowMs = Date.now()): string {
+  if (!isoTimestamp) {
+    return "—";
+  }
   const thenMs = Date.parse(isoTimestamp);
   if (Number.isNaN(thenMs)) {
     return isoTimestamp;

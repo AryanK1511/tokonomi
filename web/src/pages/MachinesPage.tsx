@@ -137,12 +137,14 @@ export function MachinesPage({
                   <div>
                     <dt className="text-[10px] text-[var(--text-muted)]">Platform</dt>
                     <dd className="text-[var(--text-primary)]">
-                      {machine.os} · {machine.arch}
+                      {machine.os ?? "unknown"} · {machine.arch ?? "unknown"}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-[10px] text-[var(--text-muted)]">Agent Version</dt>
-                    <dd className="text-[var(--text-primary)]">v{machine.agent_version}</dd>
+                    <dd className="text-[var(--text-primary)]">
+                      {machine.agent_version ? `v${machine.agent_version}` : "—"}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-[10px] text-[var(--text-muted)]">Last Seen</dt>
@@ -217,10 +219,10 @@ export function MachinesPage({
             <div className="flex items-center justify-between rounded-md border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-300">
               <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-3.5 w-3.5" />
-                One-time token · expires in {Math.round(joinResult.ttl_seconds / 60)} minutes
+                One-time token · expires in 15 minutes
               </span>
               <span className="font-mono text-[10px] opacity-80">
-                {new Date(joinResult.expires_at).toLocaleTimeString()}
+                {new Date(Math.floor(joinResult.expires_at_us / 1000)).toLocaleTimeString()}
               </span>
             </div>
 
@@ -234,12 +236,12 @@ export function MachinesPage({
                   className="flex-1 overflow-x-auto font-mono text-xs text-[var(--text-primary)]"
                   data-testid="join-command-text"
                 >
-                  {joinResult.command}
+                  {joinResult.join_command}
                 </code>
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => handleCopy(joinResult.command, "command")}
+                  onClick={() => handleCopy(joinResult.join_command, "command")}
                 >
                   {copiedField === "command" ? (
                     <>
@@ -262,10 +264,10 @@ export function MachinesPage({
                 Raw Join Token
               </label>
               <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-[11px]">
-                <span className="truncate">{joinResult.token}</span>
+                <span className="truncate">{joinResult.join_token}</span>
                 <button
                   type="button"
-                  onClick={() => handleCopy(joinResult.token, "token")}
+                  onClick={() => handleCopy(joinResult.join_token, "token")}
                   className="shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   {copiedField === "token" ? "Copied" : "Copy token"}
