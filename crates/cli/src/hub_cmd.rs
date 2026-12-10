@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use jiff::Timestamp;
 use tokonomi_hub::{AuditWriter, HubState, SystemClock};
 
-use crate::cli::{CliError, take_value};
+use crate::cli::{CliError, next_value};
 use crate::config::home_dir;
 
 fn default_hub_db_path() -> PathBuf {
@@ -30,16 +30,13 @@ fn split_path_flags(args: &[String]) -> Result<HubArgs, CliError> {
     let mut rest = Vec::new();
     let mut db = None;
     let mut config = None;
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--db" {
-            db = Some(PathBuf::from(take_value(args, &mut i, "--db")?));
-        } else if args[i] == "--config" {
-            config = Some(PathBuf::from(take_value(args, &mut i, "--config")?));
-        } else {
-            rest.push(args[i].clone());
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--db" => db = Some(PathBuf::from(next_value(&mut it, "--db")?)),
+            "--config" => config = Some(PathBuf::from(next_value(&mut it, "--config")?)),
+            _ => rest.push(arg.clone()),
         }
-        i += 1;
     }
     Ok((
         rest,
@@ -54,17 +51,9 @@ fn open_hub(db: &Path) -> Result<HubState, CliError> {
 }
 
 fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
-    state.with_config(config).map_err(|e| {
-        let at = match (e.line, e.column) {
-            (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
-            _ => String::new(),
-        };
-        CliError::Args(format!(
-            "invalid hub config {}{at}: {}",
-            config.display(),
-            e.message
-        ))
-    })
+    state
+        .with_config(config)
+        .map_err(|e| CliError::Args(format!("invalid hub config {}: {e}", config.display())))
 }
 
 pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
@@ -106,5 +95,29 @@ pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
             "usage: tokonomi hub <serve | token create [--machine <id>] | machine revoke <id>> [--db <path>] [--config <path>]"
                 .to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_hub_paths_live_under_home() {
+        assert!(default_hub_db_path().ends_with(".local/share/tokonomi/hub.sqlite"));
+        assert!(default_hub_config_path().ends_with(".config/tokonomi/hub.json"));
+    }
+
+    #[test]
+    fn path_flags_are_split_from_subcommand_words() {
+        let args: Vec<String> = ["token", "--db", "a.sqlite", "create", "--config", "h.json"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let (rest, db, config) = split_path_flags(&args).unwrap();
+        assert_eq!(rest, ["token", "create"]);
+        assert_eq!(db, PathBuf::from("a.sqlite"));
+        assert_eq!(config, PathBuf::from("h.json"));
+        assert!(split_path_flags(&["--db".to_owned()]).is_err());
     }
 }

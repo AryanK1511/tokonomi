@@ -165,3 +165,13 @@ pub fn filter_sources_by_policy(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_path_is_json_under_home() {
+        assert!(default_config_path().ends_with(".config/tokonomi/config.json"));
+    }
+}

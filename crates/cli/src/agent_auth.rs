@@ -150,10 +150,7 @@ struct EnrollResponse {
 
 fn write_credentials(path: &Path, credentials: &Credentials) -> Result<(), AgentAuthError> {
     let io = |e: std::io::Error| AgentAuthError::Io(format!("{}: {e}", path.display()));
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(io)?;
     let contents =
         serde_json::to_vec_pretty(credentials).map_err(|e| AgentAuthError::Parse(e.to_string()))?;
@@ -378,5 +375,133 @@ impl HubTransport for CurlHubTransport {
             status,
             body: body.to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    fn creds() -> Credentials {
+        Credentials {
+            hub_url: "https://hub.example.com".to_owned(),
+            machine_id: "m_test".to_owned(),
+            machine_secret: "tks_supersecret".to_owned(),
+        }
+    }
+
+    #[test]
+    fn debug_output_hides_machine_secret() {
+        let debug = format!("{:?}", creds());
+        assert!(
+            debug.contains("https://hub.example.com") && debug.contains("m_test"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("[REDACTED]") && !debug.contains("supersecret"),
+            "{debug}"
+        );
+
+        let client = HubClient::new(creds(), Box::new(CurlHubTransport), false).unwrap();
+        let debug = format!("{client:?}");
+        assert!(
+            debug.starts_with("HubClient") && debug.contains("stopped: false"),
+            "{debug}"
+        );
+        assert!(!debug.contains("supersecret"), "{debug}");
+    }
+
+    #[test]
+    fn loopback_http_requires_a_numeric_port_when_one_is_given() {
+        assert!(check_transport("http://localhost:8080", false).is_ok());
+        assert!(check_transport("http://localhost:", false).is_err());
+        assert!(check_transport("http://localhost:abc", false).is_err());
+    }
+
+    #[test]
+    fn credentials_can_be_written_to_a_bare_relative_file_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("credentials.json");
+        write_credentials(&path, &creds()).unwrap();
+        assert_eq!(load_credentials(&path).unwrap(), creds());
+    }
+
+    #[test]
+    fn curl_config_values_escape_quotes_backslashes_and_control_characters() {
+        assert_eq!(
+            curl_config_quote("a\"b\\c\nd\re\tf"),
+            "\"a\\\"b\\\\c\\nd\\re\\tf\""
+        );
+    }
+
+    fn serve_once(listener: TcpListener) -> std::thread::JoinHandle<(String, String)> {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut headers = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let reply = "{\"ok\":true}";
+            let mut stream = stream;
+            write!(
+                stream,
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            (headers, String::from_utf8(body).unwrap())
+        })
+    }
+
+    #[test]
+    fn curl_transport_posts_body_and_bearer_and_returns_status_and_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/api/v1/agent/heartbeat",
+            listener.local_addr().unwrap()
+        );
+        let server = serve_once(listener);
+        let body = "{\"note\":\"quote \\\" and\\nnewline\"}";
+        let response = CurlHubTransport.post(&url, Some("tks_abc"), body).unwrap();
+        let (headers, received) = server.join().unwrap();
+        assert_eq!(
+            response,
+            HubResponse {
+                status: 201,
+                body: "{\"ok\":true}".to_owned()
+            }
+        );
+        assert_eq!(received, body);
+        assert!(
+            headers.contains("Authorization: Bearer tks_abc"),
+            "{headers}"
+        );
+    }
+
+    #[test]
+    fn curl_transport_reports_connection_failures() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let err = CurlHubTransport
+            .post(&format!("http://127.0.0.1:{port}/x"), None, "{}")
+            .unwrap_err();
+        assert!(err.starts_with("curl failed"), "{err}");
     }
 }

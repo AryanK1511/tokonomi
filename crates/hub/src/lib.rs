@@ -37,7 +37,6 @@ const JOIN_TOKEN_PREFIX: &str = "tkj_";
 const MACHINE_SECRET_PREFIX: &str = "tks_";
 const MACHINE_ID_PREFIX: &str = "m_";
 const SECRET_BYTES: usize = 32;
-const SECRET_CHARS: usize = 43;
 const MACHINE_ID_BYTES: usize = 16;
 const MAX_HOSTNAME_BYTES: usize = 255;
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -92,13 +91,6 @@ fn parse_config_text(text: &str) -> Result<(HubConfig, Value), ConfigError> {
     Ok((config, value))
 }
 
-fn describe(err: &ConfigError) -> String {
-    match (err.line, err.column) {
-        (Some(line), Some(column)) => format!("line {line}, column {column}: {}", err.message),
-        _ => err.message.clone(),
-    }
-}
-
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".tmp-{}", std::process::id()));
@@ -123,7 +115,7 @@ fn reload_config(config: &Mutex<ConfigState>) {
     }
     let parsed = std::str::from_utf8(&bytes)
         .map_err(|e| e.to_string())
-        .and_then(|text| parse_config_text(text).map_err(|e| describe(&e)));
+        .and_then(|text| parse_config_text(text).map_err(|e| e.message));
     match parsed {
         Ok((active, value)) => state.activate(active, value, digest),
         Err(err) => {
@@ -195,22 +187,13 @@ fn digest(value: &str) -> Vec<u8> {
     Sha256::digest(value.as_bytes()).to_vec()
 }
 
-fn well_formed(value: &str, prefix: &str) -> bool {
-    value.strip_prefix(prefix).is_some_and(|rest| {
-        rest.len() == SECRET_CHARS
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
-}
-
 impl HubState {
     pub fn open(
         db_path: &Path,
         clock: Arc<dyn Clock>,
         audit: AuditWriter,
     ) -> Result<Self, HubError> {
-        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(store_err)?;
         }
         let url = db_path
@@ -247,7 +230,7 @@ impl HubState {
             column: None,
         };
         if !config_path.exists() {
-            if let Some(parent) = config_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Some(parent) = config_path.parent() {
                 std::fs::create_dir_all(parent).map_err(io_err)?;
             }
             write_atomic(config_path, default_hub_config_json().as_bytes()).map_err(io_err)?;
@@ -432,11 +415,7 @@ impl HubState {
 
     fn enroll(&self, body: &[u8]) -> Result<EnrollOutcome, HubError> {
         let request: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-        let Some(join_token) = request
-            .get("join_token")
-            .and_then(Value::as_str)
-            .filter(|t| well_formed(t, JOIN_TOKEN_PREFIX))
-        else {
+        let Some(join_token) = request.get("join_token").and_then(Value::as_str) else {
             self.audit("auth_failure", None, "unauthorized");
             return Ok(EnrollOutcome::Unauthorized);
         };
@@ -526,7 +505,6 @@ impl HubState {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim)
-            .filter(|s| well_formed(s, MACHINE_SECRET_PREFIX))
         else {
             self.audit("auth_failure", None, "unauthorized");
             return Ok(None);
@@ -739,7 +717,7 @@ async fn put_config_route(
     }
     let parsed = std::str::from_utf8(&body)
         .map_err(|e| e.to_string())
-        .and_then(|text| parse_config_text(text).map_err(|e| describe(&e)));
+        .and_then(|text| parse_config_text(text).map_err(|e| e.message));
     let (active, value) = match parsed {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -785,4 +763,88 @@ pub fn serve(state: HubState) -> Result<(), HubError> {
             .await
             .map_err(store_err)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    #[derive(Debug)]
+    struct ManualClock(AtomicI64);
+
+    impl Clock for ManualClock {
+        fn now_us(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    fn audit() -> AuditWriter {
+        Arc::new(Mutex::new(Vec::<u8>::new()))
+    }
+
+    #[test]
+    fn system_clock_reports_current_unix_microseconds() {
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_micros())
+            .unwrap_or_default();
+        let now = u128::try_from(SystemClock.now_us()).unwrap_or_default();
+        assert!(
+            now >= before && now - before < 60_000_000,
+            "{now} vs {before}"
+        );
+    }
+
+    #[test]
+    fn debug_output_names_state_without_connection_details() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = HubState::open(
+            &dir.path().join("hub.sqlite"),
+            Arc::new(SystemClock),
+            audit(),
+        )
+        .unwrap();
+        let debug = format!("{state:?}");
+        assert!(debug.starts_with("HubState"), "{debug}");
+        assert!(debug.contains("SystemClock"), "{debug}");
+    }
+
+    #[test]
+    fn join_token_is_rejected_at_its_exact_expiry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let clock = Arc::new(ManualClock(AtomicI64::new(1_000)));
+        let state = HubState::open(&dir.path().join("hub.sqlite"), clock.clone(), audit()).unwrap();
+        let issued = state.create_join_token(None).unwrap();
+        clock.0.store(issued.expires_at_us, Ordering::SeqCst);
+        let body = json!({ "join_token": issued.join_token, "hostname": "laptop" }).to_string();
+        assert!(matches!(
+            state.enroll(body.as_bytes()).unwrap(),
+            EnrollOutcome::Unauthorized
+        ));
+    }
+
+    #[test]
+    fn serve_binds_the_configured_address_and_reports_bind_failures() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = taken.local_addr().unwrap().to_string();
+        let config_path = dir.path().join("hub.json");
+        std::fs::write(
+            &config_path,
+            json!({ "server": { "url": format!("http://{addr}") } }).to_string(),
+        )
+        .unwrap();
+        let state = HubState::open(
+            &dir.path().join("hub.sqlite"),
+            Arc::new(SystemClock),
+            audit(),
+        )
+        .unwrap()
+        .with_config(&config_path)
+        .unwrap();
+        assert_eq!(state.bind_addr(), addr);
+        let err = serve(state).unwrap_err().to_string();
+        assert!(err.contains(&addr), "{err}");
+    }
 }

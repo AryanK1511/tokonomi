@@ -292,19 +292,12 @@ pub fn parse_usd_nanodollars(json_literal: &str) -> Result<u64, ConfigError> {
             "invalid custom_monthly_usd `{json_literal}`: expected a non-negative number with at most 9 decimal places and no exponent"
         ))
     };
-    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let (whole, frac) = match json_literal.split_once('.') {
-        Some((whole, frac)) => (whole, Some(frac)),
-        None => (json_literal, None),
-    };
-    if !all_digits(whole) || frac.is_some_and(|f| !all_digits(f) || f.len() > 9) {
+    let (whole, frac) = json_literal.split_once('.').unwrap_or((json_literal, ""));
+    if frac.len() > 9 {
         return Err(invalid());
     }
     let whole: u64 = whole.parse().map_err(|_| invalid())?;
-    let frac: u64 = match frac {
-        Some(f) => format!("{f:0<9}").parse().map_err(|_| invalid())?,
-        None => 0,
-    };
+    let frac: u64 = format!("{frac:0<9}").parse().map_err(|_| invalid())?;
     whole
         .checked_mul(NANOS_PER_USD)
         .and_then(|n| n.checked_add(frac))
@@ -394,5 +387,23 @@ impl HubConfig {
 impl CollectionPolicy {
     pub fn allows_tool(&self, tool: Tool) -> bool {
         self.tools.contains(&tool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bracketed_loopback_without_port_binds_port_80() {
+        let config = HubConfig {
+            server_url: "http://[::1]".to_owned(),
+            subscriptions: vec![],
+            logging: CollectionPolicy::default(),
+            machines: BTreeMap::new(),
+        };
+        assert!(parse_server_url("http://[::1]").is_ok());
+        assert!(parse_server_url("http://[::1]x").is_err());
+        assert_eq!(config.bind_addr(), "[::1]:80");
     }
 }
