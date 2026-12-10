@@ -1,12 +1,16 @@
-#![expect(clippy::todo, reason = "storage stubs pending implement-spec")]
+mod blob;
+mod hub;
+mod schema;
 
 use std::fmt;
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
+use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::trace::TraceDocKind;
+
+pub use blob::LocalFsBlobStore;
+pub use hub::HubStore;
 
 pub const SEARCH_LIMIT_CAP: usize = 200;
 
@@ -27,41 +31,6 @@ pub trait ChunkBlobStore: Send + Sync + fmt::Debug {
     fn exists(&self, key: &str) -> Result<bool, BlobError>;
 }
 
-#[derive(Clone, Debug)]
-pub struct LocalFsBlobStore {
-    root: PathBuf,
-}
-
-impl LocalFsBlobStore {
-    pub fn new(root: &Path) -> Self {
-        Self {
-            root: root.to_path_buf(),
-        }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-}
-
-impl ChunkBlobStore for LocalFsBlobStore {
-    fn put(&self, _key: &str, _bytes: &[u8]) -> Result<(), BlobError> {
-        todo!()
-    }
-
-    fn get(&self, _key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-        todo!()
-    }
-
-    fn delete(&self, _key: &str) -> Result<(), BlobError> {
-        todo!()
-    }
-
-    fn exists(&self, _key: &str) -> Result<bool, BlobError> {
-        todo!()
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum HubStoreError {
     #[error("hub store database error: {0}")]
@@ -74,6 +43,18 @@ pub enum HubStoreError {
     Blob(#[from] BlobError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl From<diesel::result::Error> for HubStoreError {
+    fn from(err: diesel::result::Error) -> Self {
+        Self::Database(err.to_string())
+    }
+}
+
+impl From<diesel::ConnectionError> for HubStoreError {
+    fn from(err: diesel::ConnectionError) -> Self {
+        Self::Database(err.to_string())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,102 +176,4 @@ pub enum TraceDeletion {
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct DeletionReport {
     pub chunks_deleted: u64,
-}
-
-#[derive(Debug)]
-pub struct HubStore {
-    _private: (),
-}
-
-impl HubStore {
-    pub fn open(_path: &Path) -> Result<Self, HubStoreError> {
-        todo!()
-    }
-
-    pub fn journal_mode(&self) -> Result<String, HubStoreError> {
-        todo!()
-    }
-
-    pub fn busy_timeout_ms(&self) -> Result<i64, HubStoreError> {
-        todo!()
-    }
-
-    pub fn synchronous_mode(&self) -> Result<i64, HubStoreError> {
-        todo!()
-    }
-
-    pub fn table_names(&self) -> Result<Vec<String>, HubStoreError> {
-        todo!()
-    }
-
-    pub fn create_machine(&self, _machine: &NewMachine) -> Result<(), HubStoreError> {
-        todo!()
-    }
-
-    pub fn ingest_events(
-        &self,
-        _machine_id: &str,
-        _events: &[UsageEvent],
-    ) -> Result<IngestOutcome, HubStoreError> {
-        todo!()
-    }
-
-    pub fn list_usage_events(&self, _machine_id: &str) -> Result<Vec<UsageEvent>, HubStoreError> {
-        todo!()
-    }
-
-    pub fn list_sessions(
-        &self,
-        _machine_id: Option<&str>,
-    ) -> Result<Vec<SessionRollup>, HubStoreError> {
-        todo!()
-    }
-
-    pub fn put_trace_chunk(
-        &self,
-        _blobs: &dyn ChunkBlobStore,
-        _upload: &ChunkUpload,
-    ) -> Result<PutChunkOutcome, HubStoreError> {
-        todo!()
-    }
-
-    pub fn list_trace_chunks(
-        &self,
-        _machine_id: Option<&str>,
-    ) -> Result<Vec<TraceChunkRecord>, HubStoreError> {
-        todo!()
-    }
-
-    pub fn index_pending(
-        &self,
-        _blobs: &dyn ChunkBlobStore,
-        _now_us: i64,
-    ) -> Result<IndexReport, HubStoreError> {
-        todo!()
-    }
-
-    pub fn reindex(
-        &self,
-        _blobs: &dyn ChunkBlobStore,
-        _now_us: i64,
-    ) -> Result<IndexReport, HubStoreError> {
-        todo!()
-    }
-
-    pub fn search_traces(
-        &self,
-        _query: &str,
-        _filter: &SearchFilter,
-        _limit: usize,
-    ) -> Result<Vec<TraceHit>, HubStoreError> {
-        todo!()
-    }
-
-    pub fn delete_traces(
-        &self,
-        _blobs: &dyn ChunkBlobStore,
-        _target: &TraceDeletion,
-    ) -> Result<DeletionReport, HubStoreError> {
-        todo!()
-    }
 }

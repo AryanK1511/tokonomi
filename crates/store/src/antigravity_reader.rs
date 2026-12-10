@@ -47,6 +47,7 @@ fn parse_summary_timestamp(raw: &str) -> Option<Timestamp> {
 
 struct SummaryMeta {
     is_subagent: bool,
+    parent_id: Option<String>,
     timestamp: Option<Timestamp>,
 }
 
@@ -74,6 +75,7 @@ fn read_summary_meta(summaries_db_path: &Path, conversation_id: &str) -> Option<
     let timestamp = last_modified.as_deref().and_then(parse_summary_timestamp);
     Some(SummaryMeta {
         is_subagent,
+        parent_id: parent_id.filter(|p| !p.is_empty()),
         timestamp,
     })
 }
@@ -97,6 +99,7 @@ pub fn read_antigravity_conversation_db(
 
     let summary_meta = summaries_db_path.and_then(|p| read_summary_meta(p, &fallback_session_id));
     let summary_is_subagent = summary_meta.as_ref().is_some_and(|m| m.is_subagent);
+    let summary_parent_id = summary_meta.as_ref().and_then(|m| m.parent_id.clone());
     let fallback_timestamp = summary_meta.and_then(|m| m.timestamp).unwrap_or(file_mtime);
 
     let conn = open_readonly(db_path)?;
@@ -175,7 +178,7 @@ pub fn read_antigravity_conversation_db(
             row_idx,
             fallback_session_id: fallback_session_id.clone(),
             summary_is_subagent,
-            summary_parent_id: None,
+            summary_parent_id: summary_parent_id.clone(),
             fallback_timestamp,
         };
 

@@ -129,10 +129,13 @@ pub struct ParseOutput<C = ()> {
 }
 
 pub fn compute_event_id(tool: Tool, session_id: &str, native_key: &str) -> String {
-    let tool_id = tool.as_str();
-    let capacity = 24 + tool_id.len() + session_id.len() + native_key.len();
+    hash_fields(&[tool.as_str(), session_id, native_key])
+}
+
+pub(crate) fn hash_fields(fields: &[&str]) -> String {
+    let capacity = fields.iter().map(|f| 8 + f.len()).sum();
     let mut payload = Vec::with_capacity(capacity);
-    for field in [tool_id, session_id, native_key] {
+    for field in fields {
         let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
         payload.extend_from_slice(&len.to_be_bytes());
         payload.extend_from_slice(field.as_bytes());
@@ -155,6 +158,19 @@ fn pick_preferred_string(existing: &str, incoming: &str, incoming_is_newer: bool
         existing.to_owned()
     } else {
         incoming.to_owned()
+    }
+}
+
+fn pick_optional(
+    existing: &Option<String>,
+    incoming: &Option<String>,
+    incoming_is_newer: bool,
+) -> Option<String> {
+    let existing = existing.as_deref().filter(|s| !s.is_empty());
+    let incoming = incoming.as_deref().filter(|s| !s.is_empty());
+    match (existing, incoming) {
+        (Some(a), Some(b)) => Some(if incoming_is_newer { b } else { a }.to_owned()),
+        (a, b) => a.or(b).map(str::to_owned),
     }
 }
 
@@ -192,8 +208,12 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         subagent_id,
         timestamp: existing.timestamp.max(incoming.timestamp),
         tokens: existing.tokens.max_with(&incoming.tokens),
-        project: existing.project.clone(),
-        parent_session_id: existing.parent_session_id.clone(),
+        project: pick_optional(&existing.project, &incoming.project, incoming_is_newer),
+        parent_session_id: pick_optional(
+            &existing.parent_session_id,
+            &incoming.parent_session_id,
+            incoming_is_newer,
+        ),
     }
 }
 
@@ -205,7 +225,7 @@ pub fn normalize_event(event: UsageEvent) -> Option<UsageEvent> {
     }
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a_2f98,
         0x7137_4491,

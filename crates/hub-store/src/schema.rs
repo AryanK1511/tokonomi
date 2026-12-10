@@ -1,0 +1,91 @@
+// @generated automatically by Diesel CLI.
+
+diesel::table! {
+    hub_usage_events (machine_id, event_id) {
+        machine_id -> Text,
+        event_id -> Text,
+        tool -> Text,
+        model -> Text,
+        session_id -> Text,
+        is_subagent -> Bool,
+        subagent_id -> Nullable<Text>,
+        project -> Nullable<Text>,
+        parent_session_id -> Nullable<Text>,
+        timestamp_us -> BigInt,
+        day_utc -> Text,
+        input_tokens -> BigInt,
+        output_tokens -> BigInt,
+        thinking_tokens -> BigInt,
+        cache_read_tokens -> BigInt,
+        cache_write_5m_tokens -> BigInt,
+        cache_write_1h_tokens -> BigInt,
+    }
+}
+
+diesel::table! {
+    join_tokens (token_hash) {
+        token_hash -> Binary,
+        machine_id -> Nullable<Text>,
+        created_at_us -> BigInt,
+        expires_at_us -> BigInt,
+        consumed_at_us -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    machines (machine_id) {
+        machine_id -> Text,
+        hostname -> Text,
+        secret_hash -> Binary,
+        created_at_us -> BigInt,
+        revoked_at_us -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    sessions (machine_id, tool, session_id) {
+        machine_id -> Text,
+        tool -> Text,
+        session_id -> Text,
+        project -> Nullable<Text>,
+        parent_session_id -> Nullable<Text>,
+        is_subagent -> Bool,
+        first_event_us -> BigInt,
+        last_event_us -> BigInt,
+        event_count -> BigInt,
+        input_tokens -> BigInt,
+        output_tokens -> BigInt,
+        thinking_tokens -> BigInt,
+        cache_read_tokens -> BigInt,
+        cache_write_5m_tokens -> BigInt,
+        cache_write_1h_tokens -> BigInt,
+    }
+}
+
+diesel::table! {
+    trace_chunks (machine_id, tool, source_hash, seq) {
+        machine_id -> Text,
+        tool -> Text,
+        session_id -> Text,
+        source_hash -> Text,
+        seq -> BigInt,
+        sha256 -> Text,
+        blob_key -> Text,
+        compressed_bytes -> BigInt,
+        parser_version -> BigInt,
+        indexed_at_us -> Nullable<BigInt>,
+    }
+}
+
+diesel::joinable!(hub_usage_events -> machines (machine_id));
+diesel::joinable!(join_tokens -> machines (machine_id));
+diesel::joinable!(sessions -> machines (machine_id));
+diesel::joinable!(trace_chunks -> machines (machine_id));
+
+diesel::allow_tables_to_appear_in_same_query!(
+    hub_usage_events,
+    join_tokens,
+    machines,
+    sessions,
+    trace_chunks,
+);

@@ -11,6 +11,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    trace_cursors (source_path) {
+        source_path -> Text,
+        file_id -> Nullable<Text>,
+        byte_offset -> BigInt,
+        last_row_idx -> Nullable<BigInt>,
+        last_meta_idx -> Nullable<BigInt>,
+        next_seq -> BigInt,
+        source_hash -> Text,
+    }
+}
+
+diesel::table! {
     usage_events (event_id) {
         event_id -> Text,
         tool -> Text,
@@ -27,7 +39,9 @@ diesel::table! {
         cache_write_5m_tokens -> BigInt,
         cache_write_1h_tokens -> BigInt,
         synced_at -> Nullable<BigInt>,
+        project -> Nullable<Text>,
+        parent_session_id -> Nullable<Text>,
     }
 }
 
-diesel::allow_tables_to_appear_in_same_query!(source_cursors, usage_events,);
+diesel::allow_tables_to_appear_in_same_query!(source_cursors, trace_cursors, usage_events,);

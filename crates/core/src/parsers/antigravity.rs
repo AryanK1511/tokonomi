@@ -308,6 +308,11 @@ pub fn parse_gen_metadata_blob(
         _ => false,
     };
     let is_subagent = ctx.summary_is_subagent || cascade_differs;
+    let parent_session_id = if cascade_differs {
+        root_cascade_id.clone()
+    } else {
+        ctx.summary_parent_id.clone().filter(|s| !s.is_empty())
+    };
     let subagent_id = if is_subagent {
         cascade_id.or_else(|| {
             if ctx.fallback_session_id.is_empty() {
@@ -330,7 +335,7 @@ pub fn parse_gen_metadata_blob(
         timestamp: resolved_timestamp.unwrap_or(ctx.fallback_timestamp),
         tokens,
         project: None,
-        parent_session_id: None,
+        parent_session_id,
     };
 
     Ok(normalize_event(event))

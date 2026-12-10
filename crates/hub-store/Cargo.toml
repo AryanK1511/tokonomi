@@ -7,12 +7,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+diesel.workspace = true
+diesel_migrations.workspace = true
+jiff.workspace = true
+# Bundled SQLite guarantees FTS5 for trace search on every platform.
+libsqlite3-sys.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokonomi-core = { path = "../core", version = "0.1.0" }
 
 [dev-dependencies]
-jiff.workspace = true
 proptest.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true

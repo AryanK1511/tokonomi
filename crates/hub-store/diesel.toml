@@ -1,0 +1,6 @@
+[print_schema]
+file = "src/schema.rs"
+except_tables = ["trace_fts", "trace_fts_data", "trace_fts_idx", "trace_fts_content", "trace_fts_docsize", "trace_fts_config"]
+
+[migrations_directory]
+dir = "migrations"

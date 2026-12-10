@@ -1327,7 +1327,10 @@ dependencies = [
 name = "tokonomi-hub-store"
 version = "0.1.0"
 dependencies = [
+ "diesel",
+ "diesel_migrations",
  "jiff",
+ "libsqlite3-sys",
  "proptest",
  "rusqlite",
  "serde",
