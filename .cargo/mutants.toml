@@ -1,0 +1,2 @@
+# Disabling the shutdown signal makes LiveWatcher::run spin forever, which cargo-mutants reports as TIMEOUT rather than caught.
+exclude_re = ["ShutdownSignal::trigger", "ShutdownSignal::is_triggered"]

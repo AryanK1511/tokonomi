@@ -38,7 +38,7 @@ fn file_identity(_meta: &std::fs::Metadata) -> Option<String> {
     None
 }
 
-fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
+pub(crate) fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
     let mut results = Vec::new();
     if !root.exists() {
         return results;
