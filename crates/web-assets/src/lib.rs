@@ -20,11 +20,6 @@ pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
 #[folder = "placeholder/"]
 struct PlaceholderEmbed;
 
-#[cfg(tokonomi_has_web_dist)]
-#[derive(Embed)]
-#[folder = "../../web/dist"]
-struct DistEmbed;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RawAsset {
     pub bytes: Cow<'static, [u8]>,
@@ -57,22 +52,7 @@ pub enum AssetLookup {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct EmbeddedAssets;
 
-#[cfg(tokonomi_has_web_dist)]
-impl AssetSource for EmbeddedAssets {
-    fn get(&self, path: &str) -> Option<RawAsset> {
-        DistEmbed::get(path).map(|file| RawAsset {
-            bytes: file.data,
-            sha256: file.metadata.sha256_hash(),
-        })
-    }
-}
-
-#[cfg(not(tokonomi_has_web_dist))]
-impl AssetSource for EmbeddedAssets {
-    fn get(&self, _path: &str) -> Option<RawAsset> {
-        None
-    }
-}
+include!(concat!(env!("OUT_DIR"), "/dist_embed.rs"));
 
 pub fn content_type_for_path(path: &str) -> &'static str {
     let file_name = path.rsplit('/').next().unwrap_or(path);
