@@ -1,0 +1,18 @@
+[
+  { "provider": "anthropic", "plan": "free", "monthly_nanodollars": 0 },
+  { "provider": "anthropic", "plan": "pro", "monthly_nanodollars": 20000000000 },
+  { "provider": "anthropic", "plan": "max", "monthly_nanodollars": 100000000000 },
+  { "provider": "anthropic", "plan": "ultra", "monthly_nanodollars": 200000000000 },
+  { "provider": "openai", "plan": "free", "monthly_nanodollars": 0 },
+  { "provider": "openai", "plan": "go", "monthly_nanodollars": 8000000000 },
+  { "provider": "openai", "plan": "plus", "monthly_nanodollars": 20000000000 },
+  { "provider": "openai", "plan": "pro_100", "monthly_nanodollars": 100000000000 },
+  { "provider": "openai", "plan": "pro_200", "monthly_nanodollars": 200000000000 },
+  { "provider": "openai", "plan": "pro_500", "monthly_nanodollars": 500000000000 },
+  { "provider": "openai", "plan": "business", "monthly_nanodollars": 20000000000 },
+  { "provider": "google", "plan": "free", "monthly_nanodollars": 0 },
+  { "provider": "google", "plan": "ai_pro", "monthly_nanodollars": 19990000000 },
+  { "provider": "google", "plan": "ai_ultra_5x", "monthly_nanodollars": 99990000000 },
+  { "provider": "google", "plan": "ai_ultra_20x", "monthly_nanodollars": 199990000000 },
+  { "provider": "google", "plan": "enterprise", "monthly_nanodollars": 30000000000 }
+]

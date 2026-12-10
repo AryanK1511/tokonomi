@@ -9,6 +9,7 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokonomi_core::config::resolve_plan_prices;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{
     PriceCatalog, PricingConfig, bundled_price_catalog, compute_roi_bps,
@@ -504,7 +505,11 @@ fn run_local(
     };
 
     let events = store.query_events(&filter)?;
-    let breakdowns = build_breakdowns(&events, parsed.group_by, &catalog, &config.pricing);
+    let plan_prices = resolve_plan_prices(&config.subscriptions);
+    let pricing = PricingConfig {
+        plan_prices_nanodollars: plan_prices.by_tool.clone(),
+    };
+    let breakdowns = build_breakdowns(&events, parsed.group_by, &catalog, &pricing);
 
     let mut total_tokens = TokenCounts::default();
     for ev in &events {
@@ -512,20 +517,10 @@ fn run_local(
     }
     let total_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
 
-    let pricing_report = price_events(&events, &catalog, &config.pricing);
+    let pricing_report = price_events(&events, &catalog, &pricing);
     let plan_price_nanodollars: u64 = match parsed.tool {
-        Some(tool) => config
-            .pricing
-            .plan_prices_nanodollars
-            .get(&tool)
-            .copied()
-            .unwrap_or(0),
-        None => config
-            .pricing
-            .plan_prices_nanodollars
-            .values()
-            .copied()
-            .fold(0u64, u64::saturating_add),
+        Some(tool) => plan_prices.by_tool.get(&tool).copied().unwrap_or(0),
+        None => plan_prices.overall_nanodollars,
     };
     let roi_bps = compute_roi_bps(
         pricing_report.total_cost_nanodollars,

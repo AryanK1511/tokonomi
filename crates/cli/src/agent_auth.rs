@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
+use tokonomi_core::config::CollectionPolicy;
 
 use crate::config::home_dir;
 
@@ -84,6 +85,10 @@ pub enum AgentAuthError {
     Transport(String),
     #[error("hub rejected this machine's credentials; re-run `tokonomi agent enroll`")]
     ReEnrollRequired,
+    #[error("no collection policy received from the hub yet; send a heartbeat first")]
+    PolicyMissing,
+    #[error("traces are disabled by this machine's collection policy")]
+    TracesDisabled,
     #[error("credentials I/O error: {0}")]
     Io(String),
     #[error("invalid credentials or hub response: {0}")]
@@ -218,6 +223,7 @@ pub struct HubClient {
     credentials: Credentials,
     transport: Box<dyn HubTransport>,
     stopped: bool,
+    policy: Option<CollectionPolicy>,
 }
 
 impl fmt::Debug for HubClient {
@@ -240,6 +246,7 @@ impl HubClient {
             credentials,
             transport,
             stopped: false,
+            policy: None,
         })
     }
 
@@ -250,6 +257,14 @@ impl HubClient {
     ) -> Result<HubResponse, AgentAuthError> {
         if self.stopped {
             return Err(AgentAuthError::ReEnrollRequired);
+        }
+        match (endpoint, &self.policy) {
+            (AgentEndpoint::Heartbeat, _) => {}
+            (_, None) => return Err(AgentAuthError::PolicyMissing),
+            (AgentEndpoint::TraceChunks, Some(p)) if !p.traces => {
+                return Err(AgentAuthError::TracesDisabled);
+            }
+            _ => {}
         }
         let response = self
             .transport
@@ -263,8 +278,19 @@ impl HubClient {
             self.stopped = true;
             return Err(AgentAuthError::ReEnrollRequired);
         }
+        if let Ok(PolicyEnvelope {
+            collection_policy: Some(policy),
+        }) = serde_json::from_str(&response.body)
+        {
+            self.policy = Some(policy);
+        }
         Ok(response)
     }
+}
+
+#[derive(Deserialize)]
+struct PolicyEnvelope {
+    collection_policy: Option<CollectionPolicy>,
 }
 
 #[derive(Copy, Clone, Debug, Default)]

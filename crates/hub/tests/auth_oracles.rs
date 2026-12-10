@@ -322,7 +322,7 @@ async fn enroll_with_untargeted_token_creates_machine_and_returns_secret() -> Te
         .ok_or("missing machine_secret")?;
     assert_secret_format(machine_id, "m_", 22);
     assert_secret_format(secret, "tks_", 43);
-    assert_eq!(hub.heartbeat(secret).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(secret).await?, StatusCode::OK);
 
     let conn = rusqlite::Connection::open(hub.db_path())?;
     let hostname: String = conn.query_row(
@@ -373,7 +373,7 @@ async fn enroll_rejects_missing_malformed_unknown_expired_and_reused_tokens() ->
     let (status, value) = hub.enroll(&targeted_expired, "laptop").await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!value.to_string().contains("tks_"));
-    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::OK);
     assert_eq!(hub.revoked_at(&machine_id)?, None);
     Ok(())
 }
@@ -454,7 +454,7 @@ async fn targeted_enroll_rotates_secret_and_clears_revocation() -> TestResult {
     assert_secret_format(&second, "tks_", 43);
     assert_ne!(second, first);
     assert_eq!(hub.heartbeat(&first).await?, StatusCode::UNAUTHORIZED);
-    assert_eq!(hub.heartbeat(&second).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(&second).await?, StatusCode::OK);
 
     hub.state.revoke_machine(&machine_id)?;
     assert_eq!(hub.heartbeat(&second).await?, StatusCode::UNAUTHORIZED);
@@ -466,7 +466,7 @@ async fn targeted_enroll_rotates_secret_and_clears_revocation() -> TestResult {
         .as_str()
         .ok_or("missing machine_secret")?;
     assert_eq!(hub.revoked_at(&machine_id)?, None);
-    assert_eq!(hub.heartbeat(third).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(third).await?, StatusCode::OK);
     assert_eq!(hub.heartbeat(&second).await?, StatusCode::UNAUTHORIZED);
     Ok(())
 }
@@ -528,12 +528,22 @@ async fn agent_routes_reject_missing_unknown_and_revoked_secrets_before_body() -
 
 // Covers: R-AUTH-11
 #[tokio::test]
-async fn heartbeat_with_valid_secret_returns_204() -> TestResult {
+async fn heartbeat_with_valid_secret_returns_200_with_collection_policy() -> TestResult {
     let hub = Harness::new()?;
     let (_, secret) = hub.enroll_new().await?;
     let (_, other) = hub.enroll_new().await?;
-    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::NO_CONTENT);
-    assert_eq!(hub.heartbeat(&other).await?, StatusCode::NO_CONTENT);
+    for presented in [&secret, &other] {
+        let (status, body) = hub
+            .call(
+                "POST",
+                "/api/v1/agent/heartbeat",
+                Some(presented),
+                Some("{}"),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["collection_policy"].is_object(), "{body}");
+    }
     for route in ["/api/v1/agent/ingest", "/api/v1/agent/traces/chunks"] {
         let (status, _) = hub.call("POST", route, Some(&secret), Some("{}")).await?;
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{route}");
@@ -589,7 +599,7 @@ async fn admin_routes_live_outside_agent_prefix_and_agent_routes_require_credent
         )
         .await?;
     assert!(!status.is_success());
-    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::OK);
 
     for route in ["/api/v1/agent/enroll"]
         .into_iter()
@@ -615,7 +625,7 @@ async fn revoke_sets_timestamp_once_keeps_row_and_blocks_secret() -> TestResult 
     let revoked_at = T0 + 5_000_000;
     assert_eq!(hub.revoked_at(&machine_id)?, Some(revoked_at));
     assert_eq!(hub.heartbeat(&secret).await?, StatusCode::UNAUTHORIZED);
-    assert_eq!(hub.heartbeat(&other_secret).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(&other_secret).await?, StatusCode::OK);
 
     hub.advance(5_000_000);
     let (status, _) = hub.call("DELETE", &revoke_uri, None, None).await?;
@@ -652,7 +662,7 @@ async fn revoking_unknown_machine_returns_404_and_changes_nothing() -> TestResul
         Err(HubError::MachineNotFound(_))
     ));
     assert_eq!(hub.revoked_at(&machine_id)?, None);
-    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::NO_CONTENT);
+    assert_eq!(hub.heartbeat(&secret).await?, StatusCode::OK);
     Ok(())
 }
 

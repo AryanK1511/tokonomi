@@ -2,9 +2,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokonomi_core::pricing::PricingConfig;
+use tokonomi_core::config::{CollectionPolicy, Subscription};
+use tokonomi_core::model::Tool;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourcesConfig {
     pub claude_projects_dir: Option<PathBuf>,
     pub codex_sessions_dir: Option<PathBuf>,
@@ -13,6 +15,7 @@ pub struct SourcesConfig {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct WatcherConfig {
     pub debounce_ms: u64,
     pub rescan_interval_secs: u64,
@@ -29,13 +32,14 @@ impl Default for WatcherConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalConfig {
     pub db_path: Option<PathBuf>,
     #[serde(default)]
     pub sources: SourcesConfig,
     #[serde(default)]
-    pub pricing: PricingConfig,
+    pub subscriptions: Vec<Subscription>,
     #[serde(default)]
     pub watcher: WatcherConfig,
 }
@@ -46,8 +50,8 @@ pub enum ConfigError {
     MissingExplicitFile(PathBuf),
     #[error("failed to read config: {0}")]
     Io(#[from] std::io::Error),
-    #[error("invalid TOML config: {0}")]
-    Parse(#[from] toml::de::Error),
+    #[error("invalid JSON config: {0}")]
+    Parse(#[from] serde_json::Error),
 }
 
 pub fn load_config(
@@ -60,14 +64,14 @@ pub fn load_config(
                 return Err(ConfigError::MissingExplicitFile(path.to_path_buf()));
             }
             let content = std::fs::read_to_string(path)?;
-            Ok(toml::from_str(&content)?)
+            Ok(serde_json::from_str(&content)?)
         }
         None => {
             if !default_path.exists() {
                 return Ok(LocalConfig::default());
             }
             let content = std::fs::read_to_string(default_path)?;
-            Ok(toml::from_str(&content)?)
+            Ok(serde_json::from_str(&content)?)
         }
     }
 }
@@ -83,7 +87,7 @@ pub(crate) fn default_config_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".config")
         .join("tokonomi")
-        .join("config.toml")
+        .join("config.json")
 }
 
 pub(crate) fn default_db_path() -> PathBuf {
@@ -138,5 +142,26 @@ pub(crate) fn resolve_effective_sources(
         claude_projects_dir,
         codex_sessions_dir,
         antigravity_dirs,
+    }
+}
+
+pub fn filter_sources_by_policy(
+    sources: &SourcesConfig,
+    policy: &CollectionPolicy,
+) -> SourcesConfig {
+    SourcesConfig {
+        claude_projects_dir: sources
+            .claude_projects_dir
+            .clone()
+            .filter(|_| policy.allows_tool(Tool::ClaudeCode)),
+        codex_sessions_dir: sources
+            .codex_sessions_dir
+            .clone()
+            .filter(|_| policy.allows_tool(Tool::Codex)),
+        antigravity_dirs: if policy.allows_tool(Tool::Antigravity) {
+            sources.antigravity_dirs.clone()
+        } else {
+            Vec::new()
+        },
     }
 }

@@ -95,6 +95,19 @@ fn options<'a>(hub_url: &'a str, path: &'a Path, force: bool) -> EnrollOptions<'
     }
 }
 
+fn policy_body() -> String {
+    json!({
+        "collection_policy": {
+            "traces": true,
+            "tools": ["claude_code", "codex", "antigravity"],
+            "exclude_projects": [],
+            "exclude_trace_projects": [],
+            "redaction": { "enabled": true, "extra_patterns": [] }
+        }
+    })
+    .to_string()
+}
+
 fn credentials(hub_url: &str) -> Credentials {
     Credentials {
         hub_url: hub_url.to_owned(),
@@ -331,24 +344,28 @@ fn credentials_with_group_or_other_bits_are_refused() -> TestResult {
 // Covers: R-AUTH-23
 #[test]
 fn hub_client_sends_bearer_secret_to_each_agent_endpoint() -> TestResult {
-    let transport = FakeTransport::with(vec![ok(202, ""), ok(202, ""), ok(204, "")]);
+    let transport = FakeTransport::with(vec![
+        ok(200, &policy_body()),
+        ok(200, &policy_body()),
+        ok(200, &policy_body()),
+    ]);
     let mut client = HubClient::new(
         credentials("https://hub.example.com"),
         Box::new(transport.clone()),
         false,
     )?;
+    client.post(AgentEndpoint::Heartbeat, "{}")?;
     client.post(AgentEndpoint::Ingest, "{}")?;
     client.post(AgentEndpoint::TraceChunks, "{}")?;
-    client.post(AgentEndpoint::Heartbeat, "{}")?;
 
     let calls = transport.calls();
     let urls: Vec<_> = calls.iter().map(|c| c.url.as_str()).collect();
     assert_eq!(
         urls,
         [
+            "https://hub.example.com/api/v1/agent/heartbeat",
             "https://hub.example.com/api/v1/agent/ingest",
             "https://hub.example.com/api/v1/agent/traces/chunks",
-            "https://hub.example.com/api/v1/agent/heartbeat",
         ]
     );
     assert!(calls.iter().all(|c| c.bearer.as_deref() == Some(SECRET)));
@@ -358,13 +375,18 @@ fn hub_client_sends_bearer_secret_to_each_agent_endpoint() -> TestResult {
 // Covers: R-AUTH-24
 #[test]
 fn hub_client_stops_after_401_and_asks_for_reenroll() -> TestResult {
-    let transport = FakeTransport::with(vec![ok(204, ""), ok(401, ""), ok(204, ""), ok(204, "")]);
+    let transport = FakeTransport::with(vec![
+        ok(200, &policy_body()),
+        ok(401, ""),
+        ok(200, &policy_body()),
+        ok(200, &policy_body()),
+    ]);
     let mut client = HubClient::new(
         credentials("https://hub.example.com"),
         Box::new(transport.clone()),
         false,
     )?;
-    assert_eq!(client.post(AgentEndpoint::Heartbeat, "{}")?.status, 204);
+    assert_eq!(client.post(AgentEndpoint::Heartbeat, "{}")?.status, 200);
 
     let err = client.post(AgentEndpoint::Ingest, "{}");
     assert!(matches!(err, Err(AgentAuthError::ReEnrollRequired)));

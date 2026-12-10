@@ -20,6 +20,16 @@ diesel::table! {
     }
 }
 
-diesel::joinable!(join_tokens -> machines (machine_id));
+diesel::table! {
+    usage_events (machine_id, event_id) {
+        machine_id -> Text,
+        event_id -> Text,
+        tool -> Text,
+        event_json -> Text,
+    }
+}
 
-diesel::allow_tables_to_appear_in_same_query!(join_tokens, machines,);
+diesel::joinable!(join_tokens -> machines (machine_id));
+diesel::joinable!(usage_events -> machines (machine_id));
+
+diesel::allow_tables_to_appear_in_same_query!(join_tokens, machines, usage_events,);

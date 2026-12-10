@@ -160,27 +160,20 @@ fn seed_sample_sources(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn write_config(root: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    let cfg_path = root.join("config.toml");
-    let db_path = root.join("tokonomi.sqlite");
-    let claude_dir = root.join("claude");
-    let codex_dir = root.join("codex");
-    let toml_body = format!(
-        r#"db_path = "{db}"
-
-[sources]
-claude_projects_dir = "{claude}"
-codex_sessions_dir = "{codex}"
-antigravity_dirs = []
-
-[pricing.plan_prices_nanodollars]
-claude_code = 200000000000
-codex = 20000000000
-"#,
-        db = db_path.display(),
-        claude = claude_dir.display(),
-        codex = codex_dir.display(),
-    );
-    std::fs::write(&cfg_path, toml_body)?;
+    let cfg_path = root.join("config.json");
+    let body = serde_json::json!({
+        "db_path": root.join("tokonomi.sqlite"),
+        "sources": {
+            "claude_projects_dir": root.join("claude"),
+            "codex_sessions_dir": root.join("codex"),
+            "antigravity_dirs": []
+        },
+        "subscriptions": [
+            { "provider": "anthropic", "plan": "ultra" },
+            { "provider": "openai", "plan": "pro_100", "custom_monthly_usd": 20 }
+        ]
+    });
+    std::fs::write(&cfg_path, serde_json::to_string_pretty(&body)?)?;
     Ok(cfg_path)
 }
 
@@ -348,38 +341,91 @@ fn tokonomi_local_filters_by_date_month_tool_and_subagent_flags()
 
 // Covers: R-CLI-4
 #[test]
-fn config_loading_defaults_and_explicit_missing_or_invalid_toml_errors()
+fn config_loading_defaults_and_explicit_missing_invalid_or_unknown_key_json_errors()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
-    let missing_default = dir.path().join("does-not-exist.toml");
+    let missing_default = dir.path().join("does-not-exist.json");
 
     let cfg = load_config(None, &missing_default)?;
     assert_eq!(cfg, LocalConfig::default());
 
-    let missing_explicit = dir.path().join("explicit-missing.toml");
+    let missing_explicit = dir.path().join("explicit-missing.json");
     let err = load_config(Some(&missing_explicit), &missing_default);
     assert!(matches!(err, Err(ConfigError::MissingExplicitFile(_))));
 
-    let bad_toml = dir.path().join("bad.toml");
-    std::fs::write(&bad_toml, "this is = [not valid toml")?;
-    let parse_err = load_config(Some(&bad_toml), &missing_default);
-    assert!(matches!(parse_err, Err(ConfigError::Parse(_))));
+    let valid = dir.path().join("valid.json");
+    std::fs::write(&valid, r#"{ "db_path": "/tmp/tokonomi-test.sqlite" }"#)?;
+    let loaded = load_config(Some(&valid), &missing_default)?;
+    assert_eq!(
+        loaded.db_path.as_deref(),
+        Some(Path::new("/tmp/tokonomi-test.sqlite"))
+    );
+    let loaded_default = load_config(None, &valid)?;
+    assert_eq!(loaded_default, loaded);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_tokonomi"))
-        .args(["local", "--config"])
-        .arg(&bad_toml)
-        .output()?;
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !stderr.contains("not yet implemented"),
-        "expected real config error on stderr, got stub panic: {stderr}"
+    let bad_json = dir.path().join("bad.json");
+    std::fs::write(&bad_json, "{ \"db_path\": ")?;
+    let unknown_key = dir.path().join("unknown.json");
+    std::fs::write(&unknown_key, r#"{ "db_pth": "/tmp/x.sqlite" }"#)?;
+    for path in [&bad_json, &unknown_key] {
+        assert!(matches!(
+            load_config(Some(path), &missing_default),
+            Err(ConfigError::Parse(_))
+        ));
+        assert!(matches!(
+            load_config(None, path),
+            Err(ConfigError::Parse(_))
+        ));
+
+        let output = Command::new(env!("CARGO_BIN_EXE_tokonomi"))
+            .args(["local", "--config"])
+            .arg(path)
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("not yet implemented"),
+            "expected real config error on stderr, got stub panic: {stderr}"
+        );
+        assert!(
+            stderr.to_ascii_lowercase().contains("config"),
+            "expected descriptive config error on stderr, got: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+// Covers: R-CFG-41
+#[test]
+fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new()?;
+    let cache_dir = dir.path().join("cache");
+    seed_sample_sources(dir.path())?;
+    let cfg = write_config(dir.path())?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+    let fetcher = MockFetcher::ok_fixtures();
+    let json_str = run_cli_with_fetcher(
+        [
+            "tokonomi", "local", "--config", &cfg_str, "--json", "--by", "tool",
+        ],
+        &cache_dir,
+        &fetcher,
+        ts(1_796_810_600),
+    )?;
+    let val: serde_json::Value = serde_json::from_str(&json_str)?;
+    assert_eq!(
+        val["plan_price_nanodollars"],
+        serde_json::json!(220_000_000_000_u64)
     );
-    assert!(
-        stderr.to_ascii_lowercase().contains("toml")
-            || stderr.to_ascii_lowercase().contains("config"),
-        "expected descriptive config error on stderr, got: {stderr}"
-    );
+    let rows = val["breakdowns"].as_array().ok_or("breakdowns")?;
+    let plan_for = |key: &str| {
+        rows.iter()
+            .find(|r| r["key"] == key)
+            .and_then(|r| r["plan_price_nanodollars"].as_u64())
+    };
+    assert_eq!(plan_for("claude_code"), Some(200_000_000_000));
+    assert_eq!(plan_for("codex"), Some(20_000_000_000));
     Ok(())
 }
 

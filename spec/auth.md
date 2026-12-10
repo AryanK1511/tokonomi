@@ -2,7 +2,7 @@
 
 > Scope: how a **Machine** joins the **Hub**, how its **Agent** authenticates, and how access is revoked. Covers `tokonomi-hub` (Hub Store auth tables, `/api/v1` auth routes, audit log), the `tokonomi-cli` Agent side (enroll, credentials file, transport guard, stop on `401`), the `tokonomi hub` admin commands, and the secret redactor in `tokonomi-core`.
 >
-> Deferred to later specs: ingest and trace payload semantics, sync retry/backoff on network errors and `5xx`, rate limiting, Hub data-directory defaults and **Hub Config** (`hub.json`).
+> Deferred to later specs: ingest and trace payload semantics, sync retry/backoff on network errors and `5xx`, rate limiting, and Hub data-directory defaults. **Hub Config** (`hub.json`) and **Collection Policy** live in `spec/config.md`.
 
 ## Formats
 
@@ -34,7 +34,7 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 ## Machine Secret Authentication (`AUTH`)
 
 - `R-AUTH-10` [golden, negative]: If a request to `/api/v1/agent/ingest`, `/api/v1/agent/traces/chunks`, or `/api/v1/agent/heartbeat` omits `Authorization: Bearer <Machine Secret>`, presents a **Machine Secret** whose SHA-256 digest matches no **Machine**, or matches a **Machine** with non-null `revoked_at_us`, then the **Hub** shall respond `401` without processing the request body.
-- `R-AUTH-11` [golden]: When a request to `/api/v1/agent/heartbeat` presents the **Machine Secret** of a non-revoked **Machine**, the **Hub** shall respond `204`.
+- `R-AUTH-11` [golden]: When a request to `/api/v1/agent/heartbeat` presents the **Machine Secret** of a non-revoked **Machine**, the **Hub** shall respond `200` with a JSON body containing `collection_policy` for that **Machine**.
 - `R-AUTH-12` [lint]: The **Hub** shall compare **Machine Secret** digests with a constant-time equality function after the digest lookup.
 - `R-AUTH-13` [golden, negative]: The **Hub** shall serve **Join Token** creation and **Machine** revocation only outside the `/api/v1/agent/` prefix, and shall respond `401` to every `/api/v1/agent/` route that receives no **Join Token** or **Machine Secret**.
 
