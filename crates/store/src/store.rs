@@ -455,6 +455,23 @@ impl LocalStore {
         rows.into_iter().map(row_to_event).collect()
     }
 
+    pub fn fetch_unsent_batch_for_tools(
+        &self,
+        limit: usize,
+        tools: &[Tool],
+    ) -> Result<Vec<UsageEvent>, StoreError> {
+        use usage_events::dsl as ue;
+
+        let rows = ue::usage_events
+            .filter(ue::synced_at.is_null())
+            .filter(ue::tool.eq_any(tools.iter().map(Tool::as_str)))
+            .order((ue::timestamp_us.asc(), ue::event_id.asc()))
+            .limit(i64::try_from(limit).unwrap_or(i64::MAX))
+            .select(EventRow::as_select())
+            .load(&mut *self.conn.borrow_mut())?;
+        rows.into_iter().map(row_to_event).collect()
+    }
+
     pub fn mark_synced(
         &mut self,
         event_ids: &[String],

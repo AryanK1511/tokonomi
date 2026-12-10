@@ -1,9 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
+use tokonomi_core::config::CollectionPolicy;
+use tokonomi_core::model::Tool;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourcesConfig {
     pub claude_projects_dir: Option<PathBuf>,
     pub codex_sessions_dir: Option<PathBuf>,
@@ -12,78 +14,19 @@ pub struct SourcesConfig {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct WatcherConfig {
-    #[serde(default = "default_debounce_ms")]
     pub debounce_ms: u64,
-    #[serde(default = "default_rescan_interval_secs")]
     pub rescan_interval_secs: u64,
-    #[serde(default = "default_wake_jump_threshold_secs")]
     pub wake_jump_threshold_secs: u64,
-}
-
-fn default_debounce_ms() -> u64 {
-    300
-}
-
-fn default_rescan_interval_secs() -> u64 {
-    300
-}
-
-fn default_wake_jump_threshold_secs() -> u64 {
-    30
 }
 
 impl Default for WatcherConfig {
     fn default() -> Self {
         Self {
-            debounce_ms: default_debounce_ms(),
-            rescan_interval_secs: default_rescan_interval_secs(),
-            wake_jump_threshold_secs: default_wake_jump_threshold_secs(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct AgentConfig {
-    pub db_path: Option<PathBuf>,
-    pub credentials_path: Option<PathBuf>,
-    pub state_path: Option<PathBuf>,
-    #[serde(default)]
-    pub sources: SourcesConfig,
-    #[serde(default)]
-    pub watcher: WatcherConfig,
-    #[serde(default)]
-    pub allow_insecure_http: bool,
-}
-
-#[derive(Debug, Error)]
-pub enum AgentConfigError {
-    #[error("explicit config file not found: {0}")]
-    MissingExplicitFile(PathBuf),
-    #[error("failed to read agent config: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("invalid JSON agent config: {0}")]
-    Parse(#[from] serde_json::Error),
-}
-
-pub fn load_agent_config(
-    explicit_path: Option<&Path>,
-    default_path: &Path,
-) -> Result<AgentConfig, AgentConfigError> {
-    match explicit_path {
-        Some(path) => {
-            if !path.exists() {
-                return Err(AgentConfigError::MissingExplicitFile(path.to_path_buf()));
-            }
-            let content = std::fs::read_to_string(path)?;
-            Ok(serde_json::from_str(&content)?)
-        }
-        None => {
-            if !default_path.exists() {
-                return Ok(AgentConfig::default());
-            }
-            let content = std::fs::read_to_string(default_path)?;
-            Ok(serde_json::from_str(&content)?)
+            debounce_ms: 300,
+            rescan_interval_secs: 300,
+            wake_jump_threshold_secs: 30,
         }
     }
 }
@@ -92,40 +35,6 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-}
-
-pub fn default_agent_config_path() -> PathBuf {
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
-        .join("tokonomi")
-        .join("config.json")
-}
-
-pub fn default_credentials_path() -> PathBuf {
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
-        .join("tokonomi")
-        .join("credentials.json")
-}
-
-pub fn default_db_path() -> PathBuf {
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".local")
-        .join("share")
-        .join("tokonomi")
-        .join("tokonomi.sqlite")
-}
-
-pub fn default_agent_state_path() -> PathBuf {
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".local")
-        .join("share")
-        .join("tokonomi")
-        .join("agent-state.json")
 }
 
 pub fn resolve_effective_sources(
@@ -174,48 +83,23 @@ pub fn resolve_effective_sources(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn default_paths_and_existing_default_config_load() -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(home) = std::env::var_os("HOME") {
-            assert_eq!(home_dir(), Some(PathBuf::from(&home)));
-            assert!(default_agent_config_path().starts_with(&home));
-        }
-        assert!(default_agent_config_path().ends_with("config.json"));
-        assert!(default_credentials_path().ends_with("credentials.json"));
-        assert!(default_db_path().ends_with("tokonomi.sqlite"));
-        assert!(default_agent_state_path().ends_with("agent-state.json"));
-
-        let dir = TempDir::new()?;
-        let def = dir.path().join("config.json");
-        std::fs::write(&def, r#"{"allow_insecure_http":true}"#)?;
-        let loaded = load_agent_config(None, &def)?;
-        assert!(loaded.allow_insecure_http);
-
-        let custom = SourcesConfig {
-            claude_projects_dir: Some(dir.path().join("c")),
-            codex_sessions_dir: Some(dir.path().join("x")),
-            antigravity_dirs: vec![dir.path().join("a")],
-        };
-        let resolved = resolve_effective_sources(&custom, false);
-        assert_eq!(resolved, custom);
-        assert_eq!(resolve_effective_sources(&custom, true), custom);
-        assert!(
-            resolve_effective_sources(&SourcesConfig::default(), false)
-                .antigravity_dirs
-                .is_empty()
-        );
-
-        let resolved_defaults = resolve_effective_sources(&SourcesConfig::default(), true);
-        if home_dir().is_some() {
-            assert!(resolved_defaults.claude_projects_dir.is_some());
-            assert!(resolved_defaults.codex_sessions_dir.is_some());
-            assert!(!resolved_defaults.antigravity_dirs.is_empty());
-        }
-        Ok(())
+pub fn filter_sources_by_policy(
+    sources: &SourcesConfig,
+    policy: &CollectionPolicy,
+) -> SourcesConfig {
+    SourcesConfig {
+        claude_projects_dir: sources
+            .claude_projects_dir
+            .clone()
+            .filter(|_| policy.allows_tool(Tool::ClaudeCode)),
+        codex_sessions_dir: sources
+            .codex_sessions_dir
+            .clone()
+            .filter(|_| policy.allows_tool(Tool::Codex)),
+        antigravity_dirs: if policy.allows_tool(Tool::Antigravity) {
+            sources.antigravity_dirs.clone()
+        } else {
+            Vec::new()
+        },
     }
 }

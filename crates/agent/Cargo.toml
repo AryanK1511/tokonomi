@@ -7,18 +7,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-base64.workspace = true
 jiff.workspace = true
 notify.workspace = true
-regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
-zstd.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

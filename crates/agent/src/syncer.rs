@@ -4,14 +4,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use thiserror::Error;
-use tokonomi_core::model::{Tool, UsageEvent};
+use tokonomi_core::model::UsageEvent;
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::LocalStore;
 
-use crate::policy::{CollectionPolicy, MAX_INGEST_BATCH_SIZE, extract_policy_from_response};
-use crate::transport::{HubTransport, INGEST_PATH, TransportError, validate_hub_url};
+use crate::auth::{AgentAuthError, AgentEndpoint, HubClient};
 
+pub const MAX_INGEST_BATCH: usize = 500;
 pub const BACKOFF_MIN_SECS: u64 = 1;
 pub const BACKOFF_MAX_SECS: u64 = 60;
 
@@ -69,66 +70,18 @@ impl BackoffState {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct IngestEvent {
-    pub event_id: String,
-    pub tool: Tool,
-    pub model: String,
-    pub session_id: String,
-    pub is_subagent: bool,
-    pub subagent_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    pub timestamp_us: i64,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub thinking_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_5m_tokens: u64,
-    pub cache_write_1h_tokens: u64,
-}
-
-impl IngestEvent {
-    pub fn from_usage_event(event: &UsageEvent, project: Option<String>) -> Self {
-        Self {
-            event_id: event.event_id.clone(),
-            tool: event.tool,
-            model: event.model.clone(),
-            session_id: event.session_id.clone(),
-            is_subagent: event.is_subagent,
-            subagent_id: event.subagent_id.clone(),
-            project,
-            timestamp_us: event.timestamp.as_microsecond(),
-            input_tokens: event.tokens.input_tokens,
-            output_tokens: event.tokens.output_tokens,
-            thinking_tokens: event.tokens.thinking_tokens,
-            cache_read_tokens: event.tokens.cache_read_tokens,
-            cache_write_5m_tokens: event.tokens.cache_write_5m_tokens,
-            cache_write_1h_tokens: event.tokens.cache_write_1h_tokens,
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct IngestPayload<'a> {
-    machine_id: &'a str,
-    events: Vec<IngestEvent>,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SyncOutcome {
     Idle,
     Synced {
         batches_sent: u64,
         events_synced: u64,
-        policy_updated: bool,
     },
     BackedOff {
         retry_after: Duration,
     },
     RetryScheduled {
         delay: Duration,
-        status: Option<u16>,
         reason: String,
     },
     Revoked,
@@ -137,74 +90,54 @@ pub enum SyncOutcome {
 #[derive(Debug, Error)]
 pub enum SyncError {
     #[error(transparent)]
-    Transport(#[from] TransportError),
-    #[error(transparent)]
     Store(#[from] StoreError),
-    #[error("SQLite queue error: {0}")]
+    #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    #[error("serialization error: {0}")]
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Default)]
 pub struct EventSyncer {
-    hub_url: String,
-    machine_id: String,
-    machine_secret: String,
     backoff: BackoffState,
-    revoked: bool,
-    policy: CollectionPolicy,
     next_retry_at: Option<Instant>,
 }
 
 impl EventSyncer {
-    pub fn new(
-        hub_url: String,
-        machine_id: String,
-        machine_secret: String,
-        allow_insecure_http: bool,
-        policy: CollectionPolicy,
-    ) -> Result<Self, SyncError> {
-        let normalized_url = validate_hub_url(&hub_url, allow_insecure_http)?;
-        Ok(Self {
-            hub_url: normalized_url,
-            machine_id,
-            machine_secret,
-            backoff: BackoffState::new(),
-            revoked: false,
-            policy,
-            next_retry_at: None,
-        })
-    }
-
-    pub fn is_revoked(&self) -> bool {
-        self.revoked
-    }
-
-    pub fn policy(&self) -> &CollectionPolicy {
-        &self.policy
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn backoff_failures(&self) -> u32 {
         self.backoff.failures()
     }
 
+    fn schedule_retry(
+        &mut self,
+        now_mono: Instant,
+        rng: &mut dyn JitterRng,
+        reason: String,
+    ) -> SyncOutcome {
+        let delay = self.backoff.record_failure(rng);
+        self.next_retry_at = Some(now_mono + delay);
+        SyncOutcome::RetryScheduled { delay, reason }
+    }
+
     pub fn drain_once<F>(
         &mut self,
         store: &mut LocalStore,
-        transport: &dyn HubTransport,
-        project_lookup: F,
+        client: &mut HubClient,
+        mut project_of: F,
         now_mono: Instant,
         now_wall: Timestamp,
         rng: &mut dyn JitterRng,
     ) -> Result<SyncOutcome, SyncError>
     where
-        F: Fn(&UsageEvent) -> Option<String>,
+        F: FnMut(&UsageEvent) -> Option<String>,
     {
-        if self.revoked {
+        if client.is_stopped() {
             return Ok(SyncOutcome::Revoked);
         }
-
         if let Some(retry_at) = self.next_retry_at {
             if now_mono < retry_at {
                 return Ok(SyncOutcome::BackedOff {
@@ -213,65 +146,46 @@ impl EventSyncer {
             }
         }
 
-        let endpoint = format!("{}{INGEST_PATH}", self.hub_url);
         let mut batches_sent = 0u64;
         let mut events_synced = 0u64;
-        let mut policy_updated = false;
-
         loop {
-            let batch_limit = self.policy.max_batch_size.clamp(1, MAX_INGEST_BATCH_SIZE);
-            let batch = store.fetch_unsent_batch(batch_limit)?;
-            if batch.is_empty() {
-                break;
-            }
-
-            let event_ids: Vec<String> = batch.iter().map(|ev| ev.event_id.clone()).collect();
-            let ingest_events: Vec<IngestEvent> = batch
-                .iter()
-                .map(|ev| IngestEvent::from_usage_event(ev, project_lookup(ev)))
-                .collect();
-            let body = serde_json::to_vec(&IngestPayload {
-                machine_id: &self.machine_id,
-                events: ingest_events,
-            })?;
-
-            match transport.post_json(&endpoint, Some(&self.machine_secret), &body) {
-                Ok(resp) if resp.status == 200 => {
-                    store.mark_synced(&event_ids, now_wall)?;
-                    self.backoff.reset();
-                    self.next_retry_at = None;
-                    batches_sent = batches_sent.saturating_add(1);
-                    events_synced = events_synced
-                        .saturating_add(u64::try_from(event_ids.len()).unwrap_or(u64::MAX));
-                    if let Some(new_policy) = extract_policy_from_response(&resp.body) {
-                        if new_policy != self.policy {
-                            self.policy = new_policy;
-                            policy_updated = true;
-                        }
+            let (endpoint, body, event_ids) = if let Some(policy) = client.policy() {
+                let mut batch =
+                    store.fetch_unsent_batch_for_tools(MAX_INGEST_BATCH, &policy.tools)?;
+                if batch.is_empty() {
+                    break;
+                }
+                for event in &mut batch {
+                    if let Some(project) = project_of(event) {
+                        event.project = Some(project);
                     }
                 }
-                Ok(resp) if resp.status == 401 => {
-                    self.revoked = true;
-                    return Ok(SyncOutcome::Revoked);
+                let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
+                let body = serde_json::to_string(&json!({ "events": batch }))?;
+                (AgentEndpoint::Ingest, body, ids)
+            } else {
+                (AgentEndpoint::Heartbeat, "{}".to_owned(), Vec::new())
+            };
+            match client.post(endpoint, &body) {
+                Ok(resp) if resp.status == 200 => {
+                    if client.policy().is_none() {
+                        let reason = "hub response carried no collection policy".to_owned();
+                        return Ok(self.schedule_retry(now_mono, rng, reason));
+                    }
+                    self.backoff.reset();
+                    self.next_retry_at = None;
+                    if !event_ids.is_empty() {
+                        store.mark_synced(&event_ids, now_wall)?;
+                        batches_sent += 1;
+                        events_synced += u64::try_from(event_ids.len()).unwrap_or(u64::MAX);
+                    }
                 }
+                Err(AgentAuthError::ReEnrollRequired) => return Ok(SyncOutcome::Revoked),
                 Ok(resp) => {
-                    let delay = self.backoff.record_failure(rng);
-                    self.next_retry_at = Some(now_mono + delay);
-                    return Ok(SyncOutcome::RetryScheduled {
-                        delay,
-                        status: Some(resp.status),
-                        reason: resp.body_text(),
-                    });
+                    let reason = format!("hub responded HTTP {}", resp.status);
+                    return Ok(self.schedule_retry(now_mono, rng, reason));
                 }
-                Err(err) => {
-                    let delay = self.backoff.record_failure(rng);
-                    self.next_retry_at = Some(now_mono + delay);
-                    return Ok(SyncOutcome::RetryScheduled {
-                        delay,
-                        status: None,
-                        reason: err.to_string(),
-                    });
-                }
+                Err(err) => return Ok(self.schedule_retry(now_mono, rng, err.to_string())),
             }
         }
 
@@ -281,7 +195,6 @@ impl EventSyncer {
             Ok(SyncOutcome::Synced {
                 batches_sent,
                 events_synced,
-                policy_updated,
             })
         }
     }
@@ -316,20 +229,13 @@ pub fn query_local_queue_stats(db_path: &Path) -> Result<LocalQueueStats, SyncEr
     })
 }
 
-pub fn reset_local_sync_state(db_path: &Path) -> Result<u64, SyncError> {
-    // Ensure schema is initialized via LocalStore if DB exists or is new
-    let _store = LocalStore::open(db_path)?;
-    let conn = Connection::open(db_path)?;
-    conn.busy_timeout(Duration::from_millis(5_000))?;
-    let affected = conn.execute("UPDATE usage_events SET synced_at = NULL", [])?;
-    Ok(u64::try_from(affected).unwrap_or(u64::MAX))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::HubResponse;
+    use crate::auth::{Credentials, HubResponse, HubTransport};
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
+    use tokonomi_core::model::{TokenCounts, Tool};
 
     struct ZeroRng;
     impl JitterRng for ZeroRng {
@@ -376,52 +282,52 @@ mod tests {
         }
     }
 
-    #[test]
-    fn syncer_rejects_insecure_url_and_stats_handles_missing_db()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let err = EventSyncer::new(
-            "http://remote.example.com".to_owned(),
-            "m".to_owned(),
-            "tks_1".to_owned(),
-            false,
-            CollectionPolicy::default(),
-        );
-        assert!(matches!(err, Err(SyncError::Transport(_))));
+    type Script = Arc<Mutex<Vec<(String, u16, String)>>>;
+    type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
-        let dir = TempDir::new()?;
-        let stats = query_local_queue_stats(&dir.path().join("absent.sqlite"))?;
-        assert_eq!(stats, LocalQueueStats::default());
-        Ok(())
+    struct ScriptedTransport {
+        replies: Script,
+        seen: Seen,
     }
 
-    struct FixedTransport(u16);
-
-    impl HubTransport for FixedTransport {
-        fn post_json(
+    impl HubTransport for ScriptedTransport {
+        fn post(
             &self,
-            _url: &str,
+            url: &str,
             _bearer: Option<&str>,
-            _json_body: &[u8],
-        ) -> Result<HubResponse, TransportError> {
-            Ok(HubResponse {
-                status: self.0,
-                body: Vec::new(),
-            })
+            json_body: &str,
+        ) -> Result<HubResponse, String> {
+            if let Ok(mut seen) = self.seen.lock() {
+                seen.push((url.to_owned(), json_body.to_owned()));
+            }
+            let mut replies = self.replies.lock().map_err(|e| e.to_string())?;
+            if replies.is_empty() {
+                return Err("offline".to_owned());
+            }
+            let (_, status, body) = replies.remove(0);
+            Ok(HubResponse { status, body })
         }
+    }
 
-        fn post_binary(
-            &self,
-            _url: &str,
-            _bearer: Option<&str>,
-            _content_type: &str,
-            _headers: &[(&str, &str)],
-            _body: &[u8],
-        ) -> Result<HubResponse, TransportError> {
-            Ok(HubResponse {
-                status: self.0,
-                body: Vec::new(),
-            })
-        }
+    const POLICY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
+
+    fn client(replies: &[(u16, &str)]) -> Result<(HubClient, Seen), Box<dyn std::error::Error>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let transport = ScriptedTransport {
+            replies: Arc::new(Mutex::new(
+                replies
+                    .iter()
+                    .map(|(s, b)| (String::new(), *s, (*b).to_owned()))
+                    .collect(),
+            )),
+            seen: Arc::clone(&seen),
+        };
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".to_owned(),
+            machine_id: "m_1".to_owned(),
+            machine_secret: "tks_1".to_owned(),
+        };
+        Ok((HubClient::new(creds, Box::new(transport), false)?, seen))
     }
 
     fn event(key: &str) -> UsageEvent {
@@ -433,60 +339,88 @@ mod tests {
             is_subagent: false,
             subagent_id: None,
             timestamp: Timestamp::UNIX_EPOCH,
-            tokens: tokonomi_core::model::TokenCounts::default(),
+            tokens: TokenCounts::default(),
+            project: Some("/work/repo".to_owned()),
+            parent_session_id: None,
         }
     }
 
     #[test]
-    fn server_error_schedules_retry_that_gates_next_drain() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn heartbeat_precedes_ingest_and_projects_are_attributed()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut store = LocalStore::open_in_memory()?;
         store.upsert_event(&event("e1"))?;
-        let mut syncer = EventSyncer::new(
-            "https://hub.example.com".to_owned(),
-            "m".to_owned(),
-            "tks_1".to_owned(),
-            false,
-            CollectionPolicy::default(),
-        )?;
-        assert!(!syncer.is_revoked());
-        let now = Instant::now();
-        let first = syncer.drain_once(
+        let (mut hub, seen) = client(&[(200, POLICY), (200, POLICY)])?;
+        let mut syncer = EventSyncer::new();
+        let outcome = syncer.drain_once(
             &mut store,
-            &FixedTransport(503),
-            |_| None,
-            now,
-            Timestamp::UNIX_EPOCH,
-            &mut ZeroRng,
-        )?;
-        assert!(matches!(
-            first,
-            SyncOutcome::RetryScheduled {
-                status: Some(503),
-                ..
-            }
-        ));
-        let second = syncer.drain_once(
-            &mut store,
-            &FixedTransport(200),
-            |_| None,
-            now,
-            Timestamp::UNIX_EPOCH,
+            &mut hub,
+            |_| Some("github.com/o/r".to_owned()),
+            Instant::now(),
+            Timestamp::from_second(42)?,
             &mut ZeroRng,
         )?;
         assert_eq!(
-            second,
-            SyncOutcome::BackedOff {
-                retry_after: Duration::from_millis(1_000)
+            outcome,
+            SyncOutcome::Synced {
+                batches_sent: 1,
+                events_synced: 1
             }
         );
+        let seen = seen.lock().map_err(|e| e.to_string())?.clone();
+        assert!(seen[0].0.ends_with("/api/v1/agent/heartbeat"));
+        assert!(seen[1].0.ends_with("/api/v1/agent/ingest"));
+        assert!(seen[1].1.contains("\"project\":\"github.com/o/r\""));
+        assert!(store.fetch_unsent_batch(10)?.is_empty());
         Ok(())
     }
 
     #[test]
-    fn queue_stats_and_resync_round_trip_on_disk() -> Result<(), Box<dyn std::error::Error>> {
+    fn missing_policy_server_errors_and_revocation() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = LocalStore::open_in_memory()?;
+        store.upsert_event(&event("e1"))?;
+        let now = Instant::now();
+        let wall = Timestamp::UNIX_EPOCH;
+
+        let (mut hub, _) = client(&[(200, "{}")])?;
+        let mut syncer = EventSyncer::new();
+        let first = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        assert!(matches!(first, SyncOutcome::RetryScheduled { .. }));
+
+        let (mut hub, _) = client(&[(200, POLICY), (503, "")])?;
+        let mut syncer = EventSyncer::new();
+        let first = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        assert_eq!(
+            first,
+            SyncOutcome::RetryScheduled {
+                delay: Duration::from_millis(1_000),
+                reason: "hub responded HTTP 503".to_owned()
+            }
+        );
+        assert_eq!(syncer.backoff_failures(), 1);
+        let gated = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        assert_eq!(
+            gated,
+            SyncOutcome::BackedOff {
+                retry_after: Duration::from_millis(1_000)
+            }
+        );
+
+        let (mut hub, _) = client(&[(200, POLICY), (401, "")])?;
+        let mut syncer = EventSyncer::new();
+        let revoked = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        assert_eq!(revoked, SyncOutcome::Revoked);
+        let again = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        assert_eq!(again, SyncOutcome::Revoked);
+        assert_eq!(store.fetch_unsent_batch(10)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn queue_stats_reflect_synced_rows_on_disk() -> Result<(), Box<dyn std::error::Error>> {
         let dir = TempDir::new()?;
         let db = dir.path().join("t.sqlite");
+        assert_eq!(query_local_queue_stats(&db)?, LocalQueueStats::default());
         {
             let mut store = LocalStore::open(&db)?;
             for key in ["a", "b", "c"] {
@@ -506,8 +440,6 @@ mod tests {
                 last_synced_at_secs: Some(42),
             }
         );
-        assert_eq!(reset_local_sync_state(&db)?, 3);
-        assert_eq!(query_local_queue_stats(&db)?.synced_events, 0);
         Ok(())
     }
 }

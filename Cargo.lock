@@ -1358,20 +1358,16 @@ dependencies = [
 name = "tokonomi-agent"
 version = "0.1.0"
 dependencies = [
- "base64",
  "jiff",
  "notify",
  "proptest",
- "regex",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokonomi-core",
  "tokonomi-store",
- "zstd",
 ]
 
 [[package]]
