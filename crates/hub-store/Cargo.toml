@@ -13,6 +13,7 @@ jiff.workspace = true
 # Bundled SQLite guarantees FTS5 for trace search on every platform.
 libsqlite3-sys.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokonomi-core = { path = "../core", version = "0.1.0" }
 

@@ -133,8 +133,7 @@ pub fn compute_event_id(tool: Tool, session_id: &str, native_key: &str) -> Strin
 }
 
 pub(crate) fn hash_fields(fields: &[&str]) -> String {
-    let capacity = fields.iter().map(|f| 8 + f.len()).sum();
-    let mut payload = Vec::with_capacity(capacity);
+    let mut payload = Vec::new();
     for field in fields {
         let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
         payload.extend_from_slice(&len.to_be_bytes());

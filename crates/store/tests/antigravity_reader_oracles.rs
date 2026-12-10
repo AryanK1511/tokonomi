@@ -69,7 +69,7 @@ fn make_step_blob(completed_secs: u64) -> Vec<u8> {
     step
 }
 
-// Covers: R-AG-5
+// Covers: R-AG-5 R-STOR-5
 #[test]
 fn antigravity_reader_reads_readonly_incrementally_by_idx() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -128,6 +128,10 @@ fn antigravity_reader_reads_readonly_incrementally_by_idx() -> Result<(), Box<dy
     assert_eq!(res1.next_row_idx, 2);
     assert_eq!(res1.events[0].tool, Tool::Antigravity);
     assert!(res1.events[0].is_subagent);
+    assert_eq!(
+        res1.events[0].parent_session_id.as_deref(),
+        Some("parent-conv-0")
+    );
     assert_eq!(res1.events[0].tokens.input_tokens, 500);
     assert_eq!(res1.events[0].timestamp.as_second(), 1_796_580_900);
     assert_eq!(res1.events[1].tokens.input_tokens, 700);

@@ -68,7 +68,6 @@ pub struct NewMachine {
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct IngestOutcome {
     pub inserted: u64,
-    pub updated: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

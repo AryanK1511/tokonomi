@@ -277,11 +277,20 @@ fn fts_query(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-fn truncate_utf8(s: &str, max: usize) -> &str {
-    let mut end = max.min(s.len());
-    while !s.is_char_boundary(end) {
-        end -= 1;
+fn kind_str(kind: TraceDocKind) -> Result<String, HubStoreError> {
+    match serde_json::to_value(kind) {
+        Ok(serde_json::Value::String(s)) => Ok(s),
+        other => Err(HubStoreError::Database(format!(
+            "unexpected kind encoding {other:?}"
+        ))),
     }
+}
+
+fn truncate_utf8(s: &str, max: usize) -> &str {
+    let end = (0..=max.min(s.len()))
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0);
     &s[..end]
 }
 
@@ -343,7 +352,7 @@ fn index_chunk(
             .bind::<Text, _>(&c.source_hash)
             .bind::<BigInt, _>(c.seq)
             .bind::<BigInt, _>(i64::try_from(ordinal).unwrap_or(i64::MAX))
-            .bind::<Text, _>(doc.kind.as_str())
+            .bind::<Text, _>(kind_str(doc.kind)?)
             .bind::<Nullable<BigInt>, _>(doc.timestamp_us)
             .execute(conn)?;
         }
@@ -357,7 +366,7 @@ fn index_chunk(
 
 impl HubStore {
     pub fn open(path: &Path) -> Result<Self, HubStoreError> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let url = path.to_str().ok_or_else(|| {
@@ -440,7 +449,6 @@ impl HubStore {
                     .optional()?;
                 let merged = match existing {
                     Some(row) => {
-                        outcome.updated += 1;
                         touched.insert((row.tool.clone(), row.session_id.clone()));
                         merge_events(&row_to_event(row)?, event)
                     }
@@ -679,9 +687,8 @@ impl HubStore {
             .map(|r| {
                 Ok(TraceHit {
                     tool: parse_tool(&r.tool)?,
-                    kind: TraceDocKind::parse(&r.kind).ok_or_else(|| {
-                        HubStoreError::Database(format!("unknown trace doc kind {}", r.kind))
-                    })?,
+                    kind: serde_json::from_value(serde_json::Value::String(r.kind))
+                        .map_err(|e| HubStoreError::Database(e.to_string()))?,
                     machine_id: r.machine_id,
                     session_id: r.session_id,
                     source_hash: r.source_hash,
@@ -770,5 +777,41 @@ impl HubStore {
             report.chunks_deleted += 1;
         }
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn debug_hides_connection() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let hub = HubStore::open(&dir.path().join("hub.sqlite"))?;
+        assert_eq!(format!("{hub:?}"), "HubStore { .. }");
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_creates_parent_dirs_and_keeps_known_migrations() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let db = dir.path().join("nested/hub/hub.sqlite");
+        drop(HubStore::open(&db)?);
+        let hub = HubStore::open(&db)?;
+        hub.conn()?.batch_execute("PRAGMA synchronous = FULL;")?;
+        assert_eq!(hub.synchronous_mode()?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn truncation_never_splits_a_utf8_character() {
+        let text = format!("{}é tail", "a".repeat(TOOL_OUTPUT_INDEX_BYTES - 1));
+        assert_eq!(
+            truncate_utf8(&text, TOOL_OUTPUT_INDEX_BYTES).len(),
+            TOOL_OUTPUT_INDEX_BYTES - 1
+        );
+        assert_eq!(truncate_utf8("short", TOOL_OUTPUT_INDEX_BYTES), "short");
     }
 }

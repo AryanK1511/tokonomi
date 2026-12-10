@@ -47,27 +47,6 @@ pub enum TraceDocKind {
     ToolOutput,
 }
 
-impl TraceDocKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Prompt => "prompt",
-            Self::Reply => "reply",
-            Self::ToolCall => "tool_call",
-            Self::ToolOutput => "tool_output",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "prompt" => Some(Self::Prompt),
-            "reply" => Some(Self::Reply),
-            "tool_call" => Some(Self::ToolCall),
-            "tool_output" => Some(Self::ToolOutput),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TraceDoc {
     pub kind: TraceDocKind,
@@ -97,33 +76,38 @@ fn truncation_marker(line_len: usize) -> Vec<u8> {
     marker
 }
 
+fn emit_chunk(chunks: &mut Vec<Vec<u8>>, chunk: &[u8]) {
+    let content_len = chunk.len() - 1;
+    chunks.push(if content_len > MAX_LINE_BYTES {
+        truncation_marker(content_len)
+    } else {
+        chunk.to_vec()
+    });
+}
+
 pub fn split_jsonl_chunks(pending: &[u8], flush_tail: bool) -> ChunkSplit {
     let mut chunks = Vec::new();
     let mut start = 0usize;
-    let mut end = 0usize;
-    while let Some(rel) = pending[end..].iter().position(|&b| b == b'\n') {
-        let line_end = end + rel + 1;
-        let line_len = line_end - end;
-        if end == start && line_len > CHUNK_TARGET_BYTES {
-            if line_len - 1 > MAX_LINE_BYTES {
-                chunks.push(truncation_marker(line_len - 1));
-            } else {
-                chunks.push(pending[start..line_end].to_vec());
-            }
-            start = line_end;
-            end = line_end;
-            continue;
+    let mut group = 0usize;
+    for line in pending.split_inclusive(|b| *b == b'\n') {
+        if line.last() != Some(&b'\n') {
+            break;
         }
-        if end - start + line_len > CHUNK_TARGET_BYTES {
-            chunks.push(pending[start..end].to_vec());
-            start = end;
-            continue;
+        if group > 0 && group + line.len() > CHUNK_TARGET_BYTES {
+            emit_chunk(&mut chunks, &pending[start..start + group]);
+            start += group;
+            group = 0;
         }
-        end = line_end;
+        group += line.len();
+        if group >= CHUNK_TARGET_BYTES {
+            emit_chunk(&mut chunks, &pending[start..start + group]);
+            start += group;
+            group = 0;
+        }
     }
-    if end > start && (flush_tail || end - start >= CHUNK_TARGET_BYTES) {
-        chunks.push(pending[start..end].to_vec());
-        start = end;
+    if flush_tail && group > 0 {
+        emit_chunk(&mut chunks, &pending[start..start + group]);
+        start += group;
     }
     ChunkSplit {
         chunks,
@@ -135,12 +119,12 @@ pub fn should_flush_tail(last_growth_us: i64, now_us: i64) -> bool {
     now_us.saturating_sub(last_growth_us) >= TAIL_FLUSH_IDLE_US
 }
 
-fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+fn read_varint(buf: &mut &[u8]) -> Option<u64> {
     let mut result = 0u64;
     for shift in (0..64).step_by(7) {
-        let byte = *buf.get(*pos)?;
-        *pos += 1;
-        result |= u64::from(byte & 0x7f) << shift;
+        let (&byte, rest) = buf.split_first()?;
+        *buf = rest;
+        result += u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
             return Some(result);
         }
@@ -148,33 +132,34 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
-fn read_fixed<const N: usize>(buf: &[u8], pos: &mut usize) -> Option<[u8; N]> {
-    let bytes: [u8; N] = buf.get(*pos..*pos + N)?.try_into().ok()?;
-    *pos += N;
-    Some(bytes)
+fn read_bytes<'a>(buf: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+    let (head, rest) = buf.split_at_checked(len)?;
+    *buf = rest;
+    Some(head)
 }
 
-fn decode_proto_tree(buf: &[u8], depth: usize) -> Option<Map<String, Value>> {
+fn decode_proto_tree(mut buf: &[u8], depth: usize) -> Option<Map<String, Value>> {
     if depth > MAX_PROTO_DEPTH {
         return None;
     }
     let mut fields: Map<String, Value> = Map::new();
-    let mut pos = 0;
-    while pos < buf.len() {
-        let tag = read_varint(buf, &mut pos)?;
+    while !buf.is_empty() {
+        let tag = read_varint(&mut buf)?;
         let field = tag >> 3;
         if field == 0 {
             return None;
         }
         let value = match tag & 7 {
-            0 => json!(read_varint(buf, &mut pos)?),
-            1 => json!(u64::from_le_bytes(read_fixed::<8>(buf, &mut pos)?)),
-            5 => json!(u32::from_le_bytes(read_fixed::<4>(buf, &mut pos)?)),
+            0 => json!(read_varint(&mut buf)?),
+            1 => json!(u64::from_le_bytes(
+                read_bytes(&mut buf, 8)?.try_into().ok()?
+            )),
+            5 => json!(u32::from_le_bytes(
+                read_bytes(&mut buf, 4)?.try_into().ok()?
+            )),
             2 => {
-                let len = usize::try_from(read_varint(buf, &mut pos)?).ok()?;
-                let payload = buf.get(pos..pos.checked_add(len)?)?;
-                pos += len;
-                bytes_value(payload, depth)
+                let len = usize::try_from(read_varint(&mut buf)?).ok()?;
+                bytes_value(read_bytes(&mut buf, len)?, depth + 1)
             }
             _ => return None,
         };
@@ -189,7 +174,7 @@ fn decode_proto_tree(buf: &[u8], depth: usize) -> Option<Map<String, Value>> {
 }
 
 fn bytes_value(payload: &[u8], depth: usize) -> Value {
-    if let Some(tree) = decode_proto_tree(payload, depth + 1) {
+    if let Some(tree) = decode_proto_tree(payload, depth) {
         return Value::Object(tree);
     }
     match std::str::from_utf8(payload) {
@@ -200,12 +185,11 @@ fn bytes_value(payload: &[u8], depth: usize) -> Value {
 
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut out = String::new();
     for group in bytes.chunks(3) {
-        let n = group
-            .iter()
-            .enumerate()
-            .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+        let mut padded = [0u8; 4];
+        padded[1..=group.len()].copy_from_slice(group);
+        let n = u32::from_be_bytes(padded);
         for i in 0..4 {
             if i <= group.len() {
                 let idx = usize::try_from((n >> (18 - 6 * i)) & 63).unwrap_or(0);
@@ -293,10 +277,7 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn quote_of(value: &[u8]) -> Option<u8> {
-    match (value.first(), value.last()) {
-        (Some(&q @ (b'\'' | b'"')), Some(&e)) if q == e && value.len() >= 2 => Some(q),
-        _ => None,
-    }
+    value.first().copied().filter(|q| matches!(q, b'\'' | b'"'))
 }
 
 pub fn redact_trace_secrets(input: &[u8]) -> Vec<u8> {
@@ -453,7 +434,7 @@ fn codex_docs(line: &Value, ts: Option<i64>, docs: &mut Vec<TraceDoc>) {
 
 fn collect_strings(value: &Value, docs: &mut Vec<TraceDoc>) {
     match value {
-        Value::String(s) if !s.is_empty() => docs.push(TraceDoc {
+        Value::String(s) => docs.push(TraceDoc {
             kind: TraceDocKind::Reply,
             timestamp_us: None,
             text: s.clone(),
@@ -483,4 +464,79 @@ pub fn extract_trace_docs(tool: Tool, jsonl: &[u8]) -> Vec<TraceDoc> {
         }
     }
     docs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nested(levels: usize) -> Vec<u8> {
+        let mut msg = vec![0x08, 0x01];
+        for _ in 1..levels {
+            let len = u8::try_from(msg.len()).unwrap_or(0);
+            let mut outer = if len < 0x80 {
+                vec![0x0a, len]
+            } else {
+                vec![0x0a, len | 0x80, 0x01]
+            };
+            outer.extend(msg);
+            msg = outer;
+        }
+        msg
+    }
+
+    fn depth_of(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => 1 + map.values().map(depth_of).max().unwrap_or(0),
+            Value::Array(items) => items.iter().map(depth_of).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn lines_filling_exactly_one_mib_form_one_chunk() {
+        let half = [vec![b'a'; CHUNK_TARGET_BYTES / 2 - 1], vec![b'\n']].concat();
+        let pending = [half.clone(), half.clone(), b"tail\n".to_vec()].concat();
+        let split = split_jsonl_chunks(&pending, false);
+        assert_eq!(split.chunks, vec![[half.clone(), half].concat()]);
+        assert_eq!(split.consumed, 1_048_576);
+        assert_eq!(split_jsonl_chunks(b"", true), ChunkSplit::default());
+        assert_eq!(split_jsonl_chunks(b"partial", true), ChunkSplit::default());
+    }
+
+    #[test]
+    fn protobuf_tree_depth_is_capped() {
+        let at_cap = decode_proto_tree(&nested(MAX_PROTO_DEPTH + 1), 0).map(Value::Object);
+        assert_eq!(at_cap.as_ref().map(depth_of), Some(MAX_PROTO_DEPTH + 1));
+        let over = decode_proto_tree(&nested(MAX_PROTO_DEPTH + 2), 0).map(Value::Object);
+        assert_eq!(over.as_ref().map(depth_of), Some(MAX_PROTO_DEPTH + 1));
+    }
+
+    #[test]
+    fn protobuf_tree_reads_consecutive_length_delimited_fields() {
+        let mut blob = vec![0x12, 11];
+        blob.extend(b"hello world");
+        blob.extend([0x1a, 6]);
+        blob.extend(b"second");
+        blob.extend([0x20, 0x05]);
+        assert_eq!(
+            decode_proto_tree(&blob, 0).map(Value::Object),
+            Some(json!({"2": ["hello world"], "3": ["second"], "4": [5]}))
+        );
+    }
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        for (input, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(input.as_bytes()), want);
+        }
+    }
 }

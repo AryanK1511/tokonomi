@@ -261,3 +261,23 @@ pub fn parse_codex_bytes(
         checkpoint,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_subagent_source_is_not_a_subagent() {
+        let doc = concat!(
+            r#"{"type":"session_meta","payload":{"id":"s","source":{"subagent":null}}}"#,
+            "\n",
+            r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"last_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}}"#,
+            "\n",
+        );
+        let out = parse_codex_bytes(doc.as_bytes(), 0, CodexCheckpoint::default());
+        assert_eq!(out.events.len(), 1);
+        assert!(!out.events[0].is_subagent);
+    }
+}

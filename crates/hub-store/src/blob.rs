@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -55,19 +55,15 @@ fn is_valid_key(key: &str) -> bool {
         && seq.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn same_bytes(path: &Path, bytes: &[u8], key: &str) -> Result<(), BlobError> {
-    if fs::read(path)? == bytes {
-        Ok(())
-    } else {
-        Err(BlobError::AlreadyExists(key.to_owned()))
-    }
-}
-
 impl ChunkBlobStore for LocalFsBlobStore {
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BlobError> {
         let path = self.path_for(key)?;
         if path.is_file() {
-            return same_bytes(&path, bytes, key);
+            return if fs::read(&path)? == bytes {
+                Ok(())
+            } else {
+                Err(BlobError::AlreadyExists(key.to_owned()))
+            };
         }
         let parent = path
             .parent()
@@ -79,30 +75,30 @@ impl ChunkBlobStore for LocalFsBlobStore {
             let mut file = fs::File::create(&tmp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            // hard_link never replaces an existing object, unlike rename.
-            match fs::hard_link(&tmp, &path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => same_bytes(&path, bytes, key),
-                Err(e) => Err(e.into()),
-            }
+            // shortcut: a concurrent put of the same key from another process fails here
+            // instead of comparing bytes; the Hub serializes puts, so add that if a second
+            // writer ever appears. hard_link never replaces an existing object, unlike rename.
+            fs::hard_link(&tmp, &path)?;
+            Ok(())
         })();
         let _ = fs::remove_file(&tmp);
         result
     }
 
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-        match fs::read(self.path_for(key)?) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        let path = self.path_for(key)?;
+        if !path.is_file() {
+            return Ok(None);
         }
+        Ok(Some(fs::read(path)?))
     }
 
     fn delete(&self, key: &str) -> Result<(), BlobError> {
-        match fs::remove_file(self.path_for(key)?) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        let path = self.path_for(key)?;
+        if path.is_file() {
+            fs::remove_file(path)?;
         }
+        Ok(())
     }
 
     fn exists(&self, key: &str) -> Result<bool, BlobError> {

@@ -75,7 +75,7 @@ fn read_summary_meta(summaries_db_path: &Path, conversation_id: &str) -> Option<
     let timestamp = last_modified.as_deref().and_then(parse_summary_timestamp);
     Some(SummaryMeta {
         is_subagent,
-        parent_id: parent_id.filter(|p| !p.is_empty()),
+        parent_id,
         timestamp,
     })
 }
