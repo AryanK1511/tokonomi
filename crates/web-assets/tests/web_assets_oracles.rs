@@ -441,7 +441,9 @@ fn serves_placeholder_html_when_dist_absent() {
     let html = std::str::from_utf8(asset.body.as_ref()).unwrap();
     assert!(html.to_ascii_lowercase().contains("<!doctype html>"));
     assert!(html.contains("Tokonomi"));
-    assert!(html.contains("npm run build"));
+    assert!(
+        html.contains("cd web &amp;&amp; pnpm install --frozen-lockfile &amp;&amp; pnpm run build")
+    );
 
     // Conditional request against placeholder ETag returns NotModified with no-store.
     assert_eq!(
