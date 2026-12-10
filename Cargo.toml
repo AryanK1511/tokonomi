@@ -12,6 +12,7 @@ repository = "https://github.com/AryanK1511/tokonomi"
 [workspace.dependencies]
 axum = "0.8"
 base64 = "0.22"
+ctrlc = { version = "3.4", features = ["termination"] }
 diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35", "32-column-tables"] }
 diesel_migrations = { version = "2.4", default-features = false, features = ["sqlite"] }
 getrandom = "0.3"

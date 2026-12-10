@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
+use tokonomi_agent::service::{
+    HubServiceSpec, OsServiceInstaller, ServiceInstaller, ServicePlatform,
+};
 use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
 use crate::cli::{CliError, next_value};
@@ -57,6 +60,14 @@ fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
 }
 
 pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+    run_hub_with(args, &OsServiceInstaller::new(home))
+}
+
+pub(crate) fn run_hub_with(
+    args: &[String],
+    installer: &dyn ServiceInstaller,
+) -> Result<String, CliError> {
     let (rest, db, config) = split_path_flags(args)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -138,8 +149,27 @@ pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
             open_hub(&db)?.revoke_machine(machine_id)?;
             Ok(format!("Revoked machine {machine_id}\n"))
         }
+        ["install-service"] => {
+            let platform = ServicePlatform::current().ok_or_else(|| {
+                CliError::Args(
+                    "background service installation is unsupported on this platform".to_owned(),
+                )
+            })?;
+            let spec = HubServiceSpec {
+                binary_path: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tokonomi")),
+                config_path: Some(config),
+                db_path: Some(db),
+                log_dir: home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local/state/tokonomi/logs"),
+            };
+            let path = installer
+                .install_hub(platform, &spec)
+                .map_err(|e| CliError::Args(e.to_string()))?;
+            Ok(format!("Installed hub service at {}\n", path.display()))
+        }
         _ => Err(CliError::Args(
-            "usage: tokonomi hub <serve | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...>> [--db <path>] [--config <path>]"
+            "usage: tokonomi hub <serve | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service> [--db <path>] [--config <path>]"
                 .to_owned(),
         )),
     }
