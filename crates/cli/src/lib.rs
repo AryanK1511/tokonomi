@@ -1,4 +1,5 @@
-pub mod agent_auth;
+pub mod agent_cmd;
+pub use tokonomi_agent::auth as agent_auth;
 pub mod cli;
 pub mod config;
 #[cfg(feature = "hub")]

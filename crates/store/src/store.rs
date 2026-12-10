@@ -455,6 +455,23 @@ impl LocalStore {
         rows.into_iter().map(row_to_event).collect()
     }
 
+    pub fn fetch_unsent_batch_for_tools(
+        &self,
+        limit: usize,
+        tools: &[Tool],
+    ) -> Result<Vec<UsageEvent>, StoreError> {
+        use usage_events::dsl as ue;
+
+        let rows = ue::usage_events
+            .filter(ue::synced_at.is_null())
+            .filter(ue::tool.eq_any(tools.iter().map(Tool::as_str)))
+            .order((ue::timestamp_us.asc(), ue::event_id.asc()))
+            .limit(i64::try_from(limit).unwrap_or(i64::MAX))
+            .select(EventRow::as_select())
+            .load(&mut *self.conn.borrow_mut())?;
+        rows.into_iter().map(row_to_event).collect()
+    }
+
     pub fn mark_synced(
         &mut self,
         event_ids: &[String],
@@ -716,6 +733,33 @@ mod tests {
             .borrow_mut()
             .batch_execute("PRAGMA synchronous = FULL;")?;
         assert_eq!(store.synchronous_mode()?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn unsent_batch_for_tools_filters_by_tool() -> Result<(), StoreError> {
+        let mut store = LocalStore::open_in_memory()?;
+        for (id, tool) in [("a", Tool::ClaudeCode), ("b", Tool::Codex)] {
+            store.upsert_event(&UsageEvent {
+                event_id: id.to_owned(),
+                tool,
+                model: "m".to_owned(),
+                session_id: "s".to_owned(),
+                is_subagent: false,
+                subagent_id: None,
+                timestamp: Timestamp::UNIX_EPOCH,
+                tokens: TokenCounts {
+                    input_tokens: 1,
+                    ..TokenCounts::default()
+                },
+                project: None,
+                parent_session_id: None,
+            })?;
+        }
+        let codex = store.fetch_unsent_batch_for_tools(10, &[Tool::Codex])?;
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].event_id, "b");
+        assert!(store.fetch_unsent_batch_for_tools(10, &[])?.is_empty());
         Ok(())
     }
 

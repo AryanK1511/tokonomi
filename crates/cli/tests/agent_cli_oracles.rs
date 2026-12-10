@@ -1,0 +1,314 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+use tokonomi_agent::auth::{Credentials, HubResponse, HubTransport};
+use tokonomi_agent::service::{
+    ServiceError, ServiceInstaller, ServicePlatform, ServiceSpec, render_launchd_plist,
+    render_systemd_unit,
+};
+use tokonomi_cli::cli::run_agent_with;
+
+const POLICY_CLAUDE_ONLY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
+
+const CLAUDE_LINE: &str = concat!(
+    r#"{"type":"assistant","sessionId":"s1","isSidechain":false,"requestId":"r1","timestamp":"2026-12-09T10:00:00Z","cwd":"/nonexistent/work/repo","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":200}}}"#,
+    "\n"
+);
+
+const CODEX_LINES: &str = concat!(
+    r#"{"timestamp":"2026-12-09T10:00:00Z","type":"session_meta","payload":{"id":"0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","cwd":"/w"}}"#,
+    "\n",
+    r#"{"timestamp":"2026-12-09T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5"}}"#,
+    "\n",
+    r#"{"timestamp":"2026-12-09T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":15},"last_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":15}}}}"#,
+    "\n"
+);
+
+#[derive(Clone, Default)]
+struct Recorder {
+    urls: Arc<Mutex<Vec<String>>>,
+    policy: &'static str,
+}
+
+impl HubTransport for Recorder {
+    fn post(&self, url: &str, _bearer: Option<&str>, _body: &str) -> Result<HubResponse, String> {
+        self.urls
+            .lock()
+            .map_err(|e| e.to_string())?
+            .push(url.to_owned());
+        Ok(HubResponse {
+            status: 200,
+            body: self.policy.to_owned(),
+        })
+    }
+
+    fn post_bytes(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        _headers: &[(&str, String)],
+        _body: &[u8],
+    ) -> Result<HubResponse, String> {
+        self.post(url, bearer, "")
+    }
+}
+
+#[derive(Default)]
+struct RecordingInstaller(Mutex<Vec<ServiceSpec>>);
+
+impl ServiceInstaller for RecordingInstaller {
+    fn install(
+        &self,
+        _platform: ServicePlatform,
+        spec: &ServiceSpec,
+    ) -> Result<PathBuf, ServiceError> {
+        if let Ok(mut specs) = self.0.lock() {
+            specs.push(spec.clone());
+        }
+        Ok(PathBuf::from("/tmp/tokonomi-agent.service"))
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    credentials: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let claude = dir.path().join("claude/proj");
+        let codex = dir.path().join("codex/2026/12/09");
+        std::fs::create_dir_all(&claude)?;
+        std::fs::create_dir_all(&codex)?;
+        let hour_ago = SystemTime::now() - Duration::from_secs(3_600);
+        let claude_file = claude.join("s1.jsonl");
+        std::fs::write(&claude_file, CLAUDE_LINE)?;
+        std::fs::File::options()
+            .write(true)
+            .open(&claude_file)?
+            .set_modified(hour_ago)?;
+        std::fs::write(
+            codex.join("rollout-2026-12-09T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl"),
+            CODEX_LINES,
+        )?;
+        let config = dir.path().join("config.json");
+        std::fs::write(
+            &config,
+            serde_json::json!({
+                "db_path": dir.path().join("tokonomi.sqlite"),
+                "sources": {
+                    "claude_projects_dir": dir.path().join("claude"),
+                    "codex_sessions_dir": dir.path().join("codex"),
+                    "antigravity_dirs": [dir.path().join("antigravity_missing")]
+                }
+            })
+            .to_string(),
+        )?;
+        let credentials = dir.path().join("credentials.json");
+        Ok(Self {
+            dir,
+            config,
+            credentials,
+        })
+    }
+
+    fn enroll(&self) -> Result<(), Box<dyn std::error::Error>> {
+        std::fs::write(
+            &self.credentials,
+            serde_json::to_string(&Credentials {
+                hub_url: "https://hub.example.com".to_owned(),
+                machine_id: "m_1".to_owned(),
+                machine_secret: "tks_1".to_owned(),
+            })?,
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&self.credentials, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
+    }
+
+    fn args(&self, command: &str, extra: &[&str]) -> Vec<String> {
+        let mut args = vec![
+            command.to_owned(),
+            "--config".to_owned(),
+            self.config.to_string_lossy().into_owned(),
+        ];
+        if command != "resync" {
+            args.push("--credentials".to_owned());
+            args.push(self.credentials.to_string_lossy().into_owned());
+        }
+        args.extend(extra.iter().map(|s| (*s).to_owned()));
+        args
+    }
+
+    fn run(
+        &self,
+        recorder: &Recorder,
+        command: &str,
+        extra: &[&str],
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let transport = recorder.clone();
+        Ok(run_agent_with(
+            &self.args(command, extra),
+            &move || Box::new(transport.clone()),
+            &RecordingInstaller::default(),
+        )?)
+    }
+
+    fn status(&self) -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_str(&self.run(
+            &Recorder::default(),
+            "status",
+            &["--json"],
+        )?)?)
+    }
+}
+
+fn path_ends_with(urls: &[String], suffix: &str) -> usize {
+    urls.iter().filter(|u| u.ends_with(suffix)).count()
+}
+
+// Covers: R-AGNT-24
+#[test]
+fn run_once_without_credentials_scans_everything_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fx = Fixture::new()?;
+    let recorder = Recorder::default();
+    let out = fx.run(&recorder, "run", &["--once"])?;
+    assert!(
+        out.starts_with("Scanned 2 events; synced 0 events; uploaded 0 trace chunks"),
+        "{out}"
+    );
+    assert!(recorder.urls.lock().map_err(|e| e.to_string())?.is_empty());
+    Ok(())
+}
+
+// Covers: R-AGNT-24
+#[test]
+fn run_once_enrolled_scans_policy_tools_syncs_and_ships() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fx = Fixture::new()?;
+    fx.enroll()?;
+    let recorder = Recorder {
+        policy: POLICY_CLAUDE_ONLY,
+        ..Recorder::default()
+    };
+    let out = fx.run(&recorder, "run", &["--once"])?;
+    assert!(
+        out.starts_with("Scanned 1 events; synced 1 events; uploaded 1 trace chunks"),
+        "{out}"
+    );
+    assert!(out.contains("watching 2 directories (1 missing)"), "{out}");
+    let urls = recorder.urls.lock().map_err(|e| e.to_string())?.clone();
+    assert_eq!(path_ends_with(&urls, "/api/v1/agent/heartbeat"), 1);
+    assert_eq!(path_ends_with(&urls, "/api/v1/agent/ingest"), 1);
+    assert_eq!(path_ends_with(&urls, "/api/v1/agent/traces/chunks"), 1);
+    Ok(())
+}
+
+// Covers: R-AGNT-25
+#[test]
+fn install_service_runs_agent_with_given_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let fx = Fixture::new()?;
+    let installer = RecordingInstaller::default();
+    let result = run_agent_with(
+        &fx.args("install-service", &[]),
+        &|| Box::new(Recorder::default()),
+        &installer,
+    );
+    if ServicePlatform::current().is_none() {
+        assert!(result.is_err());
+        return Ok(());
+    }
+    assert!(result?.contains("Installed agent service"));
+    let specs = installer.0.lock().map_err(|e| e.to_string())?.clone();
+    let spec = specs.first().ok_or("installer called")?;
+    assert_eq!(spec.config_path.as_deref(), Some(fx.config.as_path()));
+    assert_eq!(
+        spec.credentials_path.as_deref(),
+        Some(fx.credentials.as_path())
+    );
+
+    let plist = render_launchd_plist(spec);
+    for needle in [
+        "sh.tokonomi.agent",
+        "RunAtLoad",
+        "KeepAlive",
+        "<string>agent</string>",
+        "<string>run</string>",
+    ] {
+        assert!(plist.contains(needle), "{needle} missing from {plist}");
+    }
+    let unit = render_systemd_unit(spec);
+    assert!(unit.contains("Restart=on-failure"));
+    assert!(unit.contains(" agent run --config "));
+    assert!(unit.contains(&format!("--credentials {}", fx.credentials.display())));
+    Ok(())
+}
+
+// Covers: R-AGNT-26
+#[test]
+fn status_reports_enrollment_queue_and_directories() -> Result<(), Box<dyn std::error::Error>> {
+    let fx = Fixture::new()?;
+    let before = fx.status()?;
+    assert_eq!(before["enrolled"], false);
+    assert_eq!(before["queue"]["total_events"], 0);
+    assert_eq!(
+        before["watched_directories"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        before["missing_directories"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    fx.enroll()?;
+    fx.run(
+        &Recorder {
+            policy: POLICY_CLAUDE_ONLY,
+            ..Recorder::default()
+        },
+        "run",
+        &["--once"],
+    )?;
+    let after = fx.status()?;
+    assert_eq!(after["enrolled"], true);
+    assert_eq!(after["machine_id"], "m_1");
+    assert_eq!(after["queue"]["synced_events"], 1);
+    let text = fx.run(&Recorder::default(), "status", &[])?;
+    assert!(
+        text.contains("Enrollment: enrolled (machine_id=m_1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Queue: 1 total (1 synced, 0 unsynced)"),
+        "{text}"
+    );
+    Ok(())
+}
+
+// Covers: R-AGNT-27
+#[test]
+fn resync_resets_synced_rows() -> Result<(), Box<dyn std::error::Error>> {
+    let fx = Fixture::new()?;
+    fx.enroll()?;
+    fx.run(
+        &Recorder {
+            policy: POLICY_CLAUDE_ONLY,
+            ..Recorder::default()
+        },
+        "run",
+        &["--once"],
+    )?;
+    let out = fx.run(&Recorder::default(), "resync", &[])?;
+    assert_eq!(out, "Reset sync state for 1 events\n");
+    assert_eq!(fx.status()?["queue"]["synced_events"], 0);
+    assert!(Path::new(&fx.dir.path().join("tokonomi.sqlite")).exists());
+    Ok(())
+}

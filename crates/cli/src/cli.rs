@@ -617,11 +617,28 @@ fn run_agent_enroll(
 }
 
 fn run_agent(args: &[String]) -> Result<String, CliError> {
-    if let Some(("enroll", rest)) = args
-        .split_first()
-        .map(|(first, rest)| (first.as_str(), rest))
-    {
-        return run_agent_enroll(rest, &CurlHubTransport, &default_credentials_path());
+    let home = crate::config::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    run_agent_with(
+        args,
+        &|| Box::new(CurlHubTransport),
+        &tokonomi_agent::service::OsServiceInstaller::new(home),
+    )
+}
+
+pub fn run_agent_with(
+    args: &[String],
+    transport: crate::agent_cmd::TransportFactory<'_>,
+    installer: &dyn tokonomi_agent::service::ServiceInstaller,
+) -> Result<String, CliError> {
+    if let Some((first, rest)) = args.split_first() {
+        if first == "enroll" {
+            return run_agent_enroll(rest, transport().as_ref(), &default_credentials_path());
+        }
+        if let Some(result) =
+            crate::agent_cmd::run_agent_subcommand(first, rest, transport, installer)
+        {
+            return result;
+        }
     }
     let mut config_path: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -641,8 +658,7 @@ fn run_agent(args: &[String]) -> Result<String, CliError> {
     let config = load_config(config_path.as_deref(), &default_cfg)?;
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
     let mut store = LocalStore::open(&db_path)?;
-    let use_default_ag = config_path.is_none() && config.sources == SourcesConfig::default();
-    let sources = resolve_effective_sources(&config.sources, use_default_ag);
+    let sources = crate::agent_cmd::agent_sources(&config, config_path.is_some());
     let plan = plan_watch_directories(&sources);
     let stats = scan_sources(&mut store, &sources)?;
     Ok(format!(
@@ -722,7 +738,7 @@ where
         #[cfg(feature = "hub")]
         "hub" => crate::hub_cmd::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Run local collector scan (`tokonomi agent enroll <hub_url> <join_token>` to join a Hub)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`tokonomi hub token create`, `tokonomi hub machine revoke <id>`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`tokonomi hub token create`, `tokonomi hub machine revoke <id>`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
