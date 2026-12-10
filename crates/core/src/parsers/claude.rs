@@ -28,6 +28,7 @@ struct RawClaudeLine {
     agent_id: Option<String>,
     #[serde(rename = "requestId")]
     request_id: Option<String>,
+    cwd: Option<String>,
     timestamp: Option<String>,
     message: Option<RawClaudeMessage>,
 }
@@ -200,6 +201,8 @@ pub fn parse_claude_bytes(
             subagent_id,
             timestamp,
             tokens,
+            project: record.cwd.filter(|s| !s.is_empty()),
+            parent_session_id: None,
         };
 
         let Some(event) = normalize_event(event) else {

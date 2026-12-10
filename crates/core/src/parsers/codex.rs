@@ -26,6 +26,10 @@ pub struct CodexCheckpoint {
     pub subagent_id: Option<String>,
     pub last_total: Option<CodexTotalSnapshot>,
     pub event_seq: u64,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 pub fn is_codex_archived_path(path: &Path) -> bool {
@@ -140,7 +144,10 @@ pub fn parse_codex_bytes(
                     .and_then(Value::as_object)
                     .and_then(|obj| obj.get("subagent"))
                     .filter(|v| !v.is_null());
-                let has_parent = non_empty_str(payload.get("parent_thread_id")).is_some();
+                let parent = non_empty_str(payload.get("parent_thread_id"));
+                let has_parent = parent.is_some();
+                checkpoint.project = non_empty_str(payload.get("cwd")).map(str::to_owned);
+                checkpoint.parent_session_id = parent.map(str::to_owned);
 
                 if subagent_field.is_some() || has_parent {
                     checkpoint.is_subagent = true;
@@ -235,6 +242,8 @@ pub fn parse_codex_bytes(
                     subagent_id: checkpoint.subagent_id.clone(),
                     timestamp,
                     tokens,
+                    project: checkpoint.project.clone(),
+                    parent_session_id: checkpoint.parent_session_id.clone(),
                 };
 
                 if let Some(normalized) = normalize_event(event) {
@@ -250,5 +259,25 @@ pub fn parse_codex_bytes(
         warnings,
         next_offset: u64::try_from(cursor).unwrap_or(start_offset),
         checkpoint,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_subagent_source_is_not_a_subagent() {
+        let doc = concat!(
+            r#"{"type":"session_meta","payload":{"id":"s","source":{"subagent":null}}}"#,
+            "\n",
+            r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2},"last_token_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}}"#,
+            "\n",
+        );
+        let out = parse_codex_bytes(doc.as_bytes(), 0, CodexCheckpoint::default());
+        assert_eq!(out.events.len(), 1);
+        assert!(!out.events[0].is_subagent);
     }
 }

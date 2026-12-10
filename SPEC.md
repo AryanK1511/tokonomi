@@ -14,7 +14,7 @@
 
 - Never proxy or intercept API requests between coding tools and model providers.
 - Never require OAuth, provider API keys, or external network access for local collection or `tokonomi local`.
-- Never store prompt text, assistant completions, tool inputs, or source code in `UsageEvent` or SQLite.
+- Never store prompt text, assistant completions, tool inputs, or source code in `UsageEvent` or the **Local Store**; trace content leaves a machine only as redacted **Trace Chunks** sent to the self-hosted **Hub** (see `spec/storage.md`).
 - Never backfill legacy compressed archives or Codex `archived_sessions`.
 
 ---
@@ -23,7 +23,7 @@
 
 - `INV-1` [proptest, lint]: All six token buckets in a `UsageEvent` (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `cache_write_5m_tokens`, `cache_write_1h_tokens`) are non-negative and mutually disjoint so total tokens equals their exact sum without double-counting cached input or thinking output.
 - `INV-2` [proptest, golden]: Deterministic event IDs are pure functions of `(tool, session_id, native_key)` encoded as 64-character lowercase hexadecimal SHA-256 digests; re-parsing identical input across restarts or machines produces identical event IDs.
-- `INV-3` [lint, negative]: `UsageEvent` values and the **Local Store** usage tables never store prompt text, assistant message bodies, tool arguments, or source code; such content leaves a **Machine** only as a **Trace** sent to its own **Hub**, after secret redaction, and only while its **Collection Policy** allows traces.
+- `INV-3` [lint, negative]: `UsageEvent` values and **Local Store** tables never store prompt text, assistant message bodies, tool arguments, tool output, or source code; such content leaves a **Machine** only as a **Trace** sent to its own **Hub**, after secret redaction, and only while its **Collection Policy** allows traces, and the **Hub** stores it only in redacted, zstd-compressed **Trace Chunks** in the **Trace Archive** and in the **Hub Store** FTS5 index.
 - `INV-4` [lint, proptest]: All cost and ROI calculations use checked or saturating integer arithmetic (`u64`/`u128` nanodollars and basis points) with zero floating-point arithmetic (`f32`/`f64`) in pricing code.
 - `INV-5` [proptest, differential]: Re-scanning unchanged log files or re-ingesting previously parsed events into `tokonomi-store` is idempotent: stored row counts and aggregated token totals do not change.
 - `INV-6` [proptest]: Merging or upserting events with the same deterministic event ID is monotonic: no token bucket count ever decreases.

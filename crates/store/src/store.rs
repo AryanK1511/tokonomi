@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, merge_events};
 
 use crate::error::StoreError;
-use crate::schema::{source_cursors, usage_events};
+use crate::schema::{source_cursors, trace_cursors, usage_events};
+use tokonomi_core::trace::compute_source_hash;
 
 const BUSY_TIMEOUT_MS: u64 = 5_000;
 
@@ -36,6 +37,17 @@ pub struct SourceCursor {
     pub byte_offset: u64,
     pub last_row_idx: Option<i64>,
     pub checkpoint_json: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TraceCursor {
+    pub source_path: String,
+    pub file_id: Option<String>,
+    pub byte_offset: u64,
+    pub last_row_idx: Option<i64>,
+    pub last_meta_idx: Option<i64>,
+    pub next_seq: u64,
+    pub source_hash: String,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -109,6 +121,21 @@ struct EventRow {
     cache_read_tokens: i64,
     cache_write_5m_tokens: i64,
     cache_write_1h_tokens: i64,
+    project: Option<String>,
+    parent_session_id: Option<String>,
+}
+
+#[derive(Queryable, Selectable, Insertable, AsChangeset)]
+#[diesel(table_name = trace_cursors, primary_key(source_path), treat_none_as_null = true)]
+#[diesel(check_for_backend(Sqlite))]
+struct TraceCursorRow {
+    source_path: String,
+    file_id: Option<String>,
+    byte_offset: i64,
+    last_row_idx: Option<i64>,
+    last_meta_idx: Option<i64>,
+    next_seq: i64,
+    source_hash: String,
 }
 
 #[derive(Queryable, Selectable, Insertable, AsChangeset)]
@@ -195,6 +222,8 @@ fn event_to_row(event: &UsageEvent) -> EventRow {
         cache_read_tokens: u64_to_i64(event.tokens.cache_read_tokens),
         cache_write_5m_tokens: u64_to_i64(event.tokens.cache_write_5m_tokens),
         cache_write_1h_tokens: u64_to_i64(event.tokens.cache_write_1h_tokens),
+        project: event.project.clone(),
+        parent_session_id: event.parent_session_id.clone(),
     }
 }
 
@@ -215,6 +244,8 @@ fn row_to_event(row: EventRow) -> Result<UsageEvent, StoreError> {
             cache_write_5m_tokens: i64_to_u64(row.cache_write_5m_tokens),
             cache_write_1h_tokens: i64_to_u64(row.cache_write_1h_tokens),
         },
+        project: row.project,
+        parent_session_id: row.parent_session_id,
     })
 }
 
@@ -553,12 +584,80 @@ impl LocalStore {
         Ok(i64_to_u64(count))
     }
 
+    pub fn reset_sync_state(&mut self) -> Result<u64, StoreError> {
+        let reset = diesel::update(usage_events::table)
+            .set(usage_events::synced_at.eq(None::<i64>))
+            .execute(self.conn.get_mut())?;
+        Ok(u64::try_from(reset).unwrap_or(u64::MAX))
+    }
+
+    pub fn get_trace_cursor(&self, source_path: &str) -> Result<Option<TraceCursor>, StoreError> {
+        let row = trace_cursors::table
+            .find(source_path)
+            .select(TraceCursorRow::as_select())
+            .first(&mut *self.conn.borrow_mut())
+            .optional()?;
+        Ok(row.map(|r| TraceCursor {
+            source_path: r.source_path,
+            file_id: r.file_id,
+            byte_offset: i64_to_u64(r.byte_offset),
+            last_row_idx: r.last_row_idx,
+            last_meta_idx: r.last_meta_idx,
+            next_seq: i64_to_u64(r.next_seq),
+            source_hash: r.source_hash,
+        }))
+    }
+
+    pub fn put_trace_cursor(&mut self, cursor: &TraceCursor) -> Result<(), StoreError> {
+        let row = TraceCursorRow {
+            source_path: cursor.source_path.clone(),
+            file_id: cursor.file_id.clone(),
+            byte_offset: u64_to_i64(cursor.byte_offset),
+            last_row_idx: cursor.last_row_idx,
+            last_meta_idx: cursor.last_meta_idx,
+            next_seq: u64_to_i64(cursor.next_seq),
+            source_hash: cursor.source_hash.clone(),
+        };
+        diesel::insert_into(trace_cursors::table)
+            .values(&row)
+            .on_conflict(trace_cursors::source_path)
+            .do_update()
+            .set(&row)
+            .execute(self.conn.get_mut())?;
+        Ok(())
+    }
+
     pub fn table_columns(&self, table: &str) -> Result<Vec<String>, StoreError> {
         let rows: Vec<PragmaText> =
             diesel::sql_query("SELECT name AS value FROM pragma_table_info(?)")
                 .bind::<Text, _>(table)
                 .load(&mut *self.conn.borrow_mut())?;
         Ok(rows.into_iter().map(|r| r.value).collect())
+    }
+}
+
+pub fn effective_trace_cursor(
+    tool: Tool,
+    source_path: &str,
+    saved: Option<&TraceCursor>,
+    current_file_id: Option<&str>,
+    current_size: u64,
+    now_us: i64,
+) -> TraceCursor {
+    if let Some(prev) = saved {
+        let replaced = prev.file_id.as_deref() != current_file_id;
+        if !replaced && current_size >= prev.byte_offset {
+            return prev.clone();
+        }
+    }
+    TraceCursor {
+        source_path: source_path.to_owned(),
+        file_id: current_file_id.map(str::to_owned),
+        byte_offset: 0,
+        last_row_idx: None,
+        last_meta_idx: None,
+        next_seq: 0,
+        source_hash: compute_source_hash(tool, source_path, current_file_id, now_us),
     }
 }
 

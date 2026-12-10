@@ -27,6 +27,8 @@ fn make_event(
         session_id: session_id.to_owned(),
         is_subagent,
         subagent_id: is_subagent.then(|| format!("sub-{session_id}")),
+        project: None,
+        parent_session_id: None,
         timestamp: ts,
         tokens,
     })

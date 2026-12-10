@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/store", "crates/hub", "crates/cli", "crates/web-assets"]
+members = ["crates/core", "crates/store", "crates/hub", "crates/cli", "crates/web-assets", "crates/hub-store"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,22 +12,25 @@ repository = "https://github.com/AryanK1511/tokonomi"
 [workspace.dependencies]
 axum = "0.8"
 base64 = "0.22"
-http-body-util = "0.1"
-diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
-getrandom = "0.3"
+diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35", "32-column-tables"] }
 diesel_migrations = { version = "2.4", default-features = false, features = ["sqlite"] }
+getrandom = "0.3"
+http-body-util = "0.1"
 jiff = { version = "1.1", default-features = false, features = ["std", "serde"] }
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 proptest = "1"
+regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-regex = "1"
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
+zstd = "0.13"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
