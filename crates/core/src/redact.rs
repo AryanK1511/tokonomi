@@ -1,8 +1,10 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use regex::bytes::{Captures, Regex as BytesRegex};
 
 use crate::config::RedactionPolicy;
+use crate::trace::redact_trace_secrets;
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -16,29 +18,31 @@ pub fn redact_secrets(input: &str) -> String {
     }
 }
 
+const BUILTIN_LAYER_PATTERNS: [(&str, &str); 5] = [
+    (
+        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        "[REDACTED]",
+    ),
+    (r"(?i)(authorization:)[^\r\n]*", "$1 [REDACTED]"),
+    (
+        r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@",
+        "${1}[REDACTED]@",
+    ),
+    (
+        r#"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD))(\s*[=:]\s*)[^\s'"]+"#,
+        "$1$2[REDACTED]",
+    ),
+    (
+        r"\b(?:sk-ant-|sk-|ghp_|gho_|ghs_|github_pat_|AKIA|xoxa-|xoxb-|xoxp-|AIza|sk_live_|rk_live_)[A-Za-z0-9_-]+",
+        "[REDACTED]",
+    ),
+];
+
 static BUILTIN_LAYERS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (
-            r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-            "[REDACTED]",
-        ),
-        (r"(?i)(authorization:)[^\r\n]*", "$1 [REDACTED]"),
-        (
-            r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@",
-            "${1}[REDACTED]@",
-        ),
-        (
-            r#"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD))(\s*[=:]\s*)[^\s'"]+"#,
-            "$1$2[REDACTED]",
-        ),
-        (
-            r"\b(?:sk-ant-|sk-|ghp_|gho_|ghs_|github_pat_|AKIA|xoxa-|xoxb-|xoxp-|AIza|sk_live_|rk_live_)[A-Za-z0-9_-]+",
-            "[REDACTED]",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(pattern, replacement)| Regex::new(pattern).ok().map(|re| (re, replacement)))
-    .collect()
+    BUILTIN_LAYER_PATTERNS
+        .iter()
+        .filter_map(|(pattern, replacement)| Regex::new(pattern).ok().map(|re| (re, *replacement)))
+        .collect()
 });
 
 pub fn redact_with_policy(input: &str, policy: &RedactionPolicy) -> String {
@@ -55,4 +59,72 @@ pub fn redact_with_policy(input: &str, policy: &RedactionPolicy) -> String {
         }
     }
     out
+}
+
+static TOKONOMI_SECRET_BYTES: LazyLock<Option<BytesRegex>> =
+    LazyLock::new(|| BytesRegex::new(r"(?-u)(?:tkj|tks)_[A-Za-z0-9_-]+").ok());
+
+static BUILTIN_LAYERS_BYTES: LazyLock<Vec<(BytesRegex, &'static str)>> = LazyLock::new(|| {
+    BUILTIN_LAYER_PATTERNS
+        .iter()
+        .filter_map(|(pattern, replacement)| {
+            BytesRegex::new(pattern).ok().map(|re| (re, *replacement))
+        })
+        .collect()
+});
+
+const MAX_REDACTION_PASSES: usize = 8;
+
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|b| **b == b'\n').count()
+}
+
+fn replace_keeping_newlines(re: &BytesRegex, input: &[u8], template: &str) -> Vec<u8> {
+    re.replace_all(input, |caps: &Captures<'_>| {
+        let mut out = Vec::new();
+        caps.expand(template.as_bytes(), &mut out);
+        let missing = count_newlines(&caps[0]).saturating_sub(count_newlines(&out));
+        out.extend(std::iter::repeat_n(b'\n', missing));
+        out
+    })
+    .into_owned()
+}
+
+fn redact_trace_pass(input: &[u8], builtins: bool, extra: &[BytesRegex]) -> Vec<u8> {
+    let mut out = match TOKONOMI_SECRET_BYTES.as_ref() {
+        Some(re) => replace_keeping_newlines(re, input, REDACTED),
+        None => input.to_vec(),
+    };
+    if !builtins {
+        return out;
+    }
+    out = redact_trace_secrets(&out);
+    for (re, replacement) in BUILTIN_LAYERS_BYTES.iter() {
+        out = replace_keeping_newlines(re, &out, replacement);
+    }
+    for re in extra {
+        out = replace_keeping_newlines(re, &out, REDACTED);
+    }
+    out
+}
+
+pub fn redact_trace_bytes(input: &[u8], policy: &RedactionPolicy) -> Vec<u8> {
+    let extra: Vec<BytesRegex> = if policy.enabled {
+        policy
+            .extra_patterns
+            .iter()
+            .filter_map(|p| BytesRegex::new(p).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut current = redact_trace_pass(input, policy.enabled, &extra);
+    for _ in 0..MAX_REDACTION_PASSES {
+        let next = redact_trace_pass(&current, policy.enabled, &extra);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
 }

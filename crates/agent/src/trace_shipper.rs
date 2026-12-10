@@ -35,7 +35,7 @@ pub struct ShipOutcome {
     pub warnings: Vec<ParseWarning>,
 }
 
-fn file_identity(meta: &fs::Metadata) -> Option<String> {
+pub(crate) fn file_identity(meta: &fs::Metadata) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -60,7 +60,11 @@ pub fn session_id_for(tool: Tool, path: &Path) -> String {
     }
 }
 
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, rusqlite::Error> {
+pub(crate) fn table_has_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, rusqlite::Error> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
     for name in names {
@@ -71,7 +75,7 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     Ok(false)
 }
 
-fn rows_after(
+pub(crate) fn rows_after(
     conn: &Connection,
     table: &str,
     column: &str,

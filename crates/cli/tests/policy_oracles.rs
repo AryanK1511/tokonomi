@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tempfile::TempDir;
+use tokonomi_agent::service::{ServiceError, ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_cli::agent_auth::{AgentEndpoint, Credentials, HubClient, HubResponse, HubTransport};
-use tokonomi_cli::config::{SourcesConfig, filter_sources_by_policy};
-use tokonomi_core::config::{CollectionPolicy, RedactionPolicy};
+use tokonomi_cli::cli::run_agent_with;
 use tokonomi_core::model::Tool;
+use tokonomi_store::unified::TokonomiStore;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -123,35 +124,117 @@ fn agent_sends_no_trace_chunks_while_traces_are_off() -> TestResult {
 
 // Covers: R-CFG-31
 #[test]
-fn agent_excludes_disabled_tool_sources_from_scanning() {
-    let sources = SourcesConfig {
-        claude_projects_dir: Some(PathBuf::from("/c")),
-        codex_sessions_dir: Some(PathBuf::from("/x")),
-        antigravity_dirs: vec![PathBuf::from("/a1"), PathBuf::from("/a2")],
-    };
-    let policy = CollectionPolicy {
-        traces: true,
-        tools: vec![Tool::ClaudeCode],
-        exclude_projects: vec![],
-        exclude_trace_projects: vec![],
-        redaction: RedactionPolicy {
-            enabled: true,
-            extra_patterns: vec![],
-        },
-    };
-    assert_eq!(
-        filter_sources_by_policy(&sources, &policy),
-        SourcesConfig {
-            claude_projects_dir: Some(PathBuf::from("/c")),
-            codex_sessions_dir: None,
-            antigravity_dirs: vec![],
+fn agent_scans_policy_excluded_tools_locally_but_never_uploads_them() -> TestResult {
+    let dir = TempDir::new()?;
+    let claude = dir.path().join("claude/proj");
+    let codex = dir.path().join("codex/2026/12/09");
+    std::fs::create_dir_all(&claude)?;
+    std::fs::create_dir_all(&codex)?;
+    std::fs::write(
+        claude.join("s1.jsonl"),
+        concat!(
+            r#"{"type":"assistant","sessionId":"s1","isSidechain":false,"requestId":"r1","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":200}}}"#,
+            "\n"
+        ),
+    )?;
+    std::fs::write(
+        codex.join("rollout-2026-12-09T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl"),
+        concat!(
+            r#"{"timestamp":"2026-12-09T10:00:00Z","type":"session_meta","payload":{"id":"0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","cwd":"/w"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-09T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-09T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":15},"last_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":15}}}}"#,
+            "\n"
+        ),
+    )?;
+    let db = dir.path().join("tokonomi.sqlite");
+    let config = dir.path().join("config.json");
+    std::fs::write(
+        &config,
+        json!({
+            "db_path": db,
+            "sources": {
+                "claude_projects_dir": dir.path().join("claude"),
+                "codex_sessions_dir": dir.path().join("codex"),
+                "antigravity_dirs": []
+            }
+        })
+        .to_string(),
+    )?;
+    let credentials = dir.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        serde_json::to_string(&Credentials {
+            hub_url: "https://hub.example.com".to_owned(),
+            machine_id: "m_AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            machine_secret: format!("tks_{}", "A".repeat(43)),
+        })?,
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let claude_only = json!({
+        "collection_policy": {
+            "traces": true,
+            "tools": ["claude_code"],
+            "exclude_projects": [],
+            "exclude_trace_projects": [],
+            "redaction": { "enabled": true, "extra_patterns": [] }
         }
+    })
+    .to_string();
+    let transport = FakeTransport::with(vec![claude_only; 8]);
+    let factory = transport.clone();
+    let out = run_agent_with(
+        &[
+            "run".to_owned(),
+            "--once".to_owned(),
+            "--config".to_owned(),
+            config.to_string_lossy().into_owned(),
+            "--credentials".to_owned(),
+            credentials.to_string_lossy().into_owned(),
+        ],
+        &move || Box::new(factory.clone()),
+        &NoInstaller,
+    )?;
+    assert!(
+        out.starts_with("Scanned 2 events; synced 1 events"),
+        "{out}"
     );
-    let all = CollectionPolicy {
-        tools: vec![Tool::ClaudeCode, Tool::Codex, Tool::Antigravity],
-        ..policy
-    };
-    assert_eq!(filter_sources_by_policy(&sources, &all), sources);
+    assert_eq!(transport.paths(), [HEARTBEAT, INGEST]);
+
+    let store = TokonomiStore::open(&db)?;
+    let local = store.local_machine_id()?;
+    let stored: Vec<Tool> = store
+        .list_usage_events(Some(&local))?
+        .into_iter()
+        .map(|(_, e)| e.tool)
+        .collect();
+    assert!(stored.contains(&Tool::ClaudeCode));
+    assert!(stored.contains(&Tool::Codex));
+    let unsynced: Vec<Tool> = store
+        .list_local_unsynced_events(10)?
+        .into_iter()
+        .map(|e| e.tool)
+        .collect();
+    assert_eq!(unsynced, [Tool::Codex]);
+    Ok(())
+}
+
+struct NoInstaller;
+
+impl ServiceInstaller for NoInstaller {
+    fn install(
+        &self,
+        _platform: ServicePlatform,
+        _spec: &ServiceSpec,
+    ) -> Result<PathBuf, ServiceError> {
+        Err(ServiceError::UnsupportedPlatform)
+    }
 }
 
 // Covers: R-CFG-11

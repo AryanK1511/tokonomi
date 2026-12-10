@@ -198,20 +198,33 @@ pub fn enroll(
     transport: &dyn HubTransport,
     opts: &EnrollOptions<'_>,
 ) -> Result<Credentials, AgentAuthError> {
+    enroll_with_local_machine_id(transport, opts, None)
+}
+
+/// Enrolls like [`enroll`], also sending this machine's persistent Local Machine ID so a Hub
+/// sharing the same Tokonomi Store can refuse to enroll itself.
+pub fn enroll_with_local_machine_id(
+    transport: &dyn HubTransport,
+    opts: &EnrollOptions<'_>,
+    local_machine_id: Option<&str>,
+) -> Result<Credentials, AgentAuthError> {
     check_transport(opts.hub_url, opts.allow_insecure_http)?;
     if !opts.force && opts.credentials_path.exists() {
         return Err(AgentAuthError::CredentialsExist(
             opts.credentials_path.to_path_buf(),
         ));
     }
-    let body = json!({
+    let mut body = json!({
         "join_token": opts.join_token,
         "hostname": opts.hostname,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "agent_version": env!("CARGO_PKG_VERSION"),
-    })
-    .to_string();
+    });
+    if let Some(id) = local_machine_id {
+        body["local_machine_id"] = json!(id);
+    }
+    let body = body.to_string();
     let response = transport
         .post(&endpoint_url(opts.hub_url, ENROLL_PATH), None, &body)
         .map_err(AgentAuthError::Transport)?;

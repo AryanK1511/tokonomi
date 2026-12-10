@@ -16,10 +16,12 @@ use tokonomi_core::pricing::{
     format_usd_from_nanodollars, price_events,
 };
 use tokonomi_store::error::StoreError;
-use tokonomi_store::store::{LocalStore, QueryFilter, SubagentFilter};
+use tokonomi_store::store::{QueryFilter, SubagentFilter};
+use tokonomi_store::unified::{TokonomiStore, peek_local_machine_id};
 
 use crate::agent_auth::{
-    AgentAuthError, CurlHubTransport, EnrollOptions, HubTransport, default_credentials_path, enroll,
+    AgentAuthError, CurlHubTransport, EnrollOptions, HubTransport, default_credentials_path,
+    enroll_with_local_machine_id,
 };
 use crate::config::{
     ConfigError, SourcesConfig, default_config_path, default_db_path, load_config,
@@ -29,7 +31,6 @@ use crate::pricing_cache::{
     CatalogEndpoints, CatalogFetcher, CurlCatalogFetcher, PricingCacheError,
     default_pricing_cache_dir, load_active_catalog, refresh_cached_catalog,
 };
-use crate::scanner::scan_sources;
 use crate::watcher::plan_watch_directories;
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -477,13 +478,13 @@ fn run_local(
     let config = load_config(parsed.config_path.as_deref(), &default_cfg)?;
 
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
-    let mut store = LocalStore::open(&db_path)?;
+    let mut store = TokonomiStore::open(&db_path)?;
 
     if !parsed.no_scan {
         let use_default_ag =
             parsed.config_path.is_none() && config.sources == SourcesConfig::default();
         let sources = resolve_effective_sources(&config.sources, use_default_ag);
-        let _ = scan_sources(&mut store, &sources)?;
+        let _ = crate::agent_cmd::scan_into_store(&mut store, &sources)?;
     }
 
     let endpoints = CatalogEndpoints::default();
@@ -513,7 +514,7 @@ fn run_local(
         subagents: parsed.subagents,
     };
 
-    let events = store.query_events(&filter)?;
+    let events = store.query_local_events(&filter)?;
     let plan_prices = resolve_plan_prices(&config.subscriptions);
     let pricing = PricingConfig {
         plan_prices_nanodollars: plan_prices.by_tool.clone(),
@@ -558,7 +559,7 @@ fn run_local(
     }
 }
 
-fn system_hostname() -> String {
+pub(crate) fn system_hostname() -> String {
     std::process::Command::new("hostname")
         .output()
         .ok()
@@ -572,6 +573,7 @@ fn run_agent_enroll(
     args: &[String],
     transport: &dyn HubTransport,
     credentials_path: &Path,
+    local_machine_id: Option<&str>,
 ) -> Result<String, CliError> {
     let mut positional = Vec::new();
     let mut allow_insecure_http = false;
@@ -598,7 +600,7 @@ fn run_agent_enroll(
         ));
     };
     let hostname = hostname.unwrap_or_else(system_hostname);
-    let credentials = enroll(
+    let credentials = enroll_with_local_machine_id(
         transport,
         &EnrollOptions {
             hub_url,
@@ -608,6 +610,7 @@ fn run_agent_enroll(
             allow_insecure_http,
             force,
         },
+        local_machine_id,
     )?;
     Ok(format!(
         "Enrolled as machine {}; credentials saved to {}\n",
@@ -640,7 +643,13 @@ pub fn run_agent_with(
 ) -> Result<String, CliError> {
     if let Some((first, rest)) = args.split_first() {
         if first == "enroll" {
-            return run_agent_enroll(rest, transport().as_ref(), &default_credentials_path());
+            let local_machine_id = peek_local_machine_id(&default_db_path()).ok().flatten();
+            return run_agent_enroll(
+                rest,
+                transport().as_ref(),
+                &default_credentials_path(),
+                local_machine_id.as_deref(),
+            );
         }
         if let Some(result) =
             crate::agent_cmd::run_agent_subcommand(first, rest, transport, installer)
@@ -665,10 +674,10 @@ pub fn run_agent_with(
     let default_cfg = default_config_path();
     let config = load_config(config_path.as_deref(), &default_cfg)?;
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
-    let mut store = LocalStore::open(&db_path)?;
+    let mut store = TokonomiStore::open(&db_path)?;
     let sources = crate::agent_cmd::agent_sources(&config, config_path.is_some());
     let plan = plan_watch_directories(&sources);
-    let stats = scan_sources(&mut store, &sources)?;
+    let stats = crate::agent_cmd::scan_into_store(&mut store, &sources)?;
     Ok(format!(
         "Scanned {} files ({} events); watching {} directories ({} missing)\n",
         stats.files_scanned,
@@ -745,8 +754,10 @@ where
         "pricing" => run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
         "hub" => crate::hub_cmd::run_hub(&strings[2..]),
+        #[cfg(feature = "hub")]
+        "dashboard" => crate::hub_cmd::run_dashboard(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub|dashboard> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n  dashboard  Serve the Hub dashboard over the unified local store (`dashboard [--db <path>] [--config <path>]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
@@ -788,6 +799,14 @@ mod tests {
                 body: r#"{"machine_id":"m_test","machine_secret":"tks_abc"}"#.to_owned(),
             })
         }
+    }
+
+    fn run_agent_enroll(
+        args: &[String],
+        transport: &dyn HubTransport,
+        credentials_path: &Path,
+    ) -> Result<String, CliError> {
+        super::run_agent_enroll(args, transport, credentials_path, None)
     }
 
     fn args(words: &[&str]) -> Vec<String> {

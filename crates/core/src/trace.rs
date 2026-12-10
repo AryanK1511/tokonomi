@@ -318,6 +318,12 @@ pub fn encode_chunk(raw: &[u8]) -> std::io::Result<EncodedChunk> {
     Ok(EncodedChunk { compressed, sha256 })
 }
 
+pub fn compress_redacted_chunk(redacted: &[u8]) -> std::io::Result<EncodedChunk> {
+    let compressed = zstd::bulk::compress(redacted, ZSTD_LEVEL)?;
+    let sha256 = sha256_hex(&compressed);
+    Ok(EncodedChunk { compressed, sha256 })
+}
+
 pub fn decode_chunk(compressed: &[u8]) -> std::io::Result<Vec<u8>> {
     zstd::decode_all(compressed)
 }

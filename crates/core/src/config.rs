@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -424,6 +425,287 @@ impl CollectionPolicy {
 
     pub fn allows_trace_project(&self, project: Option<&str>) -> bool {
         self.allows_project(project) && !matches_any_pattern(project, &self.exclude_trace_projects)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcesSection {
+    pub claude_projects_dir: Option<PathBuf>,
+    pub codex_sessions_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub antigravity_dirs: Vec<PathBuf>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WatcherSection {
+    pub debounce_ms: u64,
+    pub rescan_interval_secs: u64,
+    pub wake_jump_threshold_secs: u64,
+}
+
+impl Default for WatcherSection {
+    fn default() -> Self {
+        Self {
+            debounce_ms: 300,
+            rescan_interval_secs: 300,
+            wake_jump_threshold_secs: 30,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CapturePolicy {
+    pub traces: bool,
+    pub tools: Vec<Tool>,
+    pub exclude_projects: Vec<String>,
+    pub exclude_trace_projects: Vec<String>,
+    pub redaction: RedactionPolicy,
+    pub trace_retention_days: Option<u64>,
+}
+
+impl Default for CapturePolicy {
+    fn default() -> Self {
+        Self {
+            traces: true,
+            tools: ALL_TOOLS.to_vec(),
+            exclude_projects: Vec::new(),
+            exclude_trace_projects: Vec::new(),
+            redaction: RedactionPolicy::default(),
+            trace_retention_days: None,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SyncPolicy {
+    pub usage: bool,
+    pub traces: bool,
+}
+
+impl Default for SyncPolicy {
+    fn default() -> Self {
+        Self {
+            usage: true,
+            traces: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HubSection {
+    pub server_url: String,
+    pub logging: CollectionPolicy,
+    pub machines: BTreeMap<String, MachineEntry>,
+}
+
+impl Default for HubSection {
+    fn default() -> Self {
+        Self {
+            server_url: DEFAULT_SERVER_URL.to_owned(),
+            logging: CollectionPolicy::default(),
+            machines: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TokonomiConfig {
+    pub db_path: Option<PathBuf>,
+    pub sources: SourcesSection,
+    pub watcher: WatcherSection,
+    pub subscriptions: Vec<Subscription>,
+    pub capture: CapturePolicy,
+    pub sync: SyncPolicy,
+    pub hub: HubSection,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EffectiveSyncFilter {
+    pub sync_usage: bool,
+    pub sync_traces: bool,
+    pub tools: Vec<Tool>,
+    pub exclude_projects: Vec<String>,
+    pub exclude_trace_projects: Vec<String>,
+    pub remote_redaction: RedactionPolicy,
+    pub needs_re_redaction: bool,
+}
+
+impl EffectiveSyncFilter {
+    pub fn allows_usage(&self, tool: Tool, project: Option<&str>) -> bool {
+        self.sync_usage && self.in_scope(tool, project)
+    }
+
+    pub fn allows_trace(&self, tool: Tool, project: Option<&str>) -> bool {
+        self.sync_traces
+            && self.in_scope(tool, project)
+            && !matches_any_pattern(project, &self.exclude_trace_projects)
+    }
+
+    fn in_scope(&self, tool: Tool, project: Option<&str>) -> bool {
+        self.tools.contains(&tool) && !matches_any_pattern(project, &self.exclude_projects)
+    }
+}
+
+impl CapturePolicy {
+    pub fn allows_trace_capture(&self, tool: Tool, project: Option<&str>) -> bool {
+        self.traces
+            && self.tools.contains(&tool)
+            && !matches_any_pattern(project, &self.exclude_projects)
+            && !matches_any_pattern(project, &self.exclude_trace_projects)
+    }
+}
+
+impl TokonomiConfig {
+    pub fn hub_config(&self) -> HubConfig {
+        HubConfig {
+            server_url: self.hub.server_url.clone(),
+            subscriptions: self.subscriptions.clone(),
+            logging: self.hub.logging.clone(),
+            machines: self.hub.machines.clone(),
+        }
+    }
+}
+
+const DEFAULT_TOKONOMI_CONFIG_JSON: &str = r#"{
+  "db_path": null,
+  "sources": {},
+  "watcher": {
+    "debounce_ms": 300,
+    "rescan_interval_secs": 300,
+    "wake_jump_threshold_secs": 30
+  },
+  "subscriptions": [],
+  "capture": {
+    "traces": true,
+    "tools": ["claude_code", "codex", "antigravity"],
+    "exclude_projects": [],
+    "exclude_trace_projects": [],
+    "redaction": { "enabled": true, "extra_patterns": [] },
+    "trace_retention_days": null
+  },
+  "sync": {
+    "usage": true,
+    "traces": true
+  },
+  "hub": {
+    "server": { "url": "http://127.0.0.1:7742" },
+    "logging": {
+      "traces": true,
+      "tools": ["claude_code", "codex", "antigravity"],
+      "exclude_projects": [],
+      "exclude_trace_projects": [],
+      "redaction": { "enabled": true, "extra_patterns": [] }
+    },
+    "machines": {}
+  }
+}
+"#;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHubSection {
+    #[serde(default)]
+    server: RawServer,
+    #[serde(default)]
+    logging: CollectionPolicy,
+    #[serde(default)]
+    machines: BTreeMap<String, MachineEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTokonomiConfig {
+    #[serde(default)]
+    db_path: Option<PathBuf>,
+    #[serde(default)]
+    sources: SourcesSection,
+    #[serde(default)]
+    watcher: WatcherSection,
+    #[serde(default)]
+    subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    capture: CapturePolicy,
+    #[serde(default)]
+    sync: SyncPolicy,
+    #[serde(default)]
+    hub: RawHubSection,
+}
+
+pub fn default_tokonomi_config_json() -> String {
+    DEFAULT_TOKONOMI_CONFIG_JSON.to_owned()
+}
+
+pub fn parse_tokonomi_config(input: &str) -> Result<TokonomiConfig, ConfigError> {
+    let raw: RawTokonomiConfig = serde_json::from_str(input)?;
+    parse_server_url(&raw.hub.server.url)
+        .map_err(|e| ConfigError::invalid(format!("hub.server.url: {e}")))?;
+    if raw.capture.trace_retention_days == Some(0) {
+        return Err(ConfigError::invalid(
+            "capture.trace_retention_days must be a positive number of days or null",
+        ));
+    }
+    check_patterns(&raw.capture.redaction.extra_patterns)?;
+    check_patterns(&raw.hub.logging.redaction.extra_patterns)?;
+    for entry in raw.hub.machines.values() {
+        if let Some(patterns) = &entry.logging.redaction.extra_patterns {
+            check_patterns(patterns)?;
+        }
+    }
+    Ok(TokonomiConfig {
+        db_path: raw.db_path,
+        sources: raw.sources,
+        watcher: raw.watcher,
+        subscriptions: raw.subscriptions,
+        capture: raw.capture,
+        sync: raw.sync,
+        hub: HubSection {
+            server_url: raw.hub.server.url,
+            logging: raw.hub.logging,
+            machines: raw.hub.machines,
+        },
+    })
+}
+
+fn redaction_is_stricter(remote: &RedactionPolicy, local: &RedactionPolicy) -> bool {
+    remote.enabled
+        && (!local.enabled
+            || remote
+                .extra_patterns
+                .iter()
+                .any(|p| !local.extra_patterns.contains(p)))
+}
+
+pub fn resolve_effective_sync_filter(
+    capture: &CapturePolicy,
+    sync: &SyncPolicy,
+    remote: &CollectionPolicy,
+) -> EffectiveSyncFilter {
+    let tools = capture
+        .tools
+        .iter()
+        .copied()
+        .filter(|t| remote.tools.contains(t))
+        .collect();
+    let union = |a: &[String], b: &[String]| -> Vec<String> {
+        let mut out = a.to_vec();
+        out.extend(b.iter().filter(|p| !a.contains(p)).cloned());
+        out
+    };
+    EffectiveSyncFilter {
+        sync_usage: sync.usage,
+        sync_traces: sync.traces && remote.traces,
+        tools,
+        exclude_projects: union(&capture.exclude_projects, &remote.exclude_projects),
+        exclude_trace_projects: union(
+            &capture.exclude_trace_projects,
+            &remote.exclude_trace_projects,
+        ),
+        remote_redaction: remote.redaction.clone(),
+        needs_re_redaction: redaction_is_stricter(&remote.redaction, &capture.redaction),
     }
 }
 

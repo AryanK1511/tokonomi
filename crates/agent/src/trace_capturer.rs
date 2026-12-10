@@ -1,0 +1,255 @@
+use std::fs;
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::path::Path;
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, OpenFlags};
+use thiserror::Error;
+use tokonomi_core::blob::{BlobError, ChunkBlobStore};
+use tokonomi_core::config::CapturePolicy;
+use tokonomi_core::model::{ParseWarning, Tool};
+use tokonomi_core::redact::redact_trace_bytes;
+use tokonomi_core::trace::{
+    blob_key, compress_redacted_chunk, export_antigravity_rows, should_flush_tail,
+    split_jsonl_chunks,
+};
+use tokonomi_store::error::StoreError;
+use tokonomi_store::store::{TraceCursor, effective_trace_cursor};
+use tokonomi_store::unified::{NewLocalTraceChunk, PurgeReport, TokonomiStore};
+
+use crate::trace_shipper::{file_identity, rows_after, session_id_for, table_has_column};
+
+const TRACE_PARSER_VERSION: i64 = 1;
+const SECONDS_PER_DAY: i64 = 86_400;
+
+#[derive(Debug, Error)]
+pub enum TraceCaptureError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Blob(#[from] BlobError),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CaptureOutcome {
+    pub chunks_captured: u64,
+    pub warnings: Vec<ParseWarning>,
+}
+
+struct CaptureSource<'a> {
+    tool: Tool,
+    session_id: String,
+    project: Option<&'a str>,
+    saved: Option<TraceCursor>,
+}
+
+#[derive(Debug, Default)]
+pub struct TraceCapturer;
+
+impl TraceCapturer {
+    pub fn new() -> Self {
+        Self
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit store, blob store, policy, and clock keep capture deterministic in tests"
+    )]
+    pub fn capture_jsonl_file(
+        &mut self,
+        store: &mut TokonomiStore,
+        blobs: &dyn ChunkBlobStore,
+        policy: &CapturePolicy,
+        tool: Tool,
+        path: &Path,
+        project: Option<&str>,
+        now_wall: Timestamp,
+    ) -> Result<CaptureOutcome, TraceCaptureError> {
+        if !policy.allows_trace_capture(tool, project) {
+            return Ok(CaptureOutcome::default());
+        }
+        let source_path = path.to_string_lossy().into_owned();
+        let meta = fs::metadata(path)?;
+        let saved = store.get_trace_cursor(&source_path)?;
+        let cursor = effective_trace_cursor(
+            tool,
+            &source_path,
+            saved.as_ref(),
+            file_identity(&meta).as_deref(),
+            meta.len(),
+            now_wall.as_microsecond(),
+        );
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(cursor.byte_offset))?;
+        let mut pending = Vec::new();
+        file.read_to_end(&mut pending)?;
+        let modified_us = meta
+            .modified()
+            .ok()
+            .and_then(|t| Timestamp::try_from(t).ok())
+            .map_or(i64::MIN, Timestamp::as_microsecond);
+        let split = split_jsonl_chunks(
+            &pending,
+            should_flush_tail(modified_us, now_wall.as_microsecond()),
+        );
+        let source = CaptureSource {
+            tool,
+            session_id: session_id_for(tool, path),
+            project,
+            saved,
+        };
+        let mut next = cursor.clone();
+        next.byte_offset += split.consumed;
+        let captured = Self::commit(
+            store,
+            blobs,
+            policy,
+            &source,
+            cursor,
+            next,
+            &split.chunks,
+            now_wall,
+        )?;
+        Ok(CaptureOutcome {
+            chunks_captured: captured,
+            warnings: Vec::new(),
+        })
+    }
+
+    pub fn capture_antigravity_db(
+        &mut self,
+        store: &mut TokonomiStore,
+        blobs: &dyn ChunkBlobStore,
+        policy: &CapturePolicy,
+        db_path: &Path,
+        project: Option<&str>,
+        now_wall: Timestamp,
+    ) -> Result<CaptureOutcome, TraceCaptureError> {
+        let tool = Tool::Antigravity;
+        if !policy.allows_trace_capture(tool, project) {
+            return Ok(CaptureOutcome::default());
+        }
+        let source_path = db_path.to_string_lossy().into_owned();
+        let meta = fs::metadata(db_path)?;
+        let saved = store.get_trace_cursor(&source_path)?;
+        let cursor = effective_trace_cursor(
+            tool,
+            &source_path,
+            saved.as_ref(),
+            file_identity(&meta).as_deref(),
+            meta.len(),
+            now_wall.as_microsecond(),
+        );
+        let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::from_millis(5_000))?;
+        let step_column = if table_has_column(&conn, "steps", "data")? {
+            "data"
+        } else {
+            "metadata"
+        };
+        let steps = rows_after(&conn, "steps", step_column, cursor.last_row_idx)?;
+        let meta_rows = rows_after(&conn, "gen_metadata", "data", cursor.last_meta_idx)?;
+        drop(conn);
+        let export = export_antigravity_rows(
+            &steps,
+            &meta_rows,
+            cursor.last_row_idx,
+            cursor.last_meta_idx,
+        );
+        let split = split_jsonl_chunks(&export.bytes, true);
+        let source = CaptureSource {
+            tool,
+            session_id: session_id_for(tool, db_path),
+            project,
+            saved,
+        };
+        let mut next = cursor.clone();
+        next.last_row_idx = export.last_row_idx;
+        next.last_meta_idx = export.last_meta_idx;
+        let captured = Self::commit(
+            store,
+            blobs,
+            policy,
+            &source,
+            cursor,
+            next,
+            &split.chunks,
+            now_wall,
+        )?;
+        Ok(CaptureOutcome {
+            chunks_captured: captured,
+            warnings: export.warnings,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared commit path for JSONL and Antigravity sources"
+    )]
+    fn commit(
+        store: &mut TokonomiStore,
+        blobs: &dyn ChunkBlobStore,
+        policy: &CapturePolicy,
+        source: &CaptureSource<'_>,
+        cursor: TraceCursor,
+        mut next: TraceCursor,
+        chunks: &[Vec<u8>],
+        now_wall: Timestamp,
+    ) -> Result<u64, TraceCaptureError> {
+        if chunks.is_empty() {
+            return Ok(0);
+        }
+        // Persist the source hash before writing blobs so a failed pass retries the same keys.
+        if source.saved.as_ref() != Some(&cursor) {
+            store.put_trace_cursor(&cursor)?;
+        }
+        let machine_id = store.local_machine_id()?;
+        let mut rows = Vec::with_capacity(chunks.len());
+        for (offset, raw) in (0u64..).zip(chunks) {
+            let seq = cursor.next_seq + offset;
+            let encoded = compress_redacted_chunk(&redact_trace_bytes(raw, &policy.redaction))?;
+            let key = blob_key(&machine_id, source.tool, &cursor.source_hash, seq);
+            blobs.put(&key, &encoded.compressed)?;
+            rows.push(NewLocalTraceChunk {
+                tool: source.tool,
+                session_id: source.session_id.clone(),
+                source_hash: cursor.source_hash.clone(),
+                seq,
+                sha256: encoded.sha256,
+                blob_key: key,
+                compressed_bytes: u64::try_from(encoded.compressed.len()).unwrap_or(u64::MAX),
+                parser_version: TRACE_PARSER_VERSION,
+                captured_at_us: now_wall.as_microsecond(),
+                project: source.project.map(str::to_owned),
+            });
+        }
+        let captured = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+        next.next_seq = cursor.next_seq + captured;
+        store.commit_local_trace_batch(&next, &rows)?;
+        Ok(captured)
+    }
+
+    pub fn sweep_retention(
+        &self,
+        store: &mut TokonomiStore,
+        blobs: &dyn ChunkBlobStore,
+        policy: &CapturePolicy,
+        now_wall: Timestamp,
+    ) -> Result<PurgeReport, TraceCaptureError> {
+        let Some(days) = policy.trace_retention_days.filter(|d| *d > 0) else {
+            return Ok(PurgeReport::default());
+        };
+        let days = i64::try_from(days).unwrap_or(i64::MAX);
+        let retention = SignedDuration::from_secs(days.saturating_mul(SECONDS_PER_DAY));
+        let cutoff = now_wall
+            .checked_sub(retention)
+            .unwrap_or(Timestamp::MIN)
+            .as_microsecond();
+        Ok(store.purge_expired_local_traces(blobs, cutoff)?)
+    }
+}

@@ -1,6 +1,6 @@
 # Tokonomi
 
-Tokonomi tracks token usage from local AI coding tool logs and prices it at API rates to measure subscription ROI across machines.
+Tokonomi tracks token usage and redacted session traces from local AI coding tool logs, pricing usage at API rates to measure subscription ROI locally or across machines.
 
 ## Language
 
@@ -12,24 +12,28 @@ _Avoid_: Log line, request
 The saved read position (byte offset, row index, and parser checkpoint) for one tool log file or database.
 _Avoid_: Offset, bookmark
 
-**Local Store**:
-The SQLite database on one machine that holds deduplicated **Usage Events** and **Source Cursors**.
-_Avoid_: Local queue, local SQLite queue
+**Tokonomi Store**:
+The single SQLite database (`tokonomi.sqlite`) on one **Machine** that holds its own **Usage Events**, **Source Cursors**, **Trace Cursors**, **Sessions**, **Trace Chunks**, FTS5 search index, and—when running a **Hub**—enrolled **Machines** and **Join Token** hashes.
+_Avoid_: Local Store, Hub Store, local queue, hub DB
 
 **Unsynced Event**:
-A **Usage Event** in the **Local Store** that the hub has not yet received at its current token counts.
+A **Usage Event** belonging to the **Local Machine** in the **Tokonomi Store** that a configured remote **Hub** has not yet received at its current token counts.
 _Avoid_: Unsent event, pending event
+
+**Unsynced Chunk**:
+A **Trace Chunk** belonging to the **Local Machine** in the **Tokonomi Store** (`synced_at IS NULL`) that a configured remote **Hub** has not yet received.
+_Avoid_: Pending blob, unsent chunk
 
 **Session**:
 One conversation in one tool on one **Machine**, identified by the tool's session ID; a subagent conversation with its own ID is a separate **Session** that names its parent.
 _Avoid_: Conversation, thread, cascade
 
 **Project**:
-The repository or workspace a **Session** ran in. Parsers record the absolute working directory exactly as the tool wrote it; the **Agent** normalizes it to a lowercase git remote without scheme, credentials, or `.git` (or the absolute path when no remote exists) before attributing it to a **Usage Event** sent to the **Hub**.
+The repository or workspace a **Session** ran in. Parsers record the absolute working directory exactly as the tool wrote it; the **Agent** normalizes it to a lowercase git remote without scheme, credentials, or `.git` (or the `~`-normalized path when no remote exists) before storing it in the **Tokonomi Store**.
 _Avoid_: Repo, workspace, cwd
 
 **Trace Cursor**:
-The saved upload position for one traced log file or database, including its current **Source Hash** and next chunk sequence number.
+The saved local capture position for one traced log file or database, including its current **Source Hash** and next chunk sequence number.
 _Avoid_: Upload offset
 
 **Source Hash**:
@@ -41,7 +45,7 @@ One immutable, redacted, zstd-compressed piece of a tool's raw session log, made
 _Avoid_: Trace blob, log segment
 
 **Trace Archive**:
-The immutable object store on the **Hub** that holds every **Trace Chunk** under an S3-style key.
+The immutable object store (`traces/` next to `tokonomi.sqlite`) on a **Machine** that holds **Trace Chunks** under S3-style keys, shared directly by the local **Agent** and local **Hub**.
 _Avoid_: Blob store, bucket, encrypted archive
 
 **Rate Card**:
@@ -61,45 +65,53 @@ The on-disk **Price Catalog** refreshed from upstream LiteLLM and `models.dev` f
 _Avoid_: Local cache, downloaded prices
 
 **Hub**:
-The self-hosted server that receives **Usage Events** from every **Agent**, stores them per **Machine**, and serves the web UI.
+The self-hosted server (`tokonomi hub serve` / `tokonomi dashboard`) that serves the web UI over the **Tokonomi Store** and **Trace Archive**, indexes **Trace Chunks** into FTS5, and receives **Usage Events** and **Trace Chunks** from enrolled remote **Agents**.
 _Avoid_: Server, backend, dashboard
 
 **Agent**:
-The background process on one **Machine** that scans tool logs into the **Local Store** and pushes **Unsynced Events** to the **Hub**.
+The background process on one **Machine** that scans tool logs into the **Tokonomi Store** and **Trace Archive** and—when enrolled with a remote **Hub**—pushes **Unsynced Events** and **Unsynced Chunks**.
 _Avoid_: Collector, daemon, client
 
 **Machine**:
-One computer registered with the **Hub**, identified by a hub-assigned machine ID.
+One computer tracked in the **Tokonomi Store**, identified by an `m_` machine ID.
 _Avoid_: Host, device, node
 
+**Local Machine**:
+The single **Machine** row (`is_local = true`, `secret_hash = NULL`) in a **Tokonomi Store** representing the computer hosting that database, generated persistently on first open.
+_Avoid_: Self machine, host row
+
 **Join Token**:
-A one-time, short-lived token that the **Hub** shows in its UI to register a new **Machine** or re-enroll an existing one.
+A one-time, short-lived token that the **Hub** shows in its UI to register a new remote **Machine** or re-enroll an existing one.
 _Avoid_: Invite code, enrollment key
 
 **Machine Secret**:
-The long-lived, revocable credential an **Agent** uses to authenticate to the **Hub**. The hub stores only its hash.
+The long-lived, revocable credential an **Agent** uses to authenticate to a remote **Hub**. The **Hub** stores only its hash.
 _Avoid_: API key, agent token
 
-**Hub Store**:
-The SQLite database on the **Hub** (`hub.sqlite`) that holds **Machines**, **Join Token** hashes, and received **Usage Events**.
-_Avoid_: Hub DB, server database
-
-**Hub Config**:
-The `hub.json` file on the **Hub** that is the single source of truth for server URL, subscriptions, logging defaults, and per-**Machine** overrides, editable by people, AI tools, and the web UI.
-_Avoid_: Hub settings, server prefs, hub.toml
+**Tokonomi Config**:
+The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, subscriptions, **Capture Policy**, **Sync Policy**, and optional **Hub** server and fleet logging overrides, editable by people, AI tools, and the web UI.
+_Avoid_: Hub Config, hub.json, local config, hub.toml
 
 **Revision**:
-The lowercase hex SHA-256 digest of the **Hub Config** file bytes, used as its `ETag`.
+The lowercase hex SHA-256 digest of the **Tokonomi Config** file bytes, used as its `ETag`.
 _Avoid_: Version, etag value
 
 **Plan Catalog**:
 The compiled-in collection of provider subscription plans and their monthly prices in integer nanodollars.
 _Avoid_: Plan table, subscription list
 
+**Capture Policy**:
+The local logging rules in **Tokonomi Config** (`capture`) that govern what the **Agent** saves into the local **Tokonomi Store** and **Trace Archive** while offline or unenrolled: traces toggle, enabled tools, **Project** exclusions, redaction settings, and optional trace retention window.
+_Avoid_: Local logging config, offline filter
+
+**Sync Policy**:
+The local upload toggles in **Tokonomi Config** (`sync.usage`, `sync.traces`) that govern whether the **Agent** pushes local **Unsynced Events** and **Unsynced Chunks** to an enrolled remote **Hub**.
+_Avoid_: Upload toggle, push flags
+
 **Collection Policy**:
-The logging rules for one **Machine**, resolved from the **Hub Config** `logging` defaults and that **Machine**'s overrides: traces toggle, enabled tools, **Project** exclusions, and redaction settings.
+The logging rules resolved by a **Hub** from `hub.logging` defaults and a remote **Machine**'s overrides: traces toggle, enabled tools, **Project** exclusions, and redaction settings.
 _Avoid_: Sync config, agent filter
 
 **Trace**:
-Redacted session transcript content (prompts, replies, tool calls and outputs) that an **Agent** sends to its **Hub**.
+Redacted session transcript content (prompts, replies, tool calls and outputs) captured locally into the **Trace Archive** and optionally synced to a remote **Hub**.
 _Avoid_: Transcript upload, raw log, conversation

@@ -292,6 +292,11 @@ fn migrate(conn: &mut SqliteConnection) -> Result<(), StoreError> {
             .collect();
         let applied = conn.applied_migrations().map_err(migration_error)?;
         if let Some(unknown) = applied.iter().find(|v| !known.contains(&v.to_string())) {
+            if unknown.to_string() == crate::unified::UNIFIED_SCHEMA_VERSION {
+                return Err(StoreError::Other(
+                    "database is a unified Tokonomi Store; open it with TokonomiStore".to_owned(),
+                ));
+            }
             return Err(StoreError::NewerSchema(unknown.to_string()));
         }
         conn.run_pending_migrations(MIGRATIONS)

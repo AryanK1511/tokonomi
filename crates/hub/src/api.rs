@@ -197,6 +197,7 @@ struct MachineSummaryDto {
     arch: Option<String>,
     agent_version: Option<String>,
     status: &'static str,
+    is_local: bool,
     last_seen_at: Option<String>,
     created_at: String,
     revoked_at: Option<String>,
@@ -255,6 +256,7 @@ fn build_machine_summaries(
             .map(|set| set.iter().copied().collect())
             .unwrap_or_default();
         out.push(MachineSummaryDto {
+            is_local: state.local_machine_id.as_deref() == Some(rec.machine_id.as_str()),
             event_count_24h: count_24h.get(&rec.machine_id).copied().unwrap_or(0),
             cost_nanodollars_30d: cost_30d,
             active_tools,

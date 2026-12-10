@@ -1,24 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use thiserror::Error;
-use tokonomi_core::config::Subscription;
-
-pub use tokonomi_agent::config::{
-    SourcesConfig, WatcherConfig, filter_sources_by_policy, resolve_effective_sources,
+use tokonomi_core::config::{
+    ConfigError as TokonomiConfigError, TokonomiConfig, parse_tokonomi_config,
 };
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LocalConfig {
-    pub db_path: Option<PathBuf>,
-    #[serde(default)]
-    pub sources: SourcesConfig,
-    #[serde(default)]
-    pub subscriptions: Vec<Subscription>,
-    #[serde(default)]
-    pub watcher: WatcherConfig,
-}
+pub use tokonomi_agent::config::{
+    SourcesConfig, WatcherConfig, filter_sources_by_tools, resolve_effective_sources,
+};
+
+pub type LocalConfig = TokonomiConfig;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -27,29 +18,22 @@ pub enum ConfigError {
     #[error("failed to read config: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid JSON config: {0}")]
-    Parse(#[from] serde_json::Error),
+    Parse(#[from] TokonomiConfigError),
 }
 
 pub fn load_config(
     explicit_path: Option<&Path>,
     default_path: &Path,
 ) -> Result<LocalConfig, ConfigError> {
-    match explicit_path {
-        Some(path) => {
-            if !path.exists() {
-                return Err(ConfigError::MissingExplicitFile(path.to_path_buf()));
-            }
-            let content = std::fs::read_to_string(path)?;
-            Ok(serde_json::from_str(&content)?)
+    let path = match explicit_path {
+        Some(path) if !path.exists() => {
+            return Err(ConfigError::MissingExplicitFile(path.to_path_buf()));
         }
-        None => {
-            if !default_path.exists() {
-                return Ok(LocalConfig::default());
-            }
-            let content = std::fs::read_to_string(default_path)?;
-            Ok(serde_json::from_str(&content)?)
-        }
-    }
+        Some(path) => path,
+        None if !default_path.exists() => return Ok(LocalConfig::default()),
+        None => default_path,
+    };
+    Ok(parse_tokonomi_config(&std::fs::read_to_string(path)?)?)
 }
 
 pub(crate) use tokonomi_agent::config::home_dir;

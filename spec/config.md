@@ -73,7 +73,7 @@ Default path `~/.config/tokonomi/hub.json` (overridable via `tokonomi hub --conf
 - `R-CFG-28` [golden]: If `/api/v1/agent/traces/chunks` receives a chunk while the **Machine**'s **Collection Policy** has `traces = false`, then the **Hub** shall respond `200` with the current `collection_policy` and store nothing.
 - `R-CFG-29` [golden]: When a **Collection Policy** changes, the **Hub** shall leave every stored **Usage Event** and **Trace** unchanged and visible.
 - `R-CFG-30` [golden]: While the **Agent** has not received a **Collection Policy** in the current process, the **Agent** shall send no ingest or trace chunk requests.
-- `R-CFG-31` [golden]: Where a Tool is absent from the **Collection Policy** `tools`, the **Agent** shall exclude that Tool's sources from scanning and its **Unsynced Events** from upload while leaving them in the **Local Store**.
+- `R-CFG-31` [golden]: Where a Tool is absent from the **Collection Policy** `tools`, the **Agent** shall still scan and store that Tool's sources in the **Tokonomi Store** as the **Capture Policy** allows, and shall exclude its **Unsynced Events** and **Unsynced Chunks** from upload while leaving them unsynced.
 - `R-CFG-32` [golden]: While the **Collection Policy** has `traces = false`, the **Agent** shall send no trace chunk requests.
 - `R-CFG-33` [golden]: When a **Join Token** is created, the **Hub** shall include `join_command` equal to `tokonomi agent enroll <server.url> <token>` in the response.
 

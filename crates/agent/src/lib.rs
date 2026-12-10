@@ -1,8 +1,11 @@
 pub mod auth;
 pub mod config;
 pub mod lifecycle;
+pub mod live_config;
 pub mod project;
 pub mod service;
 pub mod syncer;
+pub mod trace_capturer;
 pub mod trace_shipper;
+pub mod trace_syncer;
 pub mod watcher;

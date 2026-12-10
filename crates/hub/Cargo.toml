@@ -21,6 +21,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-hub-store = { path = "../hub-store", version = "0.1.0" }
+tokonomi-store = { path = "../store", version = "0.1.0" }
 tokonomi-web-assets = { path = "../web-assets", version = "0.1.0" }
 
 [dev-dependencies]
