@@ -1,35 +1,15 @@
-mod blob;
 mod hub;
 pub mod schema;
-
-use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::trace::TraceDocKind;
 
-pub use blob::LocalFsBlobStore;
 pub use hub::HubStore;
+pub use tokonomi_core::blob::{BlobError, ChunkBlobStore, LocalFsBlobStore};
 
 pub const SEARCH_LIMIT_CAP: usize = 200;
-
-#[derive(Debug, Error)]
-pub enum BlobError {
-    #[error("blob already exists with different bytes: {0}")]
-    AlreadyExists(String),
-    #[error("invalid blob key: {0}")]
-    InvalidKey(String),
-    #[error("blob io error: {0}")]
-    Io(#[from] std::io::Error),
-}
-
-pub trait ChunkBlobStore: Send + Sync + fmt::Debug {
-    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BlobError>;
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BlobError>;
-    fn delete(&self, key: &str) -> Result<(), BlobError>;
-    fn exists(&self, key: &str) -> Result<bool, BlobError>;
-}
 
 #[derive(Debug, Error)]
 pub enum HubStoreError {

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use tokonomi_core::model::ParseWarning;
+use tokonomi_core::model::{ParseWarning, UsageEvent};
 use tokonomi_core::parsers::claude::{
     ClaudeParseContext, is_claude_subagent_path, parse_claude_bytes,
 };
@@ -9,8 +9,53 @@ use tokonomi_core::parsers::codex::{CodexCheckpoint, is_codex_archived_path, par
 use tokonomi_store::antigravity_reader::read_antigravity_conversation_db;
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{LocalStore, SourceCursor, effective_jsonl_cursor};
+use tokonomi_store::unified::TokonomiStore;
 
 use crate::config::SourcesConfig;
+
+pub trait ScanStore {
+    fn source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError>;
+    fn commit_scan(
+        &mut self,
+        events: &[UsageEvent],
+        cursor: &SourceCursor,
+    ) -> Result<(), StoreError>;
+}
+
+impl ScanStore for LocalStore {
+    fn source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError> {
+        self.get_cursor(source_path)
+    }
+
+    fn commit_scan(
+        &mut self,
+        events: &[UsageEvent],
+        cursor: &SourceCursor,
+    ) -> Result<(), StoreError> {
+        self.commit_scan_batch(events, cursor)
+    }
+}
+
+impl ScanStore for TokonomiStore {
+    fn source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError> {
+        self.get_source_cursor(source_path)
+    }
+
+    fn commit_scan(
+        &mut self,
+        events: &[UsageEvent],
+        cursor: &SourceCursor,
+    ) -> Result<(), StoreError> {
+        self.commit_local_scan_batch(cursor, events).map(|_| ())
+    }
+}
+
+pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
+
+struct Scanner<'a, S: ScanStore> {
+    store: &'a mut S,
+    hook: EventHook<'a>,
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ScanStats {
@@ -36,6 +81,19 @@ fn file_identity(meta: &std::fs::Metadata) -> Option<String> {
 #[cfg(not(unix))]
 fn file_identity(_meta: &std::fs::Metadata) -> Option<String> {
     None
+}
+
+impl<S: ScanStore> Scanner<'_, S> {
+    fn commit(
+        &mut self,
+        mut events: Vec<UsageEvent>,
+        cursor: &SourceCursor,
+    ) -> Result<(), StoreError> {
+        for event in &mut events {
+            (self.hook)(event);
+        }
+        self.store.commit_scan(&events, cursor)
+    }
 }
 
 pub(crate) fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
@@ -93,12 +151,15 @@ fn claude_context_for_path(path: &Path) -> ClaudeParseContext {
     }
 }
 
-fn scan_claude_file(store: &mut LocalStore, path: &Path) -> Result<ScanStats, StoreError> {
+fn scan_claude_file<S: ScanStore>(
+    sc: &mut Scanner<'_, S>,
+    path: &Path,
+) -> Result<ScanStats, StoreError> {
     let meta = std::fs::metadata(path)?;
     let size = meta.len();
     let file_id = file_identity(&meta);
     let source_path = path.to_string_lossy().into_owned();
-    let saved = store.get_cursor(&source_path)?;
+    let saved = sc.store.source_cursor(&source_path)?;
     let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
 
     if saved.is_some()
@@ -116,16 +177,20 @@ fn scan_claude_file(store: &mut LocalStore, path: &Path) -> Result<ScanStats, St
         byte_offset: parsed.next_offset,
         ..cursor
     };
-    store.commit_scan_batch(&parsed.events, &updated_cursor)?;
+    let parsed_count = u64::try_from(parsed.events.len()).unwrap_or(u64::MAX);
+    sc.commit(parsed.events, &updated_cursor)?;
 
     Ok(ScanStats {
         files_scanned: 1,
-        events_upserted: u64::try_from(parsed.events.len()).unwrap_or(u64::MAX),
+        events_upserted: parsed_count,
         warnings: parsed.warnings,
     })
 }
 
-fn scan_codex_file(store: &mut LocalStore, path: &Path) -> Result<ScanStats, StoreError> {
+fn scan_codex_file<S: ScanStore>(
+    sc: &mut Scanner<'_, S>,
+    path: &Path,
+) -> Result<ScanStats, StoreError> {
     if is_codex_archived_path(path) {
         return Ok(ScanStats::default());
     }
@@ -134,7 +199,7 @@ fn scan_codex_file(store: &mut LocalStore, path: &Path) -> Result<ScanStats, Sto
     let size = meta.len();
     let file_id = file_identity(&meta);
     let source_path = path.to_string_lossy().into_owned();
-    let saved = store.get_cursor(&source_path)?;
+    let saved = sc.store.source_cursor(&source_path)?;
     let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
 
     if saved.is_some()
@@ -158,11 +223,12 @@ fn scan_codex_file(store: &mut LocalStore, path: &Path) -> Result<ScanStats, Sto
         checkpoint_json,
         ..cursor
     };
-    store.commit_scan_batch(&parsed.events, &updated_cursor)?;
+    let parsed_count = u64::try_from(parsed.events.len()).unwrap_or(u64::MAX);
+    sc.commit(parsed.events, &updated_cursor)?;
 
     Ok(ScanStats {
         files_scanned: 1,
-        events_upserted: u64::try_from(parsed.events.len()).unwrap_or(u64::MAX),
+        events_upserted: parsed_count,
         warnings: parsed.warnings,
     })
 }
@@ -188,7 +254,10 @@ fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn scan_antigravity_db(store: &mut LocalStore, db_path: &Path) -> Result<ScanStats, StoreError> {
+fn scan_antigravity_db<S: ScanStore>(
+    sc: &mut Scanner<'_, S>,
+    db_path: &Path,
+) -> Result<ScanStats, StoreError> {
     if db_path.file_name().and_then(|n| n.to_str()) == Some("conversation_summaries.db") {
         return Ok(ScanStats::default());
     }
@@ -196,7 +265,7 @@ fn scan_antigravity_db(store: &mut LocalStore, db_path: &Path) -> Result<ScanSta
     let meta = std::fs::metadata(db_path)?;
     let file_id = file_identity(&meta);
     let source_path = db_path.to_string_lossy().into_owned();
-    let saved = store.get_cursor(&source_path)?;
+    let saved = sc.store.source_cursor(&source_path)?;
     let last_row_idx = saved.as_ref().and_then(|c| c.last_row_idx);
     let summaries = find_summaries_db(db_path);
 
@@ -222,49 +291,69 @@ fn scan_antigravity_db(store: &mut LocalStore, db_path: &Path) -> Result<ScanSta
         last_row_idx: next_idx,
         checkpoint_json: None,
     };
-    store.commit_scan_batch(&result.events, &updated_cursor)?;
+    let result_count = u64::try_from(result.events.len()).unwrap_or(u64::MAX);
+    sc.commit(result.events, &updated_cursor)?;
 
     Ok(ScanStats {
         files_scanned: 1,
-        events_upserted: u64::try_from(result.events.len()).unwrap_or(u64::MAX),
+        events_upserted: result_count,
         warnings: result.warnings,
     })
 }
 
-pub fn scan_sources(
-    store: &mut LocalStore,
+pub fn scan_sources<S: ScanStore>(
+    store: &mut S,
     sources: &SourcesConfig,
 ) -> Result<ScanStats, StoreError> {
+    scan_sources_with(store, sources, &mut |_| {})
+}
+
+pub fn scan_sources_with<S: ScanStore>(
+    store: &mut S,
+    sources: &SourcesConfig,
+    hook: EventHook<'_>,
+) -> Result<ScanStats, StoreError> {
+    let sc = &mut Scanner { store, hook };
     let mut totals = ScanStats::default();
 
     if let Some(ref claude_dir) = sources.claude_projects_dir {
         for path in collect_files_with_ext(claude_dir, "jsonl") {
-            totals.merge(scan_claude_file(store, &path)?);
+            totals.merge(scan_claude_file(sc, &path)?);
         }
     }
 
     if let Some(ref codex_dir) = sources.codex_sessions_dir {
         for path in collect_files_with_ext(codex_dir, "jsonl") {
             if !is_codex_archived_path(&path) {
-                totals.merge(scan_codex_file(store, &path)?);
+                totals.merge(scan_codex_file(sc, &path)?);
             }
         }
     }
 
     for ag_dir in &sources.antigravity_dirs {
         for path in collect_files_with_ext(ag_dir, "db") {
-            totals.merge(scan_antigravity_db(store, &path)?);
+            totals.merge(scan_antigravity_db(sc, &path)?);
         }
     }
 
     Ok(totals)
 }
 
-pub fn scan_paths(
-    store: &mut LocalStore,
+pub fn scan_paths<S: ScanStore>(
+    store: &mut S,
     sources: &SourcesConfig,
     changed_paths: &[PathBuf],
 ) -> Result<ScanStats, StoreError> {
+    scan_paths_with(store, sources, changed_paths, &mut |_| {})
+}
+
+pub fn scan_paths_with<S: ScanStore>(
+    store: &mut S,
+    sources: &SourcesConfig,
+    changed_paths: &[PathBuf],
+    hook: EventHook<'_>,
+) -> Result<ScanStats, StoreError> {
+    let sc = &mut Scanner { store, hook };
     let mut totals = ScanStats::default();
     let unique_paths: BTreeSet<&PathBuf> = changed_paths.iter().collect();
 
@@ -276,10 +365,10 @@ pub fn scan_paths(
             if path.starts_with(claude_dir) {
                 if path.is_dir() {
                     for file in collect_files_with_ext(path, "jsonl") {
-                        totals.merge(scan_claude_file(store, &file)?);
+                        totals.merge(scan_claude_file(sc, &file)?);
                     }
                 } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                    totals.merge(scan_claude_file(store, path)?);
+                    totals.merge(scan_claude_file(sc, path)?);
                 }
                 continue;
             }
@@ -290,13 +379,13 @@ pub fn scan_paths(
                 if path.is_dir() {
                     for file in collect_files_with_ext(path, "jsonl") {
                         if !is_codex_archived_path(&file) {
-                            totals.merge(scan_codex_file(store, &file)?);
+                            totals.merge(scan_codex_file(sc, &file)?);
                         }
                     }
                 } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
                     && !is_codex_archived_path(path)
                 {
-                    totals.merge(scan_codex_file(store, path)?);
+                    totals.merge(scan_codex_file(sc, path)?);
                 }
                 continue;
             }
@@ -309,10 +398,10 @@ pub fn scan_paths(
         {
             if path.is_dir() {
                 for file in collect_files_with_ext(path, "db") {
-                    totals.merge(scan_antigravity_db(store, &file)?);
+                    totals.merge(scan_antigravity_db(sc, &file)?);
                 }
             } else if path.extension().and_then(|e| e.to_str()) == Some("db") {
-                totals.merge(scan_antigravity_db(store, path)?);
+                totals.merge(scan_antigravity_db(sc, path)?);
             }
         }
     }

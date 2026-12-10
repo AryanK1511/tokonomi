@@ -8,7 +8,8 @@ use tokonomi_agent::service::{
 use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
 use crate::cli::{CliError, next_value};
-use crate::config::home_dir;
+use crate::config::{default_config_path, default_db_path, home_dir};
+use tokonomi_store::unified::peek_local_machine_id;
 
 fn default_hub_db_path() -> PathBuf {
     home_dir()
@@ -27,9 +28,22 @@ fn default_hub_config_path() -> PathBuf {
         .join("hub.json")
 }
 
-type HubArgs = (Vec<String>, PathBuf, PathBuf);
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum StoreMode {
+    Legacy,
+    Unified,
+}
 
-fn split_path_flags(args: &[String]) -> Result<HubArgs, CliError> {
+struct HubArgs {
+    rest: Vec<String>,
+    db: PathBuf,
+    config: PathBuf,
+    mode: StoreMode,
+}
+
+type PathFlags = (Vec<String>, Option<PathBuf>, Option<PathBuf>);
+
+fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
     let mut rest = Vec::new();
     let mut db = None;
     let mut config = None;
@@ -41,22 +55,68 @@ fn split_path_flags(args: &[String]) -> Result<HubArgs, CliError> {
             _ => rest.push(arg.clone()),
         }
     }
-    Ok((
+    Ok((rest, db, config))
+}
+
+fn is_unified_store(db: &Path) -> bool {
+    peek_local_machine_id(db).ok().flatten().is_some()
+}
+
+/// Uses the unified store when `--db` points at one, or when no `--db` is given and no legacy
+/// `hub.sqlite` exists; an explicit new or legacy path keeps the legacy Hub Store.
+fn resolve_hub_args(args: &[String]) -> Result<HubArgs, CliError> {
+    let (rest, db, config) = split_path_flags(args)?;
+    let (db, mode) = match db {
+        Some(db) if is_unified_store(&db) => (db, StoreMode::Unified),
+        Some(db) => (db, StoreMode::Legacy),
+        None if default_hub_db_path().exists() => (default_hub_db_path(), StoreMode::Legacy),
+        None => (default_db_path(), StoreMode::Unified),
+    };
+    let config = config.unwrap_or_else(|| match mode {
+        StoreMode::Legacy => default_hub_config_path(),
+        StoreMode::Unified => default_config_path(),
+    });
+    Ok(HubArgs {
         rest,
-        db.unwrap_or_else(default_hub_db_path),
-        config.unwrap_or_else(default_hub_config_path),
-    ))
+        db,
+        config,
+        mode,
+    })
 }
 
-fn open_hub(db: &Path) -> Result<HubState, CliError> {
+fn open_hub(db: &Path, mode: StoreMode) -> Result<HubState, CliError> {
     let audit: AuditWriter = Arc::new(Mutex::new(std::io::stderr()));
-    Ok(HubState::open(db, Arc::new(SystemClock), audit)?)
+    Ok(match mode {
+        StoreMode::Legacy => HubState::open(db, Arc::new(SystemClock), audit)?,
+        StoreMode::Unified => HubState::open_unified(db, Arc::new(SystemClock), audit)?,
+    })
 }
 
-fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
-    state
-        .with_config(config)
-        .map_err(|e| CliError::Args(format!("invalid hub config {}: {e}", config.display())))
+fn load_config(state: HubState, config: &Path, mode: StoreMode) -> Result<HubState, CliError> {
+    let loaded = match mode {
+        StoreMode::Legacy => state.with_config(config),
+        StoreMode::Unified => state.with_tokonomi_config(config),
+    };
+    loaded.map_err(|e| CliError::Args(format!("invalid config {}: {e}", config.display())))
+}
+
+pub(crate) fn run_dashboard(args: &[String]) -> Result<String, CliError> {
+    let (rest, db, config) = split_path_flags(args)?;
+    if !rest.is_empty() {
+        return Err(CliError::Args(format!(
+            "unknown argument for `tokonomi dashboard`: {} (usage: tokonomi dashboard [--db <path>] [--config <path>])",
+            rest.join(" ")
+        )));
+    }
+    let db = db.unwrap_or_else(default_db_path);
+    let config = config.unwrap_or_else(default_config_path);
+    let hub = load_config(
+        open_hub(&db, StoreMode::Unified)?,
+        &config,
+        StoreMode::Unified,
+    )?;
+    tokonomi_hub::serve(hub)?;
+    Ok(String::new())
 }
 
 pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
@@ -68,7 +128,12 @@ pub(crate) fn run_hub_with(
     args: &[String],
     installer: &dyn ServiceInstaller,
 ) -> Result<String, CliError> {
-    let (rest, db, config) = split_path_flags(args)?;
+    let HubArgs {
+        rest,
+        db,
+        config,
+        mode,
+    } = resolve_hub_args(args)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["token", "create", flags @ ..] => {
@@ -81,9 +146,9 @@ pub(crate) fn run_hub_with(
                     ));
                 }
             };
-            let mut hub = open_hub(&db)?;
+            let mut hub = open_hub(&db, mode)?;
             if config.exists() {
-                hub = load_config(hub, &config)?;
+                hub = load_config(hub, &config, mode)?;
             }
             let issued = hub.create_join_token(machine_id)?;
             let expires = Timestamp::from_microsecond(issued.expires_at_us)
@@ -94,13 +159,13 @@ pub(crate) fn run_hub_with(
             ))
         }
         ["serve"] => {
-            let hub = load_config(open_hub(&db)?, &config)?;
+            let hub = load_config(open_hub(&db, mode)?, &config, mode)?;
             tokonomi_hub::serve(hub)?;
             Ok(String::new())
         }
         ["machine", "list"] => {
             let mut out = String::new();
-            for m in open_hub(&db)?.list_machines()? {
+            for m in open_hub(&db, mode)?.list_machines()? {
                 let status = if m.revoked_at_us.is_some() {
                     "revoked"
                 } else {
@@ -111,7 +176,7 @@ pub(crate) fn run_hub_with(
             Ok(out)
         }
         ["traces", "reindex"] => {
-            let report = open_hub(&db)?.reindex_traces()?;
+            let report = open_hub(&db, mode)?.reindex_traces()?;
             let mut out = format!(
                 "Reindexed {} trace chunks ({} skipped)\n",
                 report.indexed, report.skipped
@@ -142,11 +207,11 @@ pub(crate) fn run_hub_with(
                     ));
                 }
             };
-            let report = open_hub(&db)?.delete_traces(&target)?;
+            let report = open_hub(&db, mode)?.delete_traces(&target)?;
             Ok(format!("Deleted {} trace chunks\n", report.chunks_deleted))
         }
         ["machine", "revoke", machine_id] => {
-            open_hub(&db)?.revoke_machine(machine_id)?;
+            open_hub(&db, mode)?.revoke_machine(machine_id)?;
             Ok(format!("Revoked machine {machine_id}\n"))
         }
         ["install-service"] => {
@@ -191,10 +256,26 @@ mod tests {
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        let (rest, db, config) = split_path_flags(&args).unwrap();
-        assert_eq!(rest, ["token", "create"]);
-        assert_eq!(db, PathBuf::from("a.sqlite"));
-        assert_eq!(config, PathBuf::from("h.json"));
+        let resolved = resolve_hub_args(&args).unwrap();
+        assert_eq!(resolved.rest, ["token", "create"]);
+        assert_eq!(resolved.db, PathBuf::from("a.sqlite"));
+        assert_eq!(resolved.config, PathBuf::from("h.json"));
+        assert_eq!(resolved.mode, StoreMode::Legacy);
         assert!(split_path_flags(&["--db".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn unified_store_paths_select_unified_mode_and_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("tokonomi.sqlite");
+        tokonomi_store::unified::TokonomiStore::open(&db).unwrap();
+        let args = vec![
+            "serve".to_owned(),
+            "--db".to_owned(),
+            db.display().to_string(),
+        ];
+        let resolved = resolve_hub_args(&args).unwrap();
+        assert_eq!(resolved.mode, StoreMode::Unified);
+        assert!(resolved.config.ends_with(".config/tokonomi/config.json"));
     }
 }

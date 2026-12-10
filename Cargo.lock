@@ -1467,6 +1467,7 @@ dependencies = [
  "tokio",
  "tokonomi-core",
  "tokonomi-hub-store",
+ "tokonomi-store",
  "tokonomi-web-assets",
  "tower",
 ]
@@ -1495,6 +1496,7 @@ version = "0.1.0"
 dependencies = [
  "diesel",
  "diesel_migrations",
+ "getrandom 0.3.4",
  "jiff",
  "proptest",
  "rusqlite",

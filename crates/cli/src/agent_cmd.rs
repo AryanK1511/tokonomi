@@ -5,23 +5,28 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use tokonomi_agent::auth::{HubClient, HubTransport, default_credentials_path, load_credentials};
 use tokonomi_agent::lifecycle::collect_agent_status;
+use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
 use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
 use tokonomi_agent::service::{ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_agent::syncer::{EventSyncer, SyncOutcome, SystemJitterRng};
-use tokonomi_agent::trace_shipper::{TraceShipper, extract_jsonl_source_metadata, session_id_for};
+use tokonomi_agent::trace_capturer::TraceCapturer;
+use tokonomi_agent::trace_shipper::{extract_jsonl_source_metadata, session_id_for};
+use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
 };
-use tokonomi_core::model::Tool;
+use tokonomi_core::blob::LocalFsBlobStore;
+use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_core::parsers::codex::is_codex_archived_path;
-use tokonomi_store::store::{LocalStore, QueryFilter};
+use tokonomi_store::error::StoreError;
+use tokonomi_store::unified::TokonomiStore;
 
-use crate::cli::{CliError, next_value};
+use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
-    LocalConfig, SourcesConfig, default_config_path, default_db_path, filter_sources_by_policy,
+    LocalConfig, SourcesConfig, default_config_path, default_db_path, filter_sources_by_tools,
     home_dir, load_config, resolve_effective_sources,
 };
-use crate::scanner::{collect_files_with_ext, scan_paths, scan_sources};
+use crate::scanner::{ScanStats, collect_files_with_ext, scan_paths_with, scan_sources_with};
 use crate::watcher::plan_watch_directories;
 
 pub type TransportFactory<'a> = &'a dyn Fn() -> Box<dyn HubTransport>;
@@ -60,6 +65,8 @@ fn parse_agent_args(command: &str, args: &[String], flags: &[&str]) -> Result<Ag
 
 struct AgentEnv {
     config: LocalConfig,
+    config_path: PathBuf,
+    explicit_config: bool,
     sources: SourcesConfig,
     db_path: PathBuf,
     credentials_path: PathBuf,
@@ -81,72 +88,50 @@ fn load_env(args: &AgentArgs) -> Result<AgentEnv, CliError> {
             .credentials_path
             .clone()
             .unwrap_or_else(default_credentials_path),
+        config_path: args.config_path.clone().unwrap_or_else(default_config_path),
+        explicit_config: args.config_path.is_some(),
         config,
     })
 }
 
-struct AgentRunContext {
-    store: LocalStore,
-    sources: SourcesConfig,
-    client: Option<HubClient>,
-    syncer: EventSyncer,
-    shipper: TraceShipper,
+/// Attributes each Usage Event and trace source to a Project at capture time, letting
+/// subagent sessions without a cwd inherit their parent session's Project.
+pub(crate) struct ProjectAttribution {
     resolver: ProjectResolver,
     tracker: SessionProjectTracker,
-    sleep: Box<dyn FnMut(Duration)>,
-    events_synced: u64,
-    chunks_uploaded: u64,
 }
 
-impl AgentRunContext {
-    fn sync(&mut self) {
-        let Some(client) = self.client.as_mut() else {
-            return;
-        };
-        let (resolver, tracker) = (&mut self.resolver, &mut self.tracker);
-        let outcome = self.syncer.drain_once(
-            &mut self.store,
-            client,
-            |event| {
-                tracker.resolve_for_session(
-                    &event.session_id,
-                    event.parent_session_id.as_deref(),
-                    event.project.as_deref().map(Path::new),
-                    resolver,
-                )
-            },
-            Instant::now(),
-            Timestamp::now(),
-            &mut SystemJitterRng,
-        );
-        if let Ok(SyncOutcome::Synced { events_synced, .. }) = outcome {
-            self.events_synced += events_synced;
+impl ProjectAttribution {
+    pub(crate) fn new() -> Self {
+        Self {
+            resolver: ProjectResolver::new(home_dir()),
+            tracker: SessionProjectTracker::new(),
         }
     }
 
-    fn scan_sources(&self) -> SourcesConfig {
-        match self.client.as_ref().and_then(HubClient::policy) {
-            Some(policy) => filter_sources_by_policy(&self.sources, policy),
-            None => self.sources.clone(),
-        }
-    }
-
-    fn hydrate_tracker(&mut self) {
-        if let Ok(events) = self.store.query_events(&QueryFilter::default()) {
-            for event in &events {
-                if self.tracker.get(&event.session_id).is_none() {
-                    let _ = self.tracker.resolve_for_session(
-                        &event.session_id,
-                        event.parent_session_id.as_deref(),
-                        event.project.as_deref().map(Path::new),
-                        &mut self.resolver,
-                    );
-                }
+    pub(crate) fn hydrate(&mut self, store: &TokonomiStore) -> Result<(), StoreError> {
+        let local = store.local_machine_id()?;
+        for session in store.list_sessions(Some(&local))? {
+            if let (Some(project), None) = (session.project, self.tracker.get(&session.session_id))
+            {
+                self.tracker
+                    .record_session_project(&session.session_id, project);
             }
         }
+        Ok(())
     }
 
-    fn resolve_jsonl_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
+    pub(crate) fn attribute(&mut self, event: &mut UsageEvent) {
+        let cwd = event.project.take();
+        event.project = self.tracker.resolve_for_session(
+            &event.session_id,
+            event.parent_session_id.as_deref(),
+            cwd.as_deref().map(Path::new),
+            &mut self.resolver,
+        );
+    }
+
+    fn jsonl_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
         let session_id = session_id_for(tool, path);
         if let Some(project) = self.tracker.get(&session_id) {
             return Some(project.to_owned());
@@ -164,54 +149,157 @@ impl AgentRunContext {
         ) {
             return Some(project);
         }
-        if let Some(ref sid) = meta.session_id {
-            if let Some(project) = self.tracker.get(sid) {
-                let owned = project.to_owned();
-                self.tracker
-                    .record_session_project(&session_id, owned.clone());
-                return Some(owned);
-            }
-        }
-        None
+        let owned = self.tracker.get(meta.session_id.as_deref()?)?.to_owned();
+        self.tracker
+            .record_session_project(&session_id, owned.clone());
+        Some(owned)
+    }
+}
+
+/// Scans `sources` into the unified store with capture-time Project attribution.
+pub(crate) fn scan_into_store(
+    store: &mut TokonomiStore,
+    sources: &SourcesConfig,
+) -> Result<ScanStats, CliError> {
+    let mut attribution = ProjectAttribution::new();
+    attribution.hydrate(store)?;
+    Ok(scan_sources_with(store, sources, &mut |e| {
+        attribution.attribute(e);
+    })?)
+}
+
+struct AgentRunContext {
+    store: TokonomiStore,
+    blobs: LocalFsBlobStore,
+    config: LiveConfigLoader,
+    explicit_config: bool,
+    sources: SourcesConfig,
+    client: Option<HubClient>,
+    syncer: EventSyncer,
+    trace_syncer: TraceSyncer,
+    capturer: TraceCapturer,
+    attribution: ProjectAttribution,
+    hostname: String,
+    sleep: Box<dyn FnMut(Duration)>,
+    events_synced: u64,
+    chunks_uploaded: u64,
+}
+
+impl AgentRunContext {
+    fn new(
+        env: &AgentEnv,
+        client: Option<HubClient>,
+        sleep: Box<dyn FnMut(Duration)>,
+    ) -> Result<Self, CliError> {
+        let store = TokonomiStore::open(&env.db_path)?;
+        let config = LiveConfigLoader::load(env.config_path.clone())
+            .map_err(crate::config::ConfigError::from)?;
+        let mut attribution = ProjectAttribution::new();
+        attribution.hydrate(&store)?;
+        Ok(Self {
+            blobs: LocalFsBlobStore::new(env.db_path.parent().unwrap_or(Path::new("."))),
+            store,
+            config,
+            explicit_config: env.explicit_config,
+            sources: env.sources.clone(),
+            client,
+            syncer: EventSyncer::new(),
+            trace_syncer: TraceSyncer::new(Instant::now()),
+            capturer: TraceCapturer::new(),
+            attribution,
+            hostname: system_hostname(),
+            sleep,
+            events_synced: 0,
+            chunks_uploaded: 0,
+        })
     }
 
-    fn ship(&mut self, backfill: bool) {
-        let Some(policy) = self.client.as_ref().and_then(HubClient::policy).cloned() else {
+    fn reload_config(&mut self) {
+        match self.config.reload_if_changed() {
+            ConfigReloadOutcome::Reloaded { .. } => {
+                self.sources = agent_sources(self.config.active(), self.explicit_config);
+            }
+            ConfigReloadOutcome::RejectedKeptPrevious { error } => {
+                eprintln!(
+                    "warning: keeping previous config; {} is invalid: {error}",
+                    self.config.path().display()
+                );
+            }
+            ConfigReloadOutcome::Unchanged => {}
+        }
+    }
+
+    fn sync_events(&mut self) {
+        let Some(client) = self.client.as_mut() else {
             return;
         };
-        self.hydrate_tracker();
-        let sources = filter_sources_by_policy(&self.sources, &policy);
+        let config = self.config.active();
+        let outcome = self.syncer.drain_unified_once(
+            &mut self.store,
+            client,
+            &config.capture,
+            &config.sync,
+            Instant::now(),
+            Timestamp::now(),
+            &mut SystemJitterRng,
+        );
+        if let Ok(SyncOutcome::Synced { events_synced, .. }) = outcome {
+            self.events_synced += events_synced;
+        }
+    }
+
+    fn sync_traces(&mut self, backfill: bool) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let config = self.config.active();
+        if let Ok(out) = self.trace_syncer.drain_once(
+            &mut self.store,
+            &self.blobs,
+            client,
+            &config.capture,
+            &config.sync,
+            backfill,
+            Timestamp::now(),
+            &mut self.sleep,
+        ) {
+            self.chunks_uploaded += out.chunks_uploaded;
+        }
+    }
+
+    fn scan_sources(&self) -> SourcesConfig {
+        filter_sources_by_tools(&self.sources, &self.config.active().capture.tools)
+    }
+
+    fn capture_traces(&mut self, sources: &SourcesConfig) {
+        let policy = self.config.active().capture.clone();
+        if !policy.traces {
+            return;
+        }
         let now = Timestamp::now();
-        let mut jsonl = Vec::new();
         for (tool, dir) in [
             (Tool::ClaudeCode, &sources.claude_projects_dir),
             (Tool::Codex, &sources.codex_sessions_dir),
         ] {
             for path in dir.iter().flat_map(|d| collect_files_with_ext(d, "jsonl")) {
-                if !is_codex_archived_path(&path) {
-                    jsonl.push((tool, path));
+                if is_codex_archived_path(&path) {
+                    continue;
                 }
-            }
-        }
-        for (tool, path) in jsonl {
-            let project = self.resolve_jsonl_project(tool, &path);
-            let Some(client) = self.client.as_mut() else {
-                return;
-            };
-            if let Ok(out) = self.shipper.ship_jsonl_file_for_project(
-                &mut self.store,
-                client,
-                tool,
-                &path,
-                project.as_deref(),
-                backfill,
-                now,
-                &mut self.sleep,
-            ) {
-                self.chunks_uploaded += out.chunks_uploaded;
-            }
-            if client.is_stopped() {
-                return;
+                let project = self.attribution.jsonl_project(tool, &path);
+                if let Err(err) = self.capturer.capture_jsonl_file(
+                    &mut self.store,
+                    &self.blobs,
+                    &policy,
+                    tool,
+                    &path,
+                    project.as_deref(),
+                    now,
+                ) {
+                    eprintln!(
+                        "warning: trace capture failed for {}: {err}",
+                        path.display()
+                    );
+                }
             }
         }
         for dir in &sources.antigravity_dirs {
@@ -223,39 +311,57 @@ impl AgentRunContext {
                     continue;
                 }
                 let session_id = session_id_for(Tool::Antigravity, &db);
-                let project = self.tracker.get(&session_id).map(str::to_owned);
-                let Some(client) = self.client.as_mut() else {
-                    return;
-                };
-                if let Ok(out) = self.shipper.ship_antigravity_db_for_project(
+                let project = self.attribution.tracker.get(&session_id).map(str::to_owned);
+                if let Err(err) = self.capturer.capture_antigravity_db(
                     &mut self.store,
-                    client,
+                    &self.blobs,
+                    &policy,
                     &db,
                     project.as_deref(),
-                    backfill,
                     now,
-                    &mut self.sleep,
                 ) {
-                    self.chunks_uploaded += out.chunks_uploaded;
-                }
-                if client.is_stopped() {
-                    return;
+                    eprintln!("warning: trace capture failed for {}: {err}", db.display());
                 }
             }
         }
     }
 
+    fn record_local_activity(&mut self) {
+        let now = Timestamp::now();
+        let _ = self.store.update_local_machine_seen(
+            &self.hostname,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            env!("CARGO_PKG_VERSION"),
+            now.as_microsecond(),
+        );
+        let capture = self.config.active().capture.clone();
+        if let Err(err) = self
+            .capturer
+            .sweep_retention(&mut self.store, &self.blobs, &capture, now)
+        {
+            eprintln!("warning: trace retention sweep failed: {err}");
+        }
+    }
+
     fn handle_reason(&mut self, reason: &RescanReason) -> Result<u64, CliError> {
+        self.reload_config();
         if self.client.as_ref().is_some_and(|c| c.policy().is_none()) {
-            self.sync();
+            self.sync_events();
         }
         let sources = self.scan_sources();
+        let attribution = &mut self.attribution;
+        let mut hook = |e: &mut UsageEvent| attribution.attribute(e);
         let stats = match reason {
-            RescanReason::FsEvents(paths) => scan_paths(&mut self.store, &sources, paths)?,
-            _ => scan_sources(&mut self.store, &sources)?,
+            RescanReason::FsEvents(paths) => {
+                scan_paths_with(&mut self.store, &sources, paths, &mut hook)?
+            }
+            _ => scan_sources_with(&mut self.store, &sources, &mut hook)?,
         };
-        self.sync();
-        self.ship(matches!(reason, RescanReason::Startup));
+        self.record_local_activity();
+        self.capture_traces(&sources);
+        self.sync_events();
+        self.sync_traces(matches!(reason, RescanReason::Startup));
         Ok(stats.events_upserted)
     }
 }
@@ -282,18 +388,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         None
     };
     let plan = plan_watch_directories(&env.sources);
-    let mut ctx = AgentRunContext {
-        store: LocalStore::open(&env.db_path)?,
-        sources: env.sources.clone(),
-        client,
-        syncer: EventSyncer::new(),
-        shipper: TraceShipper::new(Instant::now()),
-        resolver: ProjectResolver::new(home_dir()),
-        tracker: SessionProjectTracker::new(),
-        sleep: Box::new(std::thread::sleep),
-        events_synced: 0,
-        chunks_uploaded: 0,
-    };
+    let mut ctx = AgentRunContext::new(&env, client, Box::new(std::thread::sleep))?;
 
     if a.once {
         let scanned = ctx.handle_reason(&RescanReason::Startup)?;
@@ -310,7 +405,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
     let mut watcher = LiveWatcher::new(
         backend,
         SystemWatcherClock,
-        env.sources,
+        env.sources.clone(),
         env.config.watcher,
         Duration::from_millis(50),
     );
@@ -320,7 +415,9 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         .map_err(|e| CliError::Args(e.to_string()))?;
     let report = watcher
         .run(&shutdown, |reason| {
-            let _ = ctx.handle_reason(&reason);
+            if let Err(err) = ctx.handle_reason(&reason) {
+                eprintln!("warning: scan pass failed: {err}");
+            }
         })
         .map_err(|e| CliError::Args(e.to_string()))?;
     Ok(format!(
@@ -369,8 +466,11 @@ fn run_agent_status(args: &[String]) -> Result<String, CliError> {
 fn run_agent_resync(args: &[String]) -> Result<String, CliError> {
     let a = parse_agent_args("resync", args, &["--config"])?;
     let env = load_env(&a)?;
-    let reset = LocalStore::open(&env.db_path)?.reset_sync_state()?;
-    Ok(format!("Reset sync state for {reset} events\n"))
+    let report = TokonomiStore::open(&env.db_path)?.reset_local_sync_state()?;
+    Ok(format!(
+        "Reset sync state for {} events\n",
+        report.events_reset
+    ))
 }
 
 fn run_agent_install_service(
@@ -438,26 +538,37 @@ mod tests {
         }
     }
 
-    fn context(sources: SourcesConfig) -> Result<AgentRunContext, Box<dyn std::error::Error>> {
+    fn accept_all_client() -> Result<HubClient, Box<dyn std::error::Error>> {
+        policy_client(Box::new(AcceptAll))
+    }
+
+    fn policy_client(
+        transport: Box<dyn HubTransport>,
+    ) -> Result<HubClient, Box<dyn std::error::Error>> {
         let creds = Credentials {
             hub_url: "https://hub.example.com".to_owned(),
             machine_id: "m".to_owned(),
             machine_secret: "tks_1".to_owned(),
         };
-        let mut client = HubClient::new(creds, Box::new(AcceptAll), false)?;
+        let mut client = HubClient::new(creds, transport, false)?;
         client.post(AgentEndpoint::Heartbeat, "{}")?;
-        Ok(AgentRunContext {
-            store: LocalStore::open_in_memory()?,
+        Ok(client)
+    }
+
+    fn context(
+        dir: &Path,
+        sources: SourcesConfig,
+        client: HubClient,
+    ) -> Result<AgentRunContext, Box<dyn std::error::Error>> {
+        let env = AgentEnv {
+            config: LocalConfig::default(),
+            config_path: dir.join("missing-config.json"),
+            explicit_config: true,
             sources,
-            client: Some(client),
-            syncer: EventSyncer::new(),
-            shipper: TraceShipper::new(Instant::now()),
-            resolver: ProjectResolver::new(None),
-            tracker: SessionProjectTracker::new(),
-            sleep: Box::new(|_| {}),
-            events_synced: 0,
-            chunks_uploaded: 0,
-        })
+            db_path: dir.join("db/tokonomi.sqlite"),
+            credentials_path: dir.join("credentials.json"),
+        };
+        Ok(AgentRunContext::new(&env, Some(client), Box::new(|_| {}))?)
     }
 
     #[test]
@@ -506,23 +617,27 @@ mod tests {
     }
 
     #[test]
-    fn ship_counts_antigravity_chunks_and_skips_summary_dbs()
+    fn captures_and_uploads_antigravity_chunks_and_skips_summary_dbs()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::TempDir::new()?;
+        let ag = dir.path().join("ag");
+        std::fs::create_dir_all(&ag)?;
         for name in ["x.db", "conversation_summaries.db"] {
-            let conn = rusqlite::Connection::open(dir.path().join(name))?;
+            let conn = rusqlite::Connection::open(ag.join(name))?;
             conn.execute_batch(
                 "CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
                  INSERT INTO steps VALUES (1, x'0801');",
             )?;
         }
-        let mut ctx = context(SourcesConfig {
-            antigravity_dirs: vec![dir.path().to_path_buf()],
+        let sources = SourcesConfig {
+            antigravity_dirs: vec![ag.clone()],
             ..SourcesConfig::default()
-        })?;
-        ctx.ship(false);
+        };
+        let mut ctx = context(dir.path(), sources.clone(), accept_all_client()?)?;
+        ctx.capture_traces(&sources);
+        ctx.sync_traces(false);
         assert_eq!(ctx.chunks_uploaded, 1);
-        let key = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        let key = |n: &str| ag.join(n).to_string_lossy().into_owned();
         assert!(ctx.store.get_trace_cursor(&key("x.db"))?.is_some());
         assert!(
             ctx.store
@@ -535,7 +650,7 @@ mod tests {
     #[test]
     fn fs_events_scan_only_the_given_paths() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::TempDir::new()?;
-        let proj = dir.path().join("proj");
+        let proj = dir.path().join("claude/proj");
         std::fs::create_dir_all(&proj)?;
         std::fs::write(
             proj.join("s1.jsonl"),
@@ -544,19 +659,23 @@ mod tests {
                 "\n"
             ),
         )?;
-        let mut ctx = context(SourcesConfig {
-            claude_projects_dir: Some(dir.path().to_path_buf()),
+        let sources = SourcesConfig {
+            claude_projects_dir: Some(dir.path().join("claude")),
             ..SourcesConfig::default()
-        })?;
+        };
+        let mut ctx = context(dir.path(), sources, accept_all_client()?)?;
         assert_eq!(ctx.handle_reason(&RescanReason::FsEvents(Vec::new()))?, 0);
-        assert_eq!(ctx.store.count_events()?, 0);
+        assert!(ctx.store.list_usage_events(None)?.is_empty());
         assert_eq!(ctx.handle_reason(&RescanReason::Periodic)?, 1);
         assert_eq!(ctx.events_synced, 1);
+        let local = ctx.store.local_machine_record()?;
+        assert!(local.last_seen_at_us.is_some());
+        assert_eq!(local.os.as_deref(), Some(std::env::consts::OS));
         Ok(())
     }
 
     #[test]
-    fn ship_blocks_codex_and_antigravity_sources_for_trace_excluded_projects()
+    fn trace_excluded_projects_are_captured_locally_but_never_uploaded()
     -> Result<(), Box<dyn std::error::Error>> {
         struct ExcludePolicy;
         impl HubTransport for ExcludePolicy {
@@ -603,61 +722,48 @@ mod tests {
         )?;
         drop(conn);
 
-        let creds = Credentials {
-            hub_url: "https://hub.example.com".to_owned(),
-            machine_id: "m".to_owned(),
-            machine_secret: "tks_1".to_owned(),
+        let sources = SourcesConfig {
+            claude_projects_dir: None,
+            codex_sessions_dir: Some(codex_dir),
+            antigravity_dirs: vec![ag_dir],
         };
-        let mut client = HubClient::new(creds, Box::new(ExcludePolicy), false)?;
-        client.post(AgentEndpoint::Heartbeat, "{}")?;
-
-        let mut store = LocalStore::open_in_memory()?;
-        store.upsert_event(&tokonomi_core::model::UsageEvent {
-            event_id: "ag-e1".to_owned(),
-            tool: Tool::Antigravity,
-            model: "gemini".to_owned(),
-            session_id: "ag-sess".to_owned(),
-            is_subagent: false,
-            subagent_id: None,
-            timestamp: Timestamp::UNIX_EPOCH,
-            tokens: tokonomi_core::model::TokenCounts {
-                input_tokens: 10,
-                ..tokonomi_core::model::TokenCounts::default()
+        let mut ctx = context(
+            dir.path(),
+            sources.clone(),
+            policy_client(Box::new(ExcludePolicy))?,
+        )?;
+        ctx.store.commit_local_scan_batch(
+            &tokonomi_store::store::SourceCursor {
+                source_path: "/seed".to_owned(),
+                ..tokonomi_store::store::SourceCursor::default()
             },
-            project: Some("/blocked/ag".to_owned()),
-            parent_session_id: None,
-        })?;
-        // Mark synced so tracker only learns it via hydrate_tracker().
-        store.mark_synced(&["ag-e1".to_owned()], Timestamp::UNIX_EPOCH)?;
-
-        let mut ctx = AgentRunContext {
-            store,
-            sources: SourcesConfig {
-                claude_projects_dir: None,
-                codex_sessions_dir: Some(codex_dir),
-                antigravity_dirs: vec![ag_dir],
-            },
-            client: Some(client),
-            syncer: EventSyncer::new(),
-            shipper: TraceShipper::new(Instant::now()),
-            resolver: ProjectResolver::new(None),
-            tracker: SessionProjectTracker::new(),
-            sleep: Box::new(|_| {}),
-            events_synced: 0,
-            chunks_uploaded: 0,
-        };
-        ctx.ship(false);
+            &[UsageEvent {
+                event_id: "ag-e1".to_owned(),
+                tool: Tool::Antigravity,
+                model: "gemini".to_owned(),
+                session_id: "ag-sess".to_owned(),
+                is_subagent: false,
+                subagent_id: None,
+                timestamp: Timestamp::UNIX_EPOCH,
+                tokens: tokonomi_core::model::TokenCounts {
+                    input_tokens: 10,
+                    ..tokonomi_core::model::TokenCounts::default()
+                },
+                project: Some("/blocked/ag".to_owned()),
+                parent_session_id: None,
+            }],
+        )?;
+        ctx.attribution.hydrate(&ctx.store)?;
+        ctx.capture_traces(&sources);
+        ctx.sync_traces(false);
         assert_eq!(ctx.chunks_uploaded, 0);
-        assert!(
-            ctx.store
-                .get_trace_cursor(&codex_file.to_string_lossy())?
-                .is_none()
-        );
-        assert!(
-            ctx.store
-                .get_trace_cursor(&ag_db.to_string_lossy())?
-                .is_none()
-        );
+        let local = ctx.store.local_machine_id()?;
+        let chunks = ctx.store.list_trace_chunks(Some(&local))?;
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|c| c.synced_at_us.is_none()));
+        let mut projects: Vec<_> = chunks.iter().filter_map(|c| c.project.clone()).collect();
+        projects.sort();
+        assert_eq!(projects, ["/blocked/ag", "/blocked/codex"]);
         Ok(())
     }
 }

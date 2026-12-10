@@ -191,8 +191,8 @@ fn run_once_without_credentials_scans_everything_and_sends_nothing()
 
 // Covers: R-AGNT-24
 #[test]
-fn run_once_enrolled_scans_policy_tools_syncs_and_ships() -> Result<(), Box<dyn std::error::Error>>
-{
+fn run_once_enrolled_scans_all_capture_tools_and_uploads_only_policy_tools()
+-> Result<(), Box<dyn std::error::Error>> {
     let fx = Fixture::new()?;
     fx.enroll()?;
     let recorder = Recorder {
@@ -201,7 +201,7 @@ fn run_once_enrolled_scans_policy_tools_syncs_and_ships() -> Result<(), Box<dyn 
     };
     let out = fx.run(&recorder, "run", &["--once"])?;
     assert!(
-        out.starts_with("Scanned 1 events; synced 1 events; uploaded 1 trace chunks"),
+        out.starts_with("Scanned 2 events; synced 1 events; uploaded 1 trace chunks"),
         "{out}"
     );
     assert!(out.contains("watching 2 directories (1 missing)"), "{out}");
@@ -287,7 +287,7 @@ fn status_reports_enrollment_queue_and_directories() -> Result<(), Box<dyn std::
         "{text}"
     );
     assert!(
-        text.contains("Queue: 1 total (1 synced, 0 unsynced)"),
+        text.contains("Queue: 2 total (1 synced, 1 unsynced)"),
         "{text}"
     );
     Ok(())
@@ -307,7 +307,7 @@ fn resync_resets_synced_rows() -> Result<(), Box<dyn std::error::Error>> {
         &["--once"],
     )?;
     let out = fx.run(&Recorder::default(), "resync", &[])?;
-    assert_eq!(out, "Reset sync state for 1 events\n");
+    assert_eq!(out, "Reset sync state for 2 events\n");
     assert_eq!(fx.status()?["queue"]["synced_events"], 0);
     assert!(Path::new(&fx.dir.path().join("tokonomi.sqlite")).exists());
     Ok(())
