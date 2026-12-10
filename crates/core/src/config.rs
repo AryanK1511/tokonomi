@@ -384,9 +384,46 @@ impl HubConfig {
     }
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn project_matches_pattern(project: &str, raw_pattern: &str) -> bool {
+    let pat = raw_pattern.trim();
+    if pat.is_empty() {
+        return false;
+    }
+    if project.eq_ignore_ascii_case(pat) {
+        return true;
+    }
+    if let Some(prefix) = pat.strip_suffix('*').filter(|_| pat.ends_with("/*")) {
+        return starts_with_ignore_ascii_case(project, prefix);
+    }
+    starts_with_ignore_ascii_case(project, pat) && project.as_bytes().get(pat.len()) == Some(&b'/')
+}
+
+fn matches_any_pattern(project: Option<&str>, patterns: &[String]) -> bool {
+    let Some(project) = project.filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    patterns
+        .iter()
+        .any(|pat| project_matches_pattern(project, pat))
+}
+
 impl CollectionPolicy {
     pub fn allows_tool(&self, tool: Tool) -> bool {
         self.tools.contains(&tool)
+    }
+
+    pub fn allows_project(&self, project: Option<&str>) -> bool {
+        !matches_any_pattern(project, &self.exclude_projects)
+    }
+
+    pub fn allows_trace_project(&self, project: Option<&str>) -> bool {
+        self.allows_project(project) && !matches_any_pattern(project, &self.exclude_trace_projects)
     }
 }
 
@@ -405,5 +442,16 @@ mod tests {
         assert!(parse_server_url("http://[::1]").is_ok());
         assert!(parse_server_url("http://[::1]x").is_err());
         assert_eq!(config.bind_addr(), "[::1]:80");
+    }
+
+    #[test]
+    fn bare_asterisk_without_slash_is_not_treated_as_wildcard() {
+        let policy = CollectionPolicy {
+            exclude_projects: vec!["github.com/org*".to_owned()],
+            ..CollectionPolicy::default()
+        };
+        assert!(policy.allows_project(Some("github.com/org/repo")));
+        assert!(policy.allows_project(Some("github.com/org2")));
+        assert!(!policy.allows_project(Some("github.com/org*")));
     }
 }

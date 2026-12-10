@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -140,6 +140,9 @@ pub fn plan_watch_directories(sources: &SourcesConfig) -> WatchDirectoryPlan {
     WatchDirectoryPlan { watched, missing }
 }
 
+static SIGNAL_TARGETS: OnceLock<Mutex<Vec<Weak<AtomicBool>>>> = OnceLock::new();
+static SIGNAL_HANDLER_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+
 #[derive(Clone, Debug, Default)]
 pub struct ShutdownSignal {
     stopped: Arc<AtomicBool>,
@@ -157,12 +160,42 @@ impl ShutdownSignal {
     pub fn is_triggered(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+
+    pub fn register_os_signals(&self) -> Result<(), WatcherError> {
+        let targets = SIGNAL_TARGETS.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut list) = targets.lock() {
+            list.push(Arc::downgrade(&self.stopped));
+        }
+        let init = SIGNAL_HANDLER_INIT.get_or_init(|| {
+            ctrlc::set_handler(|| {
+                if let Some(targets) = SIGNAL_TARGETS.get() {
+                    if let Ok(mut list) = targets.lock() {
+                        list.retain(|weak| {
+                            if let Some(flag) = weak.upgrade() {
+                                flag.store(true, Ordering::SeqCst);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    }
+                }
+            })
+            .map_err(|err| err.to_string())
+        });
+        if let Err(msg) = init {
+            return Err(WatcherError::Signal(msg.clone()));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Error)]
 pub enum WatcherError {
     #[error("filesystem watcher error: {0}")]
     Notify(String),
+    #[error("signal handler error: {0}")]
+    Signal(String),
 }
 
 pub trait FsWatchBackend: Send {
@@ -463,6 +496,35 @@ mod tests {
         lw.reconcile_watches(&mut active, &mut report, true);
         assert!(!active.contains(&watched));
         assert_eq!(lw.backend.unwatched, vec![watched]);
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_signal_allows_repeated_os_signal_registration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = ShutdownSignal::new();
+        first.register_os_signals()?;
+        drop(first);
+        let second = ShutdownSignal::new();
+        second.register_os_signals()?;
+        assert!(!second.is_triggered());
+
+        #[cfg(unix)]
+        {
+            let pid = std::process::id().to_string();
+            let status = std::process::Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()?;
+            assert!(status.success());
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !second.is_triggered() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                second.is_triggered(),
+                "SIGTERM did not trigger ShutdownSignal"
+            );
+        }
         Ok(())
     }
 }

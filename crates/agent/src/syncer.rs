@@ -6,11 +6,12 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
+use tokonomi_core::config::CollectionPolicy;
 use tokonomi_core::model::UsageEvent;
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::LocalStore;
 
-use crate::auth::{AgentAuthError, AgentEndpoint, HubClient};
+use crate::auth::{AgentAuthError, AgentEndpoint, HubClient, heartbeat_payload};
 
 pub const MAX_INGEST_BATCH: usize = 500;
 pub const BACKOFF_MIN_SECS: u64 = 1;
@@ -103,6 +104,35 @@ pub struct EventSyncer {
     next_retry_at: Option<Instant>,
 }
 
+fn collect_allowed_batch<F>(
+    store: &LocalStore,
+    policy: &CollectionPolicy,
+    project_of: &mut F,
+) -> Result<Vec<UsageEvent>, SyncError>
+where
+    F: FnMut(&UsageEvent) -> Option<String>,
+{
+    let fetch_limit = if policy.exclude_projects.is_empty() {
+        MAX_INGEST_BATCH
+    } else {
+        usize::MAX
+    };
+    let rows = store.fetch_unsent_batch_for_tools(fetch_limit, &policy.tools)?;
+    let mut allowed = Vec::new();
+    for mut event in rows {
+        if let Some(project) = project_of(&event) {
+            event.project = Some(project);
+        }
+        if policy.allows_project(event.project.as_deref()) {
+            allowed.push(event);
+            if allowed.len() == MAX_INGEST_BATCH {
+                break;
+            }
+        }
+    }
+    Ok(allowed)
+}
+
 impl EventSyncer {
     pub fn new() -> Self {
         Self::default()
@@ -150,21 +180,15 @@ impl EventSyncer {
         let mut events_synced = 0u64;
         loop {
             let (endpoint, body, event_ids) = if let Some(policy) = client.policy() {
-                let mut batch =
-                    store.fetch_unsent_batch_for_tools(MAX_INGEST_BATCH, &policy.tools)?;
+                let batch = collect_allowed_batch(store, policy, &mut project_of)?;
                 if batch.is_empty() {
                     break;
-                }
-                for event in &mut batch {
-                    if let Some(project) = project_of(event) {
-                        event.project = Some(project);
-                    }
                 }
                 let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
                 let body = serde_json::to_string(&json!({ "events": batch }))?;
                 (AgentEndpoint::Ingest, body, ids)
             } else {
-                (AgentEndpoint::Heartbeat, "{}".to_owned(), Vec::new())
+                (AgentEndpoint::Heartbeat, heartbeat_payload(), Vec::new())
             };
             match client.post(endpoint, &body) {
                 Ok(resp) if resp.status == 200 => {

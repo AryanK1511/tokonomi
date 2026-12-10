@@ -1,12 +1,14 @@
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, params};
+use serde_json::Value;
 use thiserror::Error;
 use tokonomi_core::model::{ParseWarning, Tool};
+use tokonomi_core::parsers::claude::is_claude_subagent_path;
 use tokonomi_core::redact::redact_with_policy;
 use tokonomi_core::trace::{
     encode_chunk, export_antigravity_rows, should_flush_tail, split_jsonl_chunks, throttle_delay_us,
@@ -87,6 +89,73 @@ fn rows_after(
     rows.collect()
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct JsonlSourceMetadata {
+    pub session_id: Option<String>,
+    pub parent_session_id: Option<String>,
+    pub cwd: Option<String>,
+}
+
+fn non_empty_json_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMetadata {
+    let mut meta = JsonlSourceMetadata::default();
+    if tool == Tool::ClaudeCode && is_claude_subagent_path(path) {
+        meta.parent_session_id = path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return meta;
+    };
+    let reader = BufReader::new(file);
+    for line in reader.lines().take(256).flatten() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        match tool {
+            Tool::ClaudeCode => {
+                if meta.cwd.is_none() {
+                    meta.cwd = non_empty_json_str(val.get("cwd"));
+                }
+                if meta.session_id.is_none() {
+                    meta.session_id = non_empty_json_str(val.get("sessionId"));
+                }
+                if meta.cwd.is_some() && meta.session_id.is_some() {
+                    break;
+                }
+            }
+            Tool::Codex => {
+                if val.get("type").and_then(Value::as_str) == Some("session_meta") {
+                    if let Some(payload) = val.get("payload") {
+                        meta.session_id = non_empty_json_str(payload.get("id"))
+                            .or_else(|| non_empty_json_str(payload.get("session_id")));
+                        meta.parent_session_id =
+                            non_empty_json_str(payload.get("parent_thread_id"));
+                        meta.cwd = non_empty_json_str(payload.get("cwd"));
+                        break;
+                    }
+                }
+            }
+            Tool::Antigravity => break,
+        }
+    }
+    meta
+}
+
 #[derive(Debug)]
 pub struct TraceShipper {
     started: Instant,
@@ -101,27 +170,28 @@ impl TraceShipper {
         }
     }
 
-    fn allowed(client: &HubClient, tool: Tool) -> bool {
+    fn allowed(client: &HubClient, tool: Tool, project: Option<&str>) -> bool {
         client
             .policy()
-            .is_some_and(|p| p.traces && p.allows_tool(tool))
+            .is_some_and(|p| p.traces && p.allows_tool(tool) && p.allows_trace_project(project))
     }
 
     #[expect(
         clippy::too_many_arguments,
         reason = "explicit store, client, clock and sleeper keep the shipper deterministic in tests"
     )]
-    pub fn ship_jsonl_file(
+    pub fn ship_jsonl_file_for_project(
         &mut self,
         store: &mut LocalStore,
         client: &mut HubClient,
         tool: Tool,
         path: &Path,
+        project: Option<&str>,
         backfill: bool,
         now_wall: Timestamp,
         sleep: &mut dyn FnMut(Duration),
     ) -> Result<ShipOutcome, TraceShipError> {
-        if !Self::allowed(client, tool) {
+        if !Self::allowed(client, tool, project) {
             return Ok(ShipOutcome::default());
         }
         let source_path = path.to_string_lossy().into_owned();
@@ -167,16 +237,21 @@ impl TraceShipper {
         Ok(outcome)
     }
 
-    pub fn ship_antigravity_db(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit store, client, clock and sleeper keep the shipper deterministic in tests"
+    )]
+    pub fn ship_antigravity_db_for_project(
         &mut self,
         store: &mut LocalStore,
         client: &mut HubClient,
         db_path: &Path,
+        project: Option<&str>,
         backfill: bool,
         now_wall: Timestamp,
         sleep: &mut dyn FnMut(Duration),
     ) -> Result<ShipOutcome, TraceShipError> {
-        if !Self::allowed(client, Tool::Antigravity) {
+        if !Self::allowed(client, Tool::Antigravity, project) {
             return Ok(ShipOutcome::default());
         }
         let source_path = db_path.to_string_lossy().into_owned();
@@ -229,6 +304,37 @@ impl TraceShipper {
             store.put_trace_cursor(&cursor)?;
         }
         Ok(outcome)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit store, client, clock and sleeper keep the shipper deterministic in tests"
+    )]
+    pub fn ship_jsonl_file(
+        &mut self,
+        store: &mut LocalStore,
+        client: &mut HubClient,
+        tool: Tool,
+        path: &Path,
+        backfill: bool,
+        now_wall: Timestamp,
+        sleep: &mut dyn FnMut(Duration),
+    ) -> Result<ShipOutcome, TraceShipError> {
+        self.ship_jsonl_file_for_project(store, client, tool, path, None, backfill, now_wall, sleep)
+    }
+
+    pub fn ship_antigravity_db(
+        &mut self,
+        store: &mut LocalStore,
+        client: &mut HubClient,
+        db_path: &Path,
+        backfill: bool,
+        now_wall: Timestamp,
+        sleep: &mut dyn FnMut(Duration),
+    ) -> Result<ShipOutcome, TraceShipError> {
+        self.ship_antigravity_db_for_project(
+            store, client, db_path, None, backfill, now_wall, sleep,
+        )
     }
 
     #[expect(
@@ -397,6 +503,63 @@ mod tests {
         )?;
         assert_eq!(out.chunks_uploaded, 1);
         assert!(sleeps.is_empty(), "{sleeps:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn extract_jsonl_source_metadata_handles_claude_codex_subagents_and_missing_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+
+        let claude = dir.path().join("sess-1.jsonl");
+        std::fs::write(
+            &claude,
+            "\nnot-json\n{\"type\":\"user\",\"sessionId\":\"s-1\"}\n{\"type\":\"assistant\",\"cwd\":\"/work/app\"}\n",
+        )?;
+        assert_eq!(
+            extract_jsonl_source_metadata(Tool::ClaudeCode, &claude),
+            JsonlSourceMetadata {
+                session_id: Some("s-1".to_owned()),
+                parent_session_id: None,
+                cwd: Some("/work/app".to_owned()),
+            }
+        );
+
+        let sub_dir = dir.path().join("parent-sess/subagents");
+        std::fs::create_dir_all(&sub_dir)?;
+        let sub_file = sub_dir.join("agent-1.jsonl");
+        std::fs::write(&sub_file, "{\"type\":\"user\",\"message\":{}}\n")?;
+        assert_eq!(
+            extract_jsonl_source_metadata(Tool::ClaudeCode, &sub_file),
+            JsonlSourceMetadata {
+                session_id: None,
+                parent_session_id: Some("parent-sess".to_owned()),
+                cwd: None,
+            }
+        );
+
+        let codex = dir.path().join("rollout.jsonl");
+        std::fs::write(
+            &codex,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"cx-1\",\"parent_thread_id\":\"cx-parent\",\"cwd\":\"/work/cx\"}}\n",
+        )?;
+        assert_eq!(
+            extract_jsonl_source_metadata(Tool::Codex, &codex),
+            JsonlSourceMetadata {
+                session_id: Some("cx-1".to_owned()),
+                parent_session_id: Some("cx-parent".to_owned()),
+                cwd: Some("/work/cx".to_owned()),
+            }
+        );
+
+        assert_eq!(
+            extract_jsonl_source_metadata(Tool::Antigravity, &codex),
+            JsonlSourceMetadata::default()
+        );
+        assert_eq!(
+            extract_jsonl_source_metadata(Tool::ClaudeCode, &dir.path().join("missing.jsonl")),
+            JsonlSourceMetadata::default()
+        );
         Ok(())
     }
 }

@@ -625,6 +625,14 @@ fn run_agent(args: &[String]) -> Result<String, CliError> {
     )
 }
 
+#[cfg(feature = "hub")]
+pub fn run_hub_with(
+    args: &[String],
+    installer: &dyn tokonomi_agent::service::ServiceInstaller,
+) -> Result<String, CliError> {
+    crate::hub_cmd::run_hub_with(args, installer)
+}
+
 pub fn run_agent_with(
     args: &[String],
     transport: crate::agent_cmd::TransportFactory<'_>,
@@ -727,7 +735,7 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local`, `agent`, or `pricing`)".to_owned(),
+            "missing subcommand (expected `local`, `agent`, `pricing`, or `hub`)".to_owned(),
         ));
     };
 
@@ -738,11 +746,11 @@ where
         #[cfg(feature = "hub")]
         "hub" => crate::hub_cmd::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`tokonomi hub token create`, `tokonomi hub machine revoke <id>`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local`, `agent`, or `pricing`)"
+            "unknown subcommand `{other}` (expected `local`, `agent`, `pricing`, or `hub`)"
         ))),
     }
 }

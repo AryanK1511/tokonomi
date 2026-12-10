@@ -7,6 +7,8 @@ use thiserror::Error;
 
 pub const LAUNCHD_LABEL: &str = "sh.tokonomi.agent";
 pub const SYSTEMD_UNIT_NAME: &str = "tokonomi-agent.service";
+pub const HUB_LAUNCHD_LABEL: &str = "sh.tokonomi.hub";
+pub const HUB_SYSTEMD_UNIT_NAME: &str = "tokonomi-hub.service";
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ServicePlatform {
@@ -31,6 +33,14 @@ pub struct ServiceSpec {
     pub binary_path: PathBuf,
     pub config_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
+    pub log_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HubServiceSpec {
+    pub binary_path: PathBuf,
+    pub config_path: Option<PathBuf>,
+    pub db_path: Option<PathBuf>,
     pub log_dir: PathBuf,
 }
 
@@ -102,10 +112,40 @@ fn build_program_args(spec: &ServiceSpec) -> Vec<String> {
     args
 }
 
-pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
-    let args = build_program_args(spec);
-    let stdout_log = spec.log_dir.join("agent.stdout.log");
-    let stderr_log = spec.log_dir.join("agent.stderr.log");
+pub fn default_hub_service_path(platform: ServicePlatform, home_dir: &Path) -> PathBuf {
+    match platform {
+        ServicePlatform::MacOsLaunchd => home_dir
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{HUB_LAUNCHD_LABEL}.plist")),
+        ServicePlatform::LinuxSystemdUser => home_dir
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join(HUB_SYSTEMD_UNIT_NAME),
+    }
+}
+
+fn build_hub_program_args(spec: &HubServiceSpec) -> Vec<String> {
+    let mut args = vec![
+        spec.binary_path.to_string_lossy().into_owned(),
+        "hub".to_owned(),
+        "serve".to_owned(),
+    ];
+    if let Some(ref cfg) = spec.config_path {
+        args.push("--config".to_owned());
+        args.push(cfg.to_string_lossy().into_owned());
+    }
+    if let Some(ref db) = spec.db_path {
+        args.push("--db".to_owned());
+        args.push(db.to_string_lossy().into_owned());
+    }
+    args
+}
+
+fn render_plist(label: &str, args: &[String], log_dir: &Path, log_prefix: &str) -> String {
+    let stdout_log = log_dir.join(format!("{log_prefix}.stdout.log"));
+    let stderr_log = log_dir.join(format!("{log_prefix}.stderr.log"));
 
     let mut out = String::new();
     let _ = writeln!(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
@@ -116,10 +156,10 @@ pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
     let _ = writeln!(out, "<plist version=\"1.0\">");
     let _ = writeln!(out, "<dict>");
     let _ = writeln!(out, "  <key>Label</key>");
-    let _ = writeln!(out, "  <string>{LAUNCHD_LABEL}</string>");
+    let _ = writeln!(out, "  <string>{label}</string>");
     let _ = writeln!(out, "  <key>ProgramArguments</key>");
     let _ = writeln!(out, "  <array>");
-    for arg in &args {
+    for arg in args {
         let _ = writeln!(out, "    <string>{}</string>", xml_escape(arg));
     }
     let _ = writeln!(out, "  </array>");
@@ -144,16 +184,13 @@ pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
     out
 }
 
-pub fn render_systemd_unit(spec: &ServiceSpec) -> String {
-    let args: Vec<String> = build_program_args(spec)
-        .into_iter()
-        .map(|a| systemd_escape_arg(&a))
-        .collect();
-    let exec_start = args.join(" ");
+fn render_unit(description: &str, args: Vec<String>) -> String {
+    let escaped: Vec<String> = args.into_iter().map(|a| systemd_escape_arg(&a)).collect();
+    let exec_start = escaped.join(" ");
 
     let mut out = String::new();
     let _ = writeln!(out, "[Unit]");
-    let _ = writeln!(out, "Description=Tokonomi Usage Agent");
+    let _ = writeln!(out, "Description={description}");
     let _ = writeln!(out, "After=network-online.target");
     let _ = writeln!(out);
     let _ = writeln!(out, "[Service]");
@@ -167,12 +204,46 @@ pub fn render_systemd_unit(spec: &ServiceSpec) -> String {
     out
 }
 
+pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
+    render_plist(
+        LAUNCHD_LABEL,
+        &build_program_args(spec),
+        &spec.log_dir,
+        "agent",
+    )
+}
+
+pub fn render_systemd_unit(spec: &ServiceSpec) -> String {
+    render_unit("Tokonomi Usage Agent", build_program_args(spec))
+}
+
+pub fn render_hub_launchd_plist(spec: &HubServiceSpec) -> String {
+    render_plist(
+        HUB_LAUNCHD_LABEL,
+        &build_hub_program_args(spec),
+        &spec.log_dir,
+        "hub",
+    )
+}
+
+pub fn render_hub_systemd_unit(spec: &HubServiceSpec) -> String {
+    render_unit("Tokonomi Hub Server", build_hub_program_args(spec))
+}
+
 pub trait ServiceInstaller: Send + Sync {
     fn install(
         &self,
         platform: ServicePlatform,
         spec: &ServiceSpec,
     ) -> Result<PathBuf, ServiceError>;
+
+    fn install_hub(
+        &self,
+        _platform: ServicePlatform,
+        _spec: &HubServiceSpec,
+    ) -> Result<PathBuf, ServiceError> {
+        Err(ServiceError::UnsupportedPlatform)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -192,24 +263,19 @@ impl OsServiceInstaller {
             id_bin: "id".to_owned(),
         }
     }
-}
 
-impl ServiceInstaller for OsServiceInstaller {
-    fn install(
+    fn install_unit(
         &self,
         platform: ServicePlatform,
-        spec: &ServiceSpec,
+        service_path: PathBuf,
+        systemd_unit_name: &str,
+        log_dir: &Path,
+        content: String,
     ) -> Result<PathBuf, ServiceError> {
-        fs::create_dir_all(&spec.log_dir)?;
-        let service_path = default_service_path(platform, &self.home_dir);
+        fs::create_dir_all(log_dir)?;
         if let Some(parent) = service_path.parent() {
             fs::create_dir_all(parent)?;
         }
-
-        let content = match platform {
-            ServicePlatform::MacOsLaunchd => render_launchd_plist(spec),
-            ServicePlatform::LinuxSystemdUser => render_systemd_unit(spec),
-        };
         fs::write(&service_path, content)?;
 
         match platform {
@@ -245,7 +311,7 @@ impl ServiceInstaller for OsServiceInstaller {
                     )));
                 }
                 let enable = Command::new(&self.systemctl_bin)
-                    .args(["--user", "enable", "--now", SYSTEMD_UNIT_NAME])
+                    .args(["--user", "enable", "--now", systemd_unit_name])
                     .output()?;
                 if !enable.status.success() {
                     let stderr = String::from_utf8_lossy(&enable.stderr);
@@ -258,6 +324,46 @@ impl ServiceInstaller for OsServiceInstaller {
         }
 
         Ok(service_path)
+    }
+}
+
+impl ServiceInstaller for OsServiceInstaller {
+    fn install(
+        &self,
+        platform: ServicePlatform,
+        spec: &ServiceSpec,
+    ) -> Result<PathBuf, ServiceError> {
+        let service_path = default_service_path(platform, &self.home_dir);
+        let content = match platform {
+            ServicePlatform::MacOsLaunchd => render_launchd_plist(spec),
+            ServicePlatform::LinuxSystemdUser => render_systemd_unit(spec),
+        };
+        self.install_unit(
+            platform,
+            service_path,
+            SYSTEMD_UNIT_NAME,
+            &spec.log_dir,
+            content,
+        )
+    }
+
+    fn install_hub(
+        &self,
+        platform: ServicePlatform,
+        spec: &HubServiceSpec,
+    ) -> Result<PathBuf, ServiceError> {
+        let service_path = default_hub_service_path(platform, &self.home_dir);
+        let content = match platform {
+            ServicePlatform::MacOsLaunchd => render_hub_launchd_plist(spec),
+            ServicePlatform::LinuxSystemdUser => render_hub_systemd_unit(spec),
+        };
+        self.install_unit(
+            platform,
+            service_path,
+            HUB_SYSTEMD_UNIT_NAME,
+            &spec.log_dir,
+            content,
+        )
     }
 }
 
@@ -286,6 +392,35 @@ mod tests {
         let unit = render_systemd_unit(&minimal);
         assert!(unit.contains("ExecStart=/usr/bin/tokonomi agent run\n"));
         assert!(ServicePlatform::current().is_some());
+
+        let minimal_hub = HubServiceSpec {
+            binary_path: PathBuf::from("/usr/bin/tokonomi"),
+            config_path: None,
+            db_path: None,
+            log_dir: PathBuf::from("/tmp/logs"),
+        };
+        let hub_plist = render_hub_launchd_plist(&minimal_hub);
+        assert!(hub_plist.contains(HUB_LAUNCHD_LABEL));
+        assert!(!hub_plist.contains("--config"));
+        assert!(!hub_plist.contains("--db"));
+        let hub_unit = render_hub_systemd_unit(&minimal_hub);
+        assert!(hub_unit.contains("ExecStart=/usr/bin/tokonomi hub serve\n"));
+        assert!(hub_unit.contains("Description=Tokonomi Hub Server\n"));
+
+        struct AgentOnlyInstaller;
+        impl ServiceInstaller for AgentOnlyInstaller {
+            fn install(
+                &self,
+                _platform: ServicePlatform,
+                _spec: &ServiceSpec,
+            ) -> Result<PathBuf, ServiceError> {
+                Ok(PathBuf::from("/tmp/agent"))
+            }
+        }
+        assert!(matches!(
+            AgentOnlyInstaller.install_hub(ServicePlatform::MacOsLaunchd, &minimal_hub),
+            Err(ServiceError::UnsupportedPlatform)
+        ));
     }
 
     #[cfg(unix)]

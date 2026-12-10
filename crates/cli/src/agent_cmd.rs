@@ -8,13 +8,13 @@ use tokonomi_agent::lifecycle::collect_agent_status;
 use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
 use tokonomi_agent::service::{ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_agent::syncer::{EventSyncer, SyncOutcome, SystemJitterRng};
-use tokonomi_agent::trace_shipper::TraceShipper;
+use tokonomi_agent::trace_shipper::{TraceShipper, extract_jsonl_source_metadata, session_id_for};
 use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
 };
 use tokonomi_core::model::Tool;
 use tokonomi_core::parsers::codex::is_codex_archived_path;
-use tokonomi_store::store::LocalStore;
+use tokonomi_store::store::{LocalStore, QueryFilter};
 
 use crate::cli::{CliError, next_value};
 use crate::config::{
@@ -131,13 +131,55 @@ impl AgentRunContext {
         }
     }
 
+    fn hydrate_tracker(&mut self) {
+        if let Ok(events) = self.store.query_events(&QueryFilter::default()) {
+            for event in &events {
+                if self.tracker.get(&event.session_id).is_none() {
+                    let _ = self.tracker.resolve_for_session(
+                        &event.session_id,
+                        event.parent_session_id.as_deref(),
+                        event.project.as_deref().map(Path::new),
+                        &mut self.resolver,
+                    );
+                }
+            }
+        }
+    }
+
+    fn resolve_jsonl_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
+        let session_id = session_id_for(tool, path);
+        if let Some(project) = self.tracker.get(&session_id) {
+            return Some(project.to_owned());
+        }
+        let meta = extract_jsonl_source_metadata(tool, path);
+        let parent = meta
+            .parent_session_id
+            .as_deref()
+            .or(meta.session_id.as_deref());
+        if let Some(project) = self.tracker.resolve_for_session(
+            &session_id,
+            parent,
+            meta.cwd.as_deref().map(Path::new),
+            &mut self.resolver,
+        ) {
+            return Some(project);
+        }
+        if let Some(ref sid) = meta.session_id {
+            if let Some(project) = self.tracker.get(sid) {
+                let owned = project.to_owned();
+                self.tracker
+                    .record_session_project(&session_id, owned.clone());
+                return Some(owned);
+            }
+        }
+        None
+    }
+
     fn ship(&mut self, backfill: bool) {
-        let Some(client) = self.client.as_mut() else {
+        let Some(policy) = self.client.as_ref().and_then(HubClient::policy).cloned() else {
             return;
         };
-        let Some(policy) = client.policy().cloned() else {
-            return;
-        };
+        self.hydrate_tracker();
         let sources = filter_sources_by_policy(&self.sources, &policy);
         let now = Timestamp::now();
         let mut jsonl = Vec::new();
@@ -152,11 +194,16 @@ impl AgentRunContext {
             }
         }
         for (tool, path) in jsonl {
-            if let Ok(out) = self.shipper.ship_jsonl_file(
+            let project = self.resolve_jsonl_project(tool, &path);
+            let Some(client) = self.client.as_mut() else {
+                return;
+            };
+            if let Ok(out) = self.shipper.ship_jsonl_file_for_project(
                 &mut self.store,
                 client,
                 tool,
                 &path,
+                project.as_deref(),
                 backfill,
                 now,
                 &mut self.sleep,
@@ -175,10 +222,16 @@ impl AgentRunContext {
                 {
                     continue;
                 }
-                if let Ok(out) = self.shipper.ship_antigravity_db(
+                let session_id = session_id_for(Tool::Antigravity, &db);
+                let project = self.tracker.get(&session_id).map(str::to_owned);
+                let Some(client) = self.client.as_mut() else {
+                    return;
+                };
+                if let Ok(out) = self.shipper.ship_antigravity_db_for_project(
                     &mut self.store,
                     client,
                     &db,
+                    project.as_deref(),
                     backfill,
                     now,
                     &mut self.sleep,
@@ -261,8 +314,12 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         env.config.watcher,
         Duration::from_millis(50),
     );
+    let shutdown = ShutdownSignal::new();
+    shutdown
+        .register_os_signals()
+        .map_err(|e| CliError::Args(e.to_string()))?;
     let report = watcher
-        .run(&ShutdownSignal::new(), |reason| {
+        .run(&shutdown, |reason| {
             let _ = ctx.handle_reason(&reason);
         })
         .map_err(|e| CliError::Args(e.to_string()))?;
@@ -495,6 +552,112 @@ mod tests {
         assert_eq!(ctx.store.count_events()?, 0);
         assert_eq!(ctx.handle_reason(&RescanReason::Periodic)?, 1);
         assert_eq!(ctx.events_synced, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn ship_blocks_codex_and_antigravity_sources_for_trace_excluded_projects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct ExcludePolicy;
+        impl HubTransport for ExcludePolicy {
+            fn post(&self, _u: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
+                Ok(HubResponse {
+                    status: 200,
+                    body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":["/blocked/codex","/blocked/ag"],"redaction":{"enabled":true,"extra_patterns":[]}}}"#.to_owned(),
+                })
+            }
+            fn post_bytes(
+                &self,
+                url: &str,
+                bearer: Option<&str>,
+                _h: &[(&str, String)],
+                _b: &[u8],
+            ) -> Result<HubResponse, String> {
+                self.post(url, bearer, "")
+            }
+        }
+
+        let dir = tempfile::TempDir::new()?;
+        let codex_dir = dir.path().join("codex");
+        let ag_dir = dir.path().join("ag");
+        std::fs::create_dir_all(&codex_dir)?;
+        std::fs::create_dir_all(&ag_dir)?;
+
+        let codex_file = codex_dir
+            .join("rollout-2026-12-09T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl");
+        std::fs::write(
+            &codex_file,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"cwd\":\"/blocked/codex\"}}\n",
+        )?;
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3_600);
+        std::fs::File::options()
+            .write(true)
+            .open(&codex_file)?
+            .set_modified(hour_ago)?;
+
+        let ag_db = ag_dir.join("ag-sess.db");
+        let conn = rusqlite::Connection::open(&ag_db)?;
+        conn.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
+             INSERT INTO steps VALUES (1, x'0801');",
+        )?;
+        drop(conn);
+
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".to_owned(),
+            machine_id: "m".to_owned(),
+            machine_secret: "tks_1".to_owned(),
+        };
+        let mut client = HubClient::new(creds, Box::new(ExcludePolicy), false)?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+
+        let mut store = LocalStore::open_in_memory()?;
+        store.upsert_event(&tokonomi_core::model::UsageEvent {
+            event_id: "ag-e1".to_owned(),
+            tool: Tool::Antigravity,
+            model: "gemini".to_owned(),
+            session_id: "ag-sess".to_owned(),
+            is_subagent: false,
+            subagent_id: None,
+            timestamp: Timestamp::UNIX_EPOCH,
+            tokens: tokonomi_core::model::TokenCounts {
+                input_tokens: 10,
+                ..tokonomi_core::model::TokenCounts::default()
+            },
+            project: Some("/blocked/ag".to_owned()),
+            parent_session_id: None,
+        })?;
+        // Mark synced so tracker only learns it via hydrate_tracker().
+        store.mark_synced(&["ag-e1".to_owned()], Timestamp::UNIX_EPOCH)?;
+
+        let mut ctx = AgentRunContext {
+            store,
+            sources: SourcesConfig {
+                claude_projects_dir: None,
+                codex_sessions_dir: Some(codex_dir),
+                antigravity_dirs: vec![ag_dir],
+            },
+            client: Some(client),
+            syncer: EventSyncer::new(),
+            shipper: TraceShipper::new(Instant::now()),
+            resolver: ProjectResolver::new(None),
+            tracker: SessionProjectTracker::new(),
+            sleep: Box::new(|_| {}),
+            events_synced: 0,
+            chunks_uploaded: 0,
+        };
+        ctx.ship(false);
+        assert_eq!(ctx.chunks_uploaded, 0);
+        assert!(
+            ctx.store
+                .get_trace_cursor(&codex_file.to_string_lossy())?
+                .is_none()
+        );
+        assert!(
+            ctx.store
+                .get_trace_cursor(&ag_db.to_string_lossy())?
+                .is_none()
+        );
         Ok(())
     }
 }

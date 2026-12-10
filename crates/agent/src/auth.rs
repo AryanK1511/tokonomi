@@ -185,6 +185,15 @@ fn write_credentials(path: &Path, credentials: &Credentials) -> Result<(), Agent
     result.map_err(io)
 }
 
+pub fn heartbeat_payload() -> String {
+    json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "agent_version": env!("CARGO_PKG_VERSION"),
+    })
+    .to_string()
+}
+
 pub fn enroll(
     transport: &dyn HubTransport,
     opts: &EnrollOptions<'_>,
@@ -195,7 +204,14 @@ pub fn enroll(
             opts.credentials_path.to_path_buf(),
         ));
     }
-    let body = json!({ "join_token": opts.join_token, "hostname": opts.hostname }).to_string();
+    let body = json!({
+        "join_token": opts.join_token,
+        "hostname": opts.hostname,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "agent_version": env!("CARGO_PKG_VERSION"),
+    })
+    .to_string();
     let response = transport
         .post(&endpoint_url(opts.hub_url, ENROLL_PATH), None, &body)
         .map_err(AgentAuthError::Transport)?;
