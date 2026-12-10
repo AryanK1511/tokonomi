@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use diesel::connection::SimpleConnection;
 use diesel::migration::{Migration, MigrationSource};
 use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Nullable, Text};
+use diesel::sql_types::{BigInt, Bool, Nullable, Text};
 use diesel::sqlite::{Sqlite, SqliteConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use jiff::Timestamp;
@@ -29,8 +29,8 @@ use crate::{
 const BUSY_TIMEOUT_MS: u64 = 5_000;
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
-#[derive(Queryable, Selectable, Insertable, AsChangeset)]
-#[diesel(table_name = hub_usage_events, primary_key(machine_id, event_id), treat_none_as_null = true)]
+#[derive(Queryable, QueryableByName, Selectable)]
+#[diesel(table_name = hub_usage_events)]
 #[diesel(check_for_backend(Sqlite))]
 struct HubEventRow {
     machine_id: String,
@@ -137,7 +137,16 @@ struct HitRow {
 
 pub struct HubStore {
     conn: Mutex<SqliteConnection>,
+    usage_table: &'static str,
 }
+
+const LEGACY_USAGE_TABLE: &str = "hub_usage_events";
+const UNIFIED_USAGE_TABLE: &str = "usage_events";
+const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
+
+const EVENT_COLUMNS: &str = "machine_id, event_id, tool, model, session_id, is_subagent, \
+    subagent_id, project, parent_session_id, timestamp_us, day_utc, input_tokens, output_tokens, \
+    thinking_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens";
 
 impl fmt::Debug for HubStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -506,16 +515,16 @@ INSERT INTO sessions (machine_id, tool, session_id, project, parent_session_id, 
     first_event_us, last_event_us, event_count, input_tokens, output_tokens, thinking_tokens,
     cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
 SELECT e.machine_id, e.tool, e.session_id,
-    (SELECT p.project FROM hub_usage_events p
+    (SELECT p.project FROM {usage} p
       WHERE p.machine_id = e.machine_id AND p.tool = e.tool AND p.session_id = e.session_id
         AND p.project <> '' ORDER BY p.timestamp_us, p.event_id LIMIT 1),
-    (SELECT p.parent_session_id FROM hub_usage_events p
+    (SELECT p.parent_session_id FROM {usage} p
       WHERE p.machine_id = e.machine_id AND p.tool = e.tool AND p.session_id = e.session_id
         AND p.parent_session_id <> '' ORDER BY p.timestamp_us, p.event_id LIMIT 1),
     MAX(e.is_subagent), MIN(e.timestamp_us), MAX(e.timestamp_us), COUNT(*),
     SUM(e.input_tokens), SUM(e.output_tokens), SUM(e.thinking_tokens),
     SUM(e.cache_read_tokens), SUM(e.cache_write_5m_tokens), SUM(e.cache_write_1h_tokens)
-FROM hub_usage_events e
+FROM {usage} e
 WHERE e.machine_id = ?1 AND e.tool = ?2 AND e.session_id = ?3
 GROUP BY e.machine_id, e.tool, e.session_id
 ON CONFLICT (machine_id, tool, session_id) DO UPDATE SET
@@ -661,7 +670,99 @@ impl HubStore {
         migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            usage_table: LEGACY_USAGE_TABLE,
         })
+    }
+
+    /// Opens a unified `tokonomi.sqlite` whose schema was already migrated by `tokonomi-store`.
+    pub fn open_unified(path: &Path) -> Result<Self, HubStoreError> {
+        let url = path.to_str().ok_or_else(|| {
+            HubStoreError::Database(format!("path is not valid UTF-8: {}", path.display()))
+        })?;
+        let mut conn = SqliteConnection::establish(url)?;
+        conn.batch_execute(&format!(
+            "PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;"
+        ))?;
+        let applied = conn.applied_migrations().map_err(migration_error)?;
+        if !applied
+            .iter()
+            .any(|v| v.to_string() == UNIFIED_SCHEMA_VERSION)
+        {
+            return Err(HubStoreError::Migration(format!(
+                "{} is not a unified Tokonomi Store",
+                path.display()
+            )));
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+            usage_table: UNIFIED_USAGE_TABLE,
+        })
+    }
+
+    pub fn data_version(&self) -> Result<i64, HubStoreError> {
+        self.pragma_int("SELECT data_version AS value FROM pragma_data_version()")
+    }
+
+    fn refresh_session_sql(&self) -> String {
+        REFRESH_SESSION_SQL.replace("{usage}", self.usage_table)
+    }
+
+    fn load_event(
+        &self,
+        conn: &mut SqliteConnection,
+        machine_id: &str,
+        event_id: &str,
+    ) -> Result<Option<HubEventRow>, HubStoreError> {
+        Ok(diesel::sql_query(format!(
+            "SELECT {EVENT_COLUMNS} FROM {} WHERE machine_id = ?1 AND event_id = ?2",
+            self.usage_table
+        ))
+        .bind::<Text, _>(machine_id)
+        .bind::<Text, _>(event_id)
+        .get_result(conn)
+        .optional()?)
+    }
+
+    fn upsert_event_row(
+        &self,
+        conn: &mut SqliteConnection,
+        row: &HubEventRow,
+    ) -> Result<(), HubStoreError> {
+        diesel::sql_query(format!(
+            "INSERT INTO {} ({EVENT_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT (machine_id, event_id) DO UPDATE SET
+                tool = excluded.tool, model = excluded.model, session_id = excluded.session_id,
+                is_subagent = excluded.is_subagent, subagent_id = excluded.subagent_id,
+                project = excluded.project, parent_session_id = excluded.parent_session_id,
+                timestamp_us = excluded.timestamp_us, day_utc = excluded.day_utc,
+                input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+                thinking_tokens = excluded.thinking_tokens,
+                cache_read_tokens = excluded.cache_read_tokens,
+                cache_write_5m_tokens = excluded.cache_write_5m_tokens,
+                cache_write_1h_tokens = excluded.cache_write_1h_tokens",
+            self.usage_table
+        ))
+        .bind::<Text, _>(&row.machine_id)
+        .bind::<Text, _>(&row.event_id)
+        .bind::<Text, _>(&row.tool)
+        .bind::<Text, _>(&row.model)
+        .bind::<Text, _>(&row.session_id)
+        .bind::<Bool, _>(row.is_subagent)
+        .bind::<Nullable<Text>, _>(&row.subagent_id)
+        .bind::<Nullable<Text>, _>(&row.project)
+        .bind::<Nullable<Text>, _>(&row.parent_session_id)
+        .bind::<BigInt, _>(row.timestamp_us)
+        .bind::<Text, _>(&row.day_utc)
+        .bind::<BigInt, _>(row.input_tokens)
+        .bind::<BigInt, _>(row.output_tokens)
+        .bind::<BigInt, _>(row.thinking_tokens)
+        .bind::<BigInt, _>(row.cache_read_tokens)
+        .bind::<BigInt, _>(row.cache_write_5m_tokens)
+        .bind::<BigInt, _>(row.cache_write_1h_tokens)
+        .execute(conn)?;
+        Ok(())
     }
 
     pub fn connection(&self) -> Result<MutexGuard<'_, SqliteConnection>, HubStoreError> {
@@ -721,17 +822,12 @@ impl HubStore {
         machine_id: &str,
         events: &[UsageEvent],
     ) -> Result<IngestOutcome, HubStoreError> {
-        use hub_usage_events::dsl as hue;
-
+        let refresh_sql = self.refresh_session_sql();
         self.conn()?.immediate_transaction(|conn| {
             let mut outcome = IngestOutcome::default();
             let mut touched = BTreeSet::new();
             for event in events {
-                let existing = hue::hub_usage_events
-                    .find((machine_id, &event.event_id))
-                    .select(HubEventRow::as_select())
-                    .first(conn)
-                    .optional()?;
+                let existing = self.load_event(conn, machine_id, &event.event_id)?;
                 let merged = match existing {
                     Some(row) => {
                         touched.insert((row.tool.clone(), row.session_id.clone()));
@@ -743,16 +839,10 @@ impl HubStore {
                     }
                 };
                 touched.insert((merged.tool.as_str().to_owned(), merged.session_id.clone()));
-                let row = event_to_row(machine_id, &merged);
-                diesel::insert_into(hue::hub_usage_events)
-                    .values(&row)
-                    .on_conflict((hue::machine_id, hue::event_id))
-                    .do_update()
-                    .set(&row)
-                    .execute(conn)?;
+                self.upsert_event_row(conn, &event_to_row(machine_id, &merged))?;
             }
             for (tool, session_id) in &touched {
-                diesel::sql_query(REFRESH_SESSION_SQL)
+                diesel::sql_query(&refresh_sql)
                     .bind::<Text, _>(machine_id)
                     .bind::<Text, _>(tool)
                     .bind::<Text, _>(session_id)
@@ -763,16 +853,13 @@ impl HubStore {
     }
 
     pub fn list_usage_events(&self, machine_id: &str) -> Result<Vec<UsageEvent>, HubStoreError> {
-        use hub_usage_events::dsl as hue;
-
-        hue::hub_usage_events
-            .filter(hue::machine_id.eq(machine_id))
-            .order((hue::timestamp_us.asc(), hue::event_id.asc()))
-            .select(HubEventRow::as_select())
-            .load(&mut *self.conn()?)?
-            .into_iter()
-            .map(row_to_event)
-            .collect()
+        let rows: Vec<HubEventRow> = diesel::sql_query(format!(
+            "SELECT {EVENT_COLUMNS} FROM {} WHERE machine_id = ?1 ORDER BY timestamp_us, event_id",
+            self.usage_table
+        ))
+        .bind::<Text, _>(machine_id)
+        .load(&mut *self.conn()?)?;
+        rows.into_iter().map(row_to_event).collect()
     }
 
     pub fn list_sessions(
@@ -1173,36 +1260,26 @@ impl HubStore {
         &self,
         filter: &UsageQueryFilter,
     ) -> Result<Vec<HubUsageEvent>, HubStoreError> {
-        use hub_usage_events::dsl as hue;
-
-        let mut query = hue::hub_usage_events
-            .order((
-                hue::timestamp_us.asc(),
-                hue::machine_id.asc(),
-                hue::event_id.asc(),
-            ))
-            .select(HubEventRow::as_select())
-            .into_boxed();
-        if let Some(since) = filter.since_us {
-            query = query.filter(hue::timestamp_us.ge(since));
-        }
-        if let Some(until) = filter.until_us {
-            query = query.filter(hue::timestamp_us.le(until));
-        }
-        if let Some(tool) = filter.tool {
-            query = query.filter(hue::tool.eq(tool.as_str().to_owned()));
-        }
-        if let Some(ref machine_id) = filter.machine_id {
-            query = query.filter(hue::machine_id.eq(machine_id.clone()));
-        }
-        match filter.subagents {
-            SubagentFilter::All => {}
-            SubagentFilter::Only => query = query.filter(hue::is_subagent.eq(true)),
-            SubagentFilter::Exclude => query = query.filter(hue::is_subagent.eq(false)),
-        }
-        query
-            .load(&mut *self.conn()?)?
-            .into_iter()
+        let subagent = match filter.subagents {
+            SubagentFilter::All => None,
+            SubagentFilter::Only => Some(true),
+            SubagentFilter::Exclude => Some(false),
+        };
+        let rows: Vec<HubEventRow> = diesel::sql_query(format!(
+            "SELECT {EVENT_COLUMNS} FROM {}
+             WHERE (?1 IS NULL OR timestamp_us >= ?1) AND (?2 IS NULL OR timestamp_us <= ?2)
+                AND (?3 IS NULL OR tool = ?3) AND (?4 IS NULL OR machine_id = ?4)
+                AND (?5 IS NULL OR is_subagent = ?5)
+             ORDER BY timestamp_us, machine_id, event_id",
+            self.usage_table
+        ))
+        .bind::<Nullable<BigInt>, _>(filter.since_us)
+        .bind::<Nullable<BigInt>, _>(filter.until_us)
+        .bind::<Nullable<Text>, _>(filter.tool.map(|t| t.as_str()))
+        .bind::<Nullable<Text>, _>(filter.machine_id.as_deref())
+        .bind::<Nullable<Bool>, _>(subagent)
+        .load(&mut *self.conn()?)?;
+        rows.into_iter()
             .map(|row| {
                 let machine_id = row.machine_id.clone();
                 Ok(HubUsageEvent {
@@ -1278,7 +1355,6 @@ impl HubStore {
         session_id: &str,
         tool: Option<Tool>,
     ) -> Result<Option<SessionDetailRecord>, HubStoreError> {
-        use hub_usage_events::dsl as hue;
         use sessions::dsl as se;
         use trace_chunks::dsl as tc;
 
@@ -1326,13 +1402,20 @@ impl HubStore {
         });
 
         let session_ids: Vec<String> = visited.into_iter().collect();
-        let steps: Vec<UsageEvent> = hue::hub_usage_events
-            .filter(hue::machine_id.eq(machine_id))
-            .filter(hue::tool.eq(&tool_str))
-            .filter(hue::session_id.eq_any(&session_ids))
-            .order((hue::timestamp_us.asc(), hue::event_id.asc()))
-            .select(HubEventRow::as_select())
-            .load(&mut *conn)?
+        let session_ids_json = serde_json::to_string(&session_ids)
+            .map_err(|e| HubStoreError::Database(e.to_string()))?;
+        let step_rows: Vec<HubEventRow> = diesel::sql_query(format!(
+            "SELECT {EVENT_COLUMNS} FROM {}
+             WHERE machine_id = ?1 AND tool = ?2
+                AND session_id IN (SELECT value FROM json_each(?3))
+             ORDER BY timestamp_us, event_id",
+            self.usage_table
+        ))
+        .bind::<Text, _>(machine_id)
+        .bind::<Text, _>(&tool_str)
+        .bind::<Text, _>(&session_ids_json)
+        .load(&mut *conn)?;
+        let steps: Vec<UsageEvent> = step_rows
             .into_iter()
             .map(row_to_event)
             .collect::<Result<Vec<_>, _>>()?;

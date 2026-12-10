@@ -1,35 +1,8 @@
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-use tokonomi_core::config::CollectionPolicy;
 use tokonomi_core::model::Tool;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourcesConfig {
-    pub claude_projects_dir: Option<PathBuf>,
-    pub codex_sessions_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub antigravity_dirs: Vec<PathBuf>,
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct WatcherConfig {
-    pub debounce_ms: u64,
-    pub rescan_interval_secs: u64,
-    pub wake_jump_threshold_secs: u64,
-}
-
-impl Default for WatcherConfig {
-    fn default() -> Self {
-        Self {
-            debounce_ms: 300,
-            rescan_interval_secs: 300,
-            wake_jump_threshold_secs: 30,
-        }
-    }
-}
+pub use tokonomi_core::config::{SourcesSection as SourcesConfig, WatcherSection as WatcherConfig};
 
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -83,20 +56,17 @@ pub fn resolve_effective_sources(
     }
 }
 
-pub fn filter_sources_by_policy(
-    sources: &SourcesConfig,
-    policy: &CollectionPolicy,
-) -> SourcesConfig {
+pub fn filter_sources_by_tools(sources: &SourcesConfig, tools: &[Tool]) -> SourcesConfig {
     SourcesConfig {
         claude_projects_dir: sources
             .claude_projects_dir
             .clone()
-            .filter(|_| policy.allows_tool(Tool::ClaudeCode)),
+            .filter(|_| tools.contains(&Tool::ClaudeCode)),
         codex_sessions_dir: sources
             .codex_sessions_dir
             .clone()
-            .filter(|_| policy.allows_tool(Tool::Codex)),
-        antigravity_dirs: if policy.allows_tool(Tool::Antigravity) {
+            .filter(|_| tools.contains(&Tool::Codex)),
+        antigravity_dirs: if tools.contains(&Tool::Antigravity) {
             sources.antigravity_dirs.clone()
         } else {
             Vec::new()
@@ -107,7 +77,6 @@ pub fn filter_sources_by_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokonomi_core::config::RedactionPolicy;
 
     #[test]
     fn effective_sources_fill_home_defaults_and_antigravity_only_on_request() {
@@ -151,22 +120,15 @@ mod tests {
     }
 
     #[test]
-    fn policy_filter_drops_sources_of_excluded_tools() {
+    fn tool_filter_drops_sources_of_excluded_tools() {
         let sources = SourcesConfig {
             claude_projects_dir: Some(PathBuf::from("/c")),
             codex_sessions_dir: Some(PathBuf::from("/x")),
             antigravity_dirs: vec![PathBuf::from("/ag")],
         };
-        let policy = |tools: Vec<Tool>| CollectionPolicy {
-            traces: true,
-            tools,
-            exclude_projects: Vec::new(),
-            exclude_trace_projects: Vec::new(),
-            redaction: RedactionPolicy::default(),
-        };
-        let all = policy(vec![Tool::ClaudeCode, Tool::Codex, Tool::Antigravity]);
-        assert_eq!(filter_sources_by_policy(&sources, &all), sources);
-        let codex_only = filter_sources_by_policy(&sources, &policy(vec![Tool::Codex]));
+        let all = [Tool::ClaudeCode, Tool::Codex, Tool::Antigravity];
+        assert_eq!(filter_sources_by_tools(&sources, &all), sources);
+        let codex_only = filter_sources_by_tools(&sources, &[Tool::Codex]);
         assert_eq!(codex_only.claude_projects_dir, None);
         assert_eq!(codex_only.codex_sessions_dir, Some(PathBuf::from("/x")));
         assert!(codex_only.antigravity_dirs.is_empty());

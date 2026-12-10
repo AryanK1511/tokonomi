@@ -6,10 +6,13 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
-use tokonomi_core::config::CollectionPolicy;
+use tokonomi_core::config::{
+    CapturePolicy, CollectionPolicy, SyncPolicy, resolve_effective_sync_filter,
+};
 use tokonomi_core::model::UsageEvent;
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::LocalStore;
+use tokonomi_store::unified::TokonomiStore;
 
 use crate::auth::{AgentAuthError, AgentEndpoint, HubClient, heartbeat_payload};
 
@@ -222,6 +225,88 @@ impl EventSyncer {
             })
         }
     }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit store, client, policies, clocks, and rng keep sync deterministic in tests"
+    )]
+    pub fn drain_unified_once(
+        &mut self,
+        store: &mut TokonomiStore,
+        client: &mut HubClient,
+        capture: &CapturePolicy,
+        sync: &SyncPolicy,
+        now_mono: Instant,
+        now_wall: Timestamp,
+        rng: &mut dyn JitterRng,
+    ) -> Result<SyncOutcome, SyncError> {
+        if client.is_stopped() {
+            return Ok(SyncOutcome::Revoked);
+        }
+        if let Some(retry_at) = self.next_retry_at {
+            if now_mono < retry_at {
+                return Ok(SyncOutcome::BackedOff {
+                    retry_after: retry_at.saturating_duration_since(now_mono),
+                });
+            }
+        }
+
+        let mut batches_sent = 0u64;
+        let mut events_synced = 0u64;
+        loop {
+            let (endpoint, body, event_ids) = if let Some(remote) = client.policy() {
+                let filter = resolve_effective_sync_filter(capture, sync, remote);
+                let batch: Vec<UsageEvent> = if filter.sync_usage {
+                    store
+                        .list_local_unsynced_events(usize::MAX)?
+                        .into_iter()
+                        .filter(|e| filter.allows_usage(e.tool, e.project.as_deref()))
+                        .take(MAX_INGEST_BATCH)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if batch.is_empty() {
+                    break;
+                }
+                let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
+                let body = serde_json::to_string(&json!({ "events": batch }))?;
+                (AgentEndpoint::Ingest, body, ids)
+            } else {
+                (AgentEndpoint::Heartbeat, heartbeat_payload(), Vec::new())
+            };
+            match client.post(endpoint, &body) {
+                Ok(resp) if resp.status == 200 => {
+                    if client.policy().is_none() {
+                        let reason = "hub response carried no collection policy".to_owned();
+                        return Ok(self.schedule_retry(now_mono, rng, reason));
+                    }
+                    self.backoff.reset();
+                    self.next_retry_at = None;
+                    if !event_ids.is_empty() {
+                        store.mark_local_events_synced(&event_ids, now_wall)?;
+                        batches_sent += 1;
+                        events_synced += u64::try_from(event_ids.len()).unwrap_or(u64::MAX);
+                    }
+                }
+                Err(AgentAuthError::ReEnrollRequired) => return Ok(SyncOutcome::Revoked),
+                Ok(resp) => {
+                    let reason = format!("hub responded HTTP {}", resp.status);
+                    return Ok(self.schedule_retry(now_mono, rng, reason));
+                }
+                Err(err) => return Ok(self.schedule_retry(now_mono, rng, err.to_string())),
+            }
+        }
+
+        if batches_sent == 0 {
+            Ok(SyncOutcome::Idle)
+        } else {
+            Ok(SyncOutcome::Synced {
+                batches_sent,
+                events_synced,
+            })
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -238,11 +323,19 @@ pub fn query_local_queue_stats(db_path: &Path) -> Result<LocalQueueStats, SyncEr
     }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(Duration::from_millis(5_000))?;
-    let (total, synced, last_synced): (i64, i64, Option<i64>) = conn.query_row(
-        "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events",
+    let unified: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('usage_events') WHERE name = 'machine_id'",
         [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| r.get(0),
     )?;
+    let sql = if unified {
+        "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events
+         WHERE machine_id = (SELECT machine_id FROM machines WHERE is_local = 1)"
+    } else {
+        "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events"
+    };
+    let (total, synced, last_synced): (i64, i64, Option<i64>) =
+        conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let total_u64 = u64::try_from(total).unwrap_or(0);
     let synced_u64 = u64::try_from(synced).unwrap_or(0);
     Ok(LocalQueueStats {

@@ -1,13 +1,31 @@
+use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tokonomi_core::model::Tool;
+use thiserror::Error;
 
-use crate::{BlobError, ChunkBlobStore};
+use crate::model::Tool;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Error)]
+pub enum BlobError {
+    #[error("blob already exists with different bytes: {0}")]
+    AlreadyExists(String),
+    #[error("invalid blob key: {0}")]
+    InvalidKey(String),
+    #[error("blob io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub trait ChunkBlobStore: Send + Sync + fmt::Debug {
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BlobError>;
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BlobError>;
+    fn delete(&self, key: &str) -> Result<(), BlobError>;
+    fn exists(&self, key: &str) -> Result<bool, BlobError>;
+}
 
 #[derive(Clone, Debug)]
 pub struct LocalFsBlobStore {
@@ -75,9 +93,8 @@ impl ChunkBlobStore for LocalFsBlobStore {
             let mut file = fs::File::create(&tmp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            // shortcut: a concurrent put of the same key from another process fails here
-            // instead of comparing bytes; the Hub serializes puts, so add that if a second
-            // writer ever appears. hard_link never replaces an existing object, unlike rename.
+            // hard_link never replaces an existing object, unlike rename, so a racing writer
+            // fails here instead of silently overwriting a stored chunk.
             fs::hard_link(&tmp, &path)?;
             Ok(())
         })();
