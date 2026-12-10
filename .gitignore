@@ -65,3 +65,4 @@ test-results/
 !.env.example
 *.key
 *.pem
+/generated/
