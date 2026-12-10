@@ -96,7 +96,7 @@ impl Hub {
 
     fn usage_event_rows(&self) -> Result<i64, Box<dyn Error>> {
         let conn = rusqlite::Connection::open(self.dir.path().join("hub.sqlite"))?;
-        Ok(conn.query_row("SELECT COUNT(*) FROM usage_events", [], |r| r.get(0))?)
+        Ok(conn.query_row("SELECT COUNT(*) FROM hub_usage_events", [], |r| r.get(0))?)
     }
 
     async fn send(

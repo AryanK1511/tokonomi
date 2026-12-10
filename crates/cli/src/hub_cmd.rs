@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use tokonomi_hub::{AuditWriter, HubState, SystemClock};
+use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
 use crate::cli::{CliError, next_value};
 use crate::config::home_dir;
@@ -87,12 +87,59 @@ pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
             tokonomi_hub::serve(hub)?;
             Ok(String::new())
         }
+        ["machine", "list"] => {
+            let mut out = String::new();
+            for m in open_hub(&db)?.list_machines()? {
+                let status = if m.revoked_at_us.is_some() {
+                    "revoked"
+                } else {
+                    "active"
+                };
+                out.push_str(&format!("{}\t{}\t{status}\n", m.machine_id, m.hostname));
+            }
+            Ok(out)
+        }
+        ["traces", "reindex"] => {
+            let report = open_hub(&db)?.reindex_traces()?;
+            let mut out = format!(
+                "Reindexed {} trace chunks ({} skipped)\n",
+                report.indexed, report.skipped
+            );
+            for warning in report.warnings {
+                out.push_str(&format!("warning: {warning}\n"));
+            }
+            Ok(out)
+        }
+        ["traces", "delete", target @ ..] => {
+            let target = match target {
+                ["--machine", id] => TraceDeletion::Machine {
+                    machine_id: (*id).to_owned(),
+                },
+                ["--project", project] => TraceDeletion::Project {
+                    project: (*project).to_owned(),
+                },
+                ["--session", machine_id, tool, session_id] => TraceDeletion::Session {
+                    machine_id: (*machine_id).to_owned(),
+                    tool: tool
+                        .parse()
+                        .map_err(|_| CliError::Args(format!("unknown tool `{tool}`")))?,
+                    session_id: (*session_id).to_owned(),
+                },
+                _ => {
+                    return Err(CliError::Args(
+                        "usage: tokonomi hub traces delete <--machine <id> | --project <project> | --session <machine_id> <tool> <session_id>>".to_owned(),
+                    ));
+                }
+            };
+            let report = open_hub(&db)?.delete_traces(&target)?;
+            Ok(format!("Deleted {} trace chunks\n", report.chunks_deleted))
+        }
         ["machine", "revoke", machine_id] => {
             open_hub(&db)?.revoke_machine(machine_id)?;
             Ok(format!("Revoked machine {machine_id}\n"))
         }
         _ => Err(CliError::Args(
-            "usage: tokonomi hub <serve | token create [--machine <id>] | machine revoke <id>> [--db <path>] [--config <path>]"
+            "usage: tokonomi hub <serve | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...>> [--db <path>] [--config <path>]"
                 .to_owned(),
         )),
     }

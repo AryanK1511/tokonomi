@@ -1412,7 +1412,6 @@ dependencies = [
  "axum",
  "base64",
  "diesel",
- "diesel_migrations",
  "getrandom 0.3.4",
  "http-body-util",
  "proptest",
@@ -1425,6 +1424,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokonomi-core",
+ "tokonomi-hub-store",
  "tower",
 ]
 

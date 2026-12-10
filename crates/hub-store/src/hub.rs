@@ -383,6 +383,10 @@ impl HubStore {
         })
     }
 
+    pub fn connection(&self) -> Result<MutexGuard<'_, SqliteConnection>, HubStoreError> {
+        self.conn()
+    }
+
     fn conn(&self) -> Result<MutexGuard<'_, SqliteConnection>, HubStoreError> {
         self.conn
             .lock()
