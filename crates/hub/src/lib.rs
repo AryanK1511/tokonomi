@@ -377,12 +377,6 @@ impl HubState {
             .map_err(store_err)
     }
 
-    pub fn index_pending_traces(&self) -> Result<IndexReport, HubError> {
-        self.store
-            .index_pending(self.blobs.as_ref(), self.clock.now_us())
-            .map_err(store_err)
-    }
-
     pub fn reindex_traces(&self) -> Result<IndexReport, HubError> {
         self.store
             .reindex(self.blobs.as_ref(), self.clock.now_us())

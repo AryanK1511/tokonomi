@@ -166,7 +166,10 @@ async fn chunks_for_tools_outside_the_policy_are_discarded_with_200() -> TestRes
 async fn malformed_chunk_metadata_is_rejected_with_400() -> TestResult {
     let hub = Hub::new(json!({}))?;
     let secret = hub.enroll().await?;
-    let bad: [(&str, Option<&str>); 8] = [
+    let upper = SOURCE_HASH.to_ascii_uppercase();
+    let bad: [(&str, Option<&str>); 10] = [
+        ("x-tokonomi-source-hash", Some("abc")),
+        ("x-tokonomi-source-hash", Some(&upper)),
         ("x-tokonomi-tool", None),
         ("x-tokonomi-tool", Some("cursor")),
         ("x-tokonomi-session-id", None),
@@ -248,5 +251,34 @@ async fn background_indexer_makes_stored_chunks_searchable() -> TestResult {
     let hits = search()?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].session_id, "s1");
+    Ok(())
+}
+
+// Covers: R-HUB-5, R-HUB-6, R-HUB-7
+#[tokio::test]
+async fn hub_state_lists_machines_reindexes_and_deletes_traces() -> TestResult {
+    let hub = Hub::new(json!({}))?;
+    let secret = hub.enroll().await?;
+    hub.upload(&secret, &[], CLAUDE_TRACE).await?;
+    let machines = hub.state.list_machines()?;
+    assert_eq!(machines.len(), 1);
+    assert_eq!(machines[0].hostname, "box");
+    assert_eq!(machines[0].revoked_at_us, None);
+
+    let report = hub.state.reindex_traces()?;
+    assert_eq!((report.indexed, report.skipped), (1, 0));
+    let hits = hub
+        .state
+        .store()
+        .search_traces("zeppelin", &SearchFilter::default(), 10)?;
+    assert_eq!(hits.len(), 1);
+
+    let deleted = hub
+        .state
+        .delete_traces(&tokonomi_hub::TraceDeletion::Machine {
+            machine_id: machines[0].machine_id.clone(),
+        })?;
+    assert_eq!(deleted.chunks_deleted, 1);
+    assert_eq!(hub.chunk_rows()?, 0);
     Ok(())
 }
