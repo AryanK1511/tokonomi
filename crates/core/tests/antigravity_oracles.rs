@@ -131,6 +131,7 @@ fn antigravity_decodes_tokens_subagent_and_step_timestamps()
         row_idx: 0,
         fallback_session_id: "db-stem".to_owned(),
         summary_is_subagent: false,
+        summary_parent_id: None,
         fallback_timestamp: fallback_ts,
     };
     let ev = parse_gen_metadata_blob(&blob, Some(ts), &ctx)
@@ -168,6 +169,7 @@ fn antigravity_ignores_empty_usage_and_warns_on_corrupt_protobuf()
         row_idx: 5,
         fallback_session_id: "db-empty".to_owned(),
         summary_is_subagent: false,
+        summary_parent_id: None,
         fallback_timestamp: fallback_ts,
     };
 

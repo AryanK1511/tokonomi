@@ -200,6 +200,8 @@ pub fn parse_claude_bytes(
             subagent_id,
             timestamp,
             tokens,
+            project: None,
+            parent_session_id: None,
         };
 
         let Some(event) = normalize_event(event) else {

@@ -235,6 +235,8 @@ pub fn parse_codex_bytes(
                     subagent_id: checkpoint.subagent_id.clone(),
                     timestamp,
                     tokens,
+                    project: None,
+                    parent_session_id: None,
                 };
 
                 if let Some(normalized) = normalize_event(event) {

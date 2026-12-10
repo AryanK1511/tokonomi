@@ -20,6 +20,30 @@ _Avoid_: Local queue, local SQLite queue
 A **Usage Event** in the **Local Store** that the hub has not yet received at its current token counts.
 _Avoid_: Unsent event, pending event
 
+**Session**:
+One conversation in one tool on one **Machine**, identified by the tool's session ID; a subagent conversation with its own ID is a separate **Session** that names its parent.
+_Avoid_: Conversation, thread, cascade
+
+**Project**:
+The absolute working directory a **Session** ran in, exactly as the tool recorded it.
+_Avoid_: Repo, workspace
+
+**Trace Cursor**:
+The saved upload position for one traced log file or database, including its current **Source Hash** and next chunk sequence number.
+_Avoid_: Upload offset
+
+**Source Hash**:
+The opaque ID of one continuous byte stream of one traced source; it changes whenever the file is truncated or replaced.
+_Avoid_: File hash, source ID
+
+**Trace Chunk**:
+One immutable, redacted, zstd-compressed piece of a tool's raw session log, made of whole lines and identified by `(machine_id, tool, source_hash, seq)`.
+_Avoid_: Trace blob, log segment
+
+**Trace Archive**:
+The immutable object store on the **Hub** that holds every **Trace Chunk** under an S3-style key.
+_Avoid_: Blob store, bucket, encrypted archive
+
 **Rate Card**:
 The integer token prices in microdollars per 1,000,000 tokens for one model, comprising base-tier rates and optional long-context (`> 200_000` tokens) rates.
 _Avoid_: Price entry, rate row

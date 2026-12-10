@@ -108,6 +108,10 @@ pub struct UsageEvent {
     pub subagent_id: Option<String>,
     pub timestamp: Timestamp,
     pub tokens: TokenCounts,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -188,6 +192,8 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         subagent_id,
         timestamp: existing.timestamp.max(incoming.timestamp),
         tokens: existing.tokens.max_with(&incoming.tokens),
+        project: existing.project.clone(),
+        parent_session_id: existing.parent_session_id.clone(),
     }
 }
 

@@ -11,6 +11,7 @@ pub struct AntigravityRowContext {
     pub row_idx: i64,
     pub fallback_session_id: String,
     pub summary_is_subagent: bool,
+    pub summary_parent_id: Option<String>,
     pub fallback_timestamp: Timestamp,
 }
 
@@ -328,6 +329,8 @@ pub fn parse_gen_metadata_blob(
         subagent_id,
         timestamp: resolved_timestamp.unwrap_or(ctx.fallback_timestamp),
         tokens,
+        project: None,
+        parent_session_id: None,
     };
 
     Ok(normalize_event(event))

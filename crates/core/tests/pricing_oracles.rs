@@ -23,6 +23,8 @@ fn make_event(tool: Tool, model: &str, key: &str, tokens: TokenCounts) -> UsageE
         session_id: "sess-1".to_owned(),
         is_subagent: false,
         subagent_id: None,
+        project: None,
+        parent_session_id: None,
         timestamp: ts(1_765_000_000),
         tokens,
     }

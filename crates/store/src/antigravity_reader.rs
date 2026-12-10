@@ -175,6 +175,7 @@ pub fn read_antigravity_conversation_db(
             row_idx,
             fallback_session_id: fallback_session_id.clone(),
             summary_is_subagent,
+            summary_parent_id: None,
             fallback_timestamp,
         };
 

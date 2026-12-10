@@ -38,6 +38,17 @@ pub struct SourceCursor {
     pub checkpoint_json: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TraceCursor {
+    pub source_path: String,
+    pub file_id: Option<String>,
+    pub byte_offset: u64,
+    pub last_row_idx: Option<i64>,
+    pub last_meta_idx: Option<i64>,
+    pub next_seq: u64,
+    pub source_hash: String,
+}
+
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub enum SubagentFilter {
     #[default]
@@ -215,6 +226,8 @@ fn row_to_event(row: EventRow) -> Result<UsageEvent, StoreError> {
             cache_write_5m_tokens: i64_to_u64(row.cache_write_5m_tokens),
             cache_write_1h_tokens: i64_to_u64(row.cache_write_1h_tokens),
         },
+        project: None,
+        parent_session_id: None,
     })
 }
 
@@ -553,6 +566,21 @@ impl LocalStore {
         Ok(i64_to_u64(count))
     }
 
+    #[expect(clippy::todo, reason = "storage stubs pending implement-spec")]
+    pub fn reset_sync_state(&mut self) -> Result<u64, StoreError> {
+        todo!()
+    }
+
+    #[expect(clippy::todo, reason = "storage stubs pending implement-spec")]
+    pub fn get_trace_cursor(&self, _source_path: &str) -> Result<Option<TraceCursor>, StoreError> {
+        todo!()
+    }
+
+    #[expect(clippy::todo, reason = "storage stubs pending implement-spec")]
+    pub fn put_trace_cursor(&mut self, _cursor: &TraceCursor) -> Result<(), StoreError> {
+        todo!()
+    }
+
     pub fn table_columns(&self, table: &str) -> Result<Vec<String>, StoreError> {
         let rows: Vec<PragmaText> =
             diesel::sql_query("SELECT name AS value FROM pragma_table_info(?)")
@@ -560,6 +588,18 @@ impl LocalStore {
                 .load(&mut *self.conn.borrow_mut())?;
         Ok(rows.into_iter().map(|r| r.value).collect())
     }
+}
+
+#[expect(clippy::todo, reason = "storage stubs pending implement-spec")]
+pub fn effective_trace_cursor(
+    _tool: Tool,
+    _source_path: &str,
+    _saved: Option<&TraceCursor>,
+    _current_file_id: Option<&str>,
+    _current_size: u64,
+    _now_us: i64,
+) -> TraceCursor {
+    todo!()
 }
 
 pub fn effective_jsonl_cursor(

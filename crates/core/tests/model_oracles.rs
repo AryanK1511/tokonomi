@@ -112,6 +112,8 @@ proptest! {
             session_id: "sess".to_owned(),
             is_subagent: false,
             subagent_id: None,
+            project: None,
+            parent_session_id: None,
             timestamp: dt1,
             tokens: t1,
         };
@@ -122,6 +124,8 @@ proptest! {
             session_id: "sess".to_owned(),
             is_subagent: true,
             subagent_id: Some("agent-1".to_owned()),
+            project: None,
+            parent_session_id: None,
             timestamp: dt2,
             tokens: t2,
         };
@@ -162,6 +166,8 @@ fn normalize_event_discards_all_zero_tokens_and_keeps_nonzero()
         session_id: "s".to_owned(),
         is_subagent: false,
         subagent_id: None,
+        project: None,
+        parent_session_id: None,
         timestamp: ts,
         tokens: TokenCounts::default(),
     };
@@ -187,6 +193,8 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         session_id: "s1".to_owned(),
         is_subagent: false,
         subagent_id: None,
+        project: None,
+        parent_session_id: None,
         timestamp: ts,
         tokens: TokenCounts {
             input_tokens: 10,
@@ -209,6 +217,8 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         "subagent_id",
         "timestamp",
         "tokens",
+        "project",
+        "parent_session_id",
     ]
     .into_iter()
     .collect();
