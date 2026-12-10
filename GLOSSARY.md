@@ -25,8 +25,8 @@ One conversation in one tool on one **Machine**, identified by the tool's sessio
 _Avoid_: Conversation, thread, cascade
 
 **Project**:
-The absolute working directory a **Session** ran in, exactly as the tool recorded it.
-_Avoid_: Repo, workspace
+The repository or workspace a **Session** ran in. Parsers record the absolute working directory exactly as the tool wrote it; the **Agent** normalizes it to a lowercase git remote without scheme, credentials, or `.git` (or the absolute path when no remote exists) before attributing it to a **Usage Event** sent to the **Hub**.
+_Avoid_: Repo, workspace, cwd
 
 **Trace Cursor**:
 The saved upload position for one traced log file or database, including its current **Source Hash** and next chunk sequence number.
@@ -103,7 +103,3 @@ _Avoid_: Sync config, agent filter
 **Trace**:
 Redacted session transcript content (prompts, replies, tool calls and outputs) that an **Agent** sends to its **Hub**.
 _Avoid_: Transcript upload, raw log, conversation
-
-**Project**:
-The normalized repository or workspace identity attributed to a **Usage Event**: a lowercase git remote without scheme, credentials, or `.git`, or the absolute path when no remote exists.
-_Avoid_: Repo, workspace, cwd
