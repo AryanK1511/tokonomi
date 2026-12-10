@@ -9,6 +9,7 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokonomi_core::config::resolve_plan_prices;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{
     PriceCatalog, PricingConfig, bundled_price_catalog, compute_roi_bps,
@@ -17,6 +18,9 @@ use tokonomi_core::pricing::{
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{LocalStore, QueryFilter, SubagentFilter};
 
+use crate::agent_auth::{
+    AgentAuthError, CurlHubTransport, EnrollOptions, HubTransport, default_credentials_path, enroll,
+};
 use crate::config::{
     ConfigError, SourcesConfig, default_config_path, default_db_path, load_config,
     resolve_effective_sources,
@@ -62,6 +66,11 @@ pub enum CliError {
     Store(#[from] StoreError),
     #[error(transparent)]
     PricingCache(#[from] PricingCacheError),
+    #[error(transparent)]
+    AgentAuth(#[from] AgentAuthError),
+    #[cfg(feature = "hub")]
+    #[error(transparent)]
+    Hub(#[from] tokonomi_hub::HubError),
     #[error("{0}")]
     Args(String),
 }
@@ -157,7 +166,16 @@ fn month_bounds(year: i32, month: u32) -> Result<(Timestamp, Timestamp), CliErro
     Ok((start, end))
 }
 
-fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
+pub(crate) fn next_value<'a>(
+    it: &mut impl Iterator<Item = &'a String>,
+    flag: &str,
+) -> Result<String, CliError> {
+    it.next()
+        .cloned()
+        .ok_or_else(|| CliError::Args(format!("missing value for {flag}")))
+}
+
+pub(crate) fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
     *idx += 1;
     args.get(*idx)
         .cloned()
@@ -496,7 +514,11 @@ fn run_local(
     };
 
     let events = store.query_events(&filter)?;
-    let breakdowns = build_breakdowns(&events, parsed.group_by, &catalog, &config.pricing);
+    let plan_prices = resolve_plan_prices(&config.subscriptions);
+    let pricing = PricingConfig {
+        plan_prices_nanodollars: plan_prices.by_tool.clone(),
+    };
+    let breakdowns = build_breakdowns(&events, parsed.group_by, &catalog, &pricing);
 
     let mut total_tokens = TokenCounts::default();
     for ev in &events {
@@ -504,20 +526,10 @@ fn run_local(
     }
     let total_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
 
-    let pricing_report = price_events(&events, &catalog, &config.pricing);
+    let pricing_report = price_events(&events, &catalog, &pricing);
     let plan_price_nanodollars: u64 = match parsed.tool {
-        Some(tool) => config
-            .pricing
-            .plan_prices_nanodollars
-            .get(&tool)
-            .copied()
-            .unwrap_or(0),
-        None => config
-            .pricing
-            .plan_prices_nanodollars
-            .values()
-            .copied()
-            .fold(0u64, u64::saturating_add),
+        Some(tool) => plan_prices.by_tool.get(&tool).copied().unwrap_or(0),
+        None => plan_prices.overall_nanodollars,
     };
     let roi_bps = compute_roi_bps(
         pricing_report.total_cost_nanodollars,
@@ -546,15 +558,76 @@ fn run_local(
     }
 }
 
-fn run_agent(args: &[String]) -> Result<String, CliError> {
-    let mut config_path: Option<PathBuf> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--config" => {
-                let val = take_value(args, &mut i, "--config")?;
-                config_path = Some(PathBuf::from(val));
+fn system_hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn run_agent_enroll(
+    args: &[String],
+    transport: &dyn HubTransport,
+    credentials_path: &Path,
+) -> Result<String, CliError> {
+    let mut positional = Vec::new();
+    let mut allow_insecure_http = false;
+    let mut force = false;
+    let mut hostname = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--allow-insecure-http" => allow_insecure_http = true,
+            "--force" => force = true,
+            "--hostname" => hostname = Some(next_value(&mut it, "--hostname")?),
+            other if other.starts_with("--") => {
+                return Err(CliError::Args(format!(
+                    "unknown argument for `tokonomi agent enroll`: {other}"
+                )));
             }
+            other => positional.push(other.to_owned()),
+        }
+    }
+    let [hub_url, join_token] = positional.as_slice() else {
+        return Err(CliError::Args(
+            "usage: tokonomi agent enroll <hub_url> <join_token> [--allow-insecure-http] [--force] [--hostname <name>]"
+                .to_owned(),
+        ));
+    };
+    let hostname = hostname.unwrap_or_else(system_hostname);
+    let credentials = enroll(
+        transport,
+        &EnrollOptions {
+            hub_url,
+            join_token,
+            hostname: &hostname,
+            credentials_path,
+            allow_insecure_http,
+            force,
+        },
+    )?;
+    Ok(format!(
+        "Enrolled as machine {}; credentials saved to {}\n",
+        credentials.machine_id,
+        credentials_path.display()
+    ))
+}
+
+fn run_agent(args: &[String]) -> Result<String, CliError> {
+    if let Some(("enroll", rest)) = args
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        return run_agent_enroll(rest, &CurlHubTransport, &default_credentials_path());
+    }
+    let mut config_path: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--config" => config_path = Some(PathBuf::from(next_value(&mut it, "--config")?)),
             "--once" => {}
             other => {
                 return Err(CliError::Args(format!(
@@ -562,7 +635,6 @@ fn run_agent(args: &[String]) -> Result<String, CliError> {
                 )));
             }
         }
-        i += 1;
     }
 
     let default_cfg = default_config_path();
@@ -647,8 +719,10 @@ where
         "local" => run_local(&strings[2..], cache_dir, fetcher, now),
         "agent" => run_agent(&strings[2..]),
         "pricing" => run_pricing(&strings[2..], cache_dir, fetcher, now),
+        #[cfg(feature = "hub")]
+        "hub" => crate::hub_cmd::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Run local collector scan\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Run local collector scan (`tokonomi agent enroll <hub_url> <join_token>` to join a Hub)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`tokonomi hub token create`, `tokonomi hub machine revoke <id>`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
@@ -665,4 +739,148 @@ where
     let cache_dir = default_pricing_cache_dir();
     let fetcher = CurlCatalogFetcher;
     run_cli_with_fetcher(args, &cache_dir, &fetcher, Timestamp::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use crate::agent_auth::HubResponse;
+
+    #[derive(Default)]
+    struct RecordingTransport(Mutex<Vec<String>>);
+
+    impl HubTransport for RecordingTransport {
+        fn post(
+            &self,
+            _url: &str,
+            _bearer: Option<&str>,
+            body: &str,
+        ) -> Result<HubResponse, String> {
+            self.0.lock().unwrap().push(body.to_owned());
+            Ok(HubResponse {
+                status: 201,
+                body: r#"{"machine_id":"m_test","machine_secret":"tks_abc"}"#.to_owned(),
+            })
+        }
+    }
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    fn sent_hostname(transport: &RecordingTransport) -> String {
+        let bodies = transport.0.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+        body["hostname"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn agent_enroll_parses_flags_and_writes_credentials() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("credentials.json");
+        let transport = RecordingTransport::default();
+        let out = run_agent_enroll(
+            &args(&[
+                "http://hub.example.com",
+                "tkj_x",
+                "--hostname",
+                "box",
+                "--allow-insecure-http",
+            ]),
+            &transport,
+            &path,
+        )
+        .unwrap();
+        assert!(
+            out.contains("m_test") && out.contains(&path.display().to_string()),
+            "{out}"
+        );
+        assert_eq!(sent_hostname(&transport), "box");
+        assert!(path.exists());
+
+        let again = run_agent_enroll(
+            &args(&["https://hub.example.com", "tkj_x"]),
+            &transport,
+            &path,
+        );
+        assert!(again.is_err());
+        let forced = run_agent_enroll(
+            &args(&["https://hub.example.com", "tkj_x", "--force"]),
+            &transport,
+            &path,
+        );
+        assert!(forced.is_ok());
+    }
+
+    #[test]
+    fn agent_enroll_defaults_hostname_to_system_hostname() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let transport = RecordingTransport::default();
+        run_agent_enroll(
+            &args(&["https://hub.example.com", "tkj_x"]),
+            &transport,
+            &dir.path().join("credentials.json"),
+        )
+        .unwrap();
+        let expected = std::process::Command::new("hostname")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned());
+        assert_eq!(sent_hostname(&transport), expected);
+        assert_ne!(expected, "");
+    }
+
+    #[test]
+    fn agent_enroll_rejects_unknown_flags_and_wrong_arity() {
+        let transport = RecordingTransport::default();
+        let path = Path::new("/nonexistent/credentials.json");
+        let err = run_agent_enroll(&args(&["https://h", "tkj_x", "--bogus"]), &transport, path)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown argument") && err.contains("--bogus"),
+            "{err}"
+        );
+        let err = run_agent_enroll(&args(&["https://h"]), &transport, path)
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("usage"), "{err}");
+        assert!(
+            run_agent_enroll(
+                &args(&["https://h", "tkj_x", "--hostname"]),
+                &transport,
+                path
+            )
+            .is_err()
+        );
+        assert!(transport.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agent_scans_configured_sources_and_rejects_unknown_flags() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = dir.path().join("config.json");
+        std::fs::write(
+            &cfg,
+            serde_json::json!({
+                "db_path": dir.path().join("t.sqlite"),
+                "sources": { "claude_projects_dir": dir.path().join("missing"),
+                    "codex_sessions_dir": dir.path().join("missing"), "antigravity_dirs": [] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out = run_agent(&args(&["--config", &cfg.display().to_string(), "--once"])).unwrap();
+        assert!(out.starts_with("Scanned 0 files"), "{out}");
+        let err = run_agent(&args(&["--bogus"])).unwrap_err().to_string();
+        assert!(
+            err.contains("unknown argument for `tokonomi agent`"),
+            "{err}"
+        );
+    }
 }

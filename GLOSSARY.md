@@ -35,3 +35,51 @@ _Avoid_: Built-in table, default prices
 **Cached Catalog**:
 The on-disk **Price Catalog** refreshed from upstream LiteLLM and `models.dev` feeds with HTTP `ETag` metadata.
 _Avoid_: Local cache, downloaded prices
+
+**Hub**:
+The self-hosted server that receives **Usage Events** from every **Agent**, stores them per **Machine**, and serves the web UI.
+_Avoid_: Server, backend, dashboard
+
+**Agent**:
+The background process on one **Machine** that scans tool logs into the **Local Store** and pushes **Unsynced Events** to the **Hub**.
+_Avoid_: Collector, daemon, client
+
+**Machine**:
+One computer registered with the **Hub**, identified by a hub-assigned machine ID.
+_Avoid_: Host, device, node
+
+**Join Token**:
+A one-time, short-lived token that the **Hub** shows in its UI to register a new **Machine** or re-enroll an existing one.
+_Avoid_: Invite code, enrollment key
+
+**Machine Secret**:
+The long-lived, revocable credential an **Agent** uses to authenticate to the **Hub**. The hub stores only its hash.
+_Avoid_: API key, agent token
+
+**Hub Store**:
+The SQLite database on the **Hub** (`hub.sqlite`) that holds **Machines**, **Join Token** hashes, and received **Usage Events**.
+_Avoid_: Hub DB, server database
+
+**Hub Config**:
+The `hub.json` file on the **Hub** that is the single source of truth for server URL, subscriptions, logging defaults, and per-**Machine** overrides, editable by people, AI tools, and the web UI.
+_Avoid_: Hub settings, server prefs, hub.toml
+
+**Revision**:
+The lowercase hex SHA-256 digest of the **Hub Config** file bytes, used as its `ETag`.
+_Avoid_: Version, etag value
+
+**Plan Catalog**:
+The compiled-in collection of provider subscription plans and their monthly prices in integer nanodollars.
+_Avoid_: Plan table, subscription list
+
+**Collection Policy**:
+The logging rules for one **Machine**, resolved from the **Hub Config** `logging` defaults and that **Machine**'s overrides: traces toggle, enabled tools, **Project** exclusions, and redaction settings.
+_Avoid_: Sync config, agent filter
+
+**Trace**:
+Redacted session transcript content (prompts, replies, tool calls and outputs) that an **Agent** sends to its **Hub**.
+_Avoid_: Transcript upload, raw log, conversation
+
+**Project**:
+The normalized repository or workspace identity attributed to a **Usage Event**: a lowercase git remote without scheme, credentials, or `.git`, or the absolute path when no remote exists.
+_Avoid_: Repo, workspace, cwd
