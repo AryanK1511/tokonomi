@@ -53,10 +53,9 @@ pub(crate) fn is_project_excluded(project: Option<&str>, patterns: &[String]) ->
             }
             continue;
         }
-        if proj_norm == pat_norm
-            || (proj_norm.len() > pat_norm.len()
-                && proj_norm.starts_with(&pat_norm)
-                && proj_norm.as_bytes()[pat_norm.len()] == b'/')
+        if proj_norm
+            .strip_prefix(&pat_norm)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         {
             return true;
         }
@@ -901,11 +900,7 @@ pub(crate) async fn sessions_route(
             .collect(),
         Err(err) => return error_response(&store_err(err)),
     };
-    let all_events = match state.store.query_usage_events(&UsageQueryFilter {
-        tool,
-        machine_id,
-        ..UsageQueryFilter::default()
-    }) {
+    let all_events = match state.store.query_usage_events(&UsageQueryFilter::default()) {
         Ok(evs) => evs,
         Err(err) => return error_response(&store_err(err)),
     };
@@ -1480,7 +1475,7 @@ pub(crate) async fn delete_traces_route(
             return bad_request("older_than_days must be >= 1 and cannot be combined with tool");
         }
         let now_us = state.clock.now_us();
-        let days_i64 = i64::try_from(days).unwrap_or(i64::MAX / DAY_US);
+        let days_i64 = i64::try_from(days).unwrap_or(i64::MAX);
         let before_us = now_us.saturating_sub(days_i64.saturating_mul(DAY_US));
         TraceDeletion::OlderThan { before_us }
     } else {
@@ -1636,5 +1631,80 @@ mod tests {
             ..base
         };
         assert_eq!(machine_status(&revoked, now), "revoked");
+    }
+
+    fn event_with_model(model: &str) -> UsageEvent {
+        UsageEvent {
+            event_id: String::new(),
+            tool: Tool::ClaudeCode,
+            model: model.to_owned(),
+            session_id: "s".to_owned(),
+            is_subagent: false,
+            subagent_id: None,
+            timestamp: Timestamp::UNIX_EPOCH,
+            tokens: TokenCounts::default(),
+            project: None,
+            parent_session_id: None,
+        }
+    }
+
+    fn sub(provider: &str, plan: &str) -> Subscription {
+        Subscription {
+            provider: provider.to_owned(),
+            plan: plan.to_owned(),
+            custom_monthly_nanodollars: None,
+        }
+    }
+
+    #[test]
+    fn display_helpers_format_labels_plans_models_durations_and_roles() {
+        assert_eq!(format_ts_us(1_500_000), "1970-01-01T00:00:01.5Z");
+        assert_eq!(parse_optional_tool(Some("all")), Ok(None));
+        assert_eq!(parse_optional_tool(Some(" ")), Ok(None));
+        assert_eq!(parse_optional_tool(Some("codex")), Ok(Some(Tool::Codex)));
+        assert!(parse_optional_tool(Some("cursor")).is_err());
+
+        assert_eq!(tool_display_label(Tool::ClaudeCode), "Claude Code");
+        assert_eq!(tool_display_label(Tool::Codex), "OpenAI Codex");
+        assert_eq!(tool_display_label(Tool::Antigravity), "Antigravity");
+
+        let subs = vec![
+            sub("anthropic", "pro"),
+            sub("openai", "plus"),
+            sub("anthropic", "max_5x"),
+        ];
+        assert_eq!(
+            plan_display_for_tool(&subs, Tool::ClaudeCode),
+            (
+                Some("pro, max_5x".to_owned()),
+                Some("anthropic/pro + anthropic/max_5x".to_owned())
+            )
+        );
+        assert_eq!(
+            plan_display_for_tool(&subs, Tool::Codex),
+            (Some("plus".to_owned()), Some("openai/plus".to_owned()))
+        );
+        assert_eq!(
+            plan_display_for_tool(&subs, Tool::Antigravity),
+            (None, None)
+        );
+
+        let evs: Vec<UsageEvent> = ["b", "", "a", "b", "", ""]
+            .into_iter()
+            .map(event_with_model)
+            .collect();
+        assert_eq!(dominant_model(&evs), "b");
+        let tie: Vec<UsageEvent> = ["b", "a"].into_iter().map(event_with_model).collect();
+        assert_eq!(dominant_model(&tie), "a");
+        assert_eq!(dominant_model(&[event_with_model("")]), "unknown");
+
+        assert_eq!(duration_ms(1_000, 3_500_000), 3_499);
+        assert_eq!(duration_ms(5_000, 1_000), 0);
+
+        use tokonomi_core::trace::TraceDocKind;
+        assert_eq!(doc_kind_to_role(TraceDocKind::Prompt), "user");
+        assert_eq!(doc_kind_to_role(TraceDocKind::Reply), "assistant");
+        assert_eq!(doc_kind_to_role(TraceDocKind::ToolCall), "tool_call");
+        assert_eq!(doc_kind_to_role(TraceDocKind::ToolOutput), "tool_result");
     }
 }

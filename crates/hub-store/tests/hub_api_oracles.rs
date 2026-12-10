@@ -662,3 +662,140 @@ fn extended_trace_deletion_supports_any_tool_session_and_older_than_preserving_u
     assert_eq!(store.list_sessions(Some(M_A))?, sessions_before);
     Ok(())
 }
+
+// Covers: R-API-5, R-API-7
+#[test]
+fn transcript_turns_carry_timestamps_and_named_tool_results_and_traces_flag_tracks_chunks()
+-> TestResult {
+    let dir = TempDir::new()?;
+    let blobs = MemBlobs::default();
+    let store = open_with_machines(dir.path())?;
+
+    let traced = make_event(
+        Tool::ClaudeCode,
+        "sess-traced",
+        "k1",
+        "claude-sonnet-4-5",
+        10_000,
+        100,
+        None,
+        None,
+        false,
+    )?;
+    let untraced = make_event(
+        Tool::ClaudeCode,
+        "sess-untraced",
+        "k2",
+        "claude-sonnet-4-5",
+        11_000,
+        100,
+        None,
+        None,
+        false,
+    )?;
+    store.ingest_events(M_A, &[traced, untraced])?;
+
+    let raw = concat!(
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-10T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":[",
+        "{\"type\":\"tool_result\",\"name\":\"bash\",\"content\":\"ok\"},",
+        "{\"type\":\"tool_result\",\"name\":\"\",\"content\":\"anon\"}",
+        "]}}\n",
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"no ts\"}}\n",
+    );
+    upload_chunk(
+        &store,
+        &blobs,
+        M_A,
+        Tool::ClaudeCode,
+        "sess-traced",
+        "t.jsonl",
+        0,
+        raw.as_bytes(),
+    )?;
+
+    let transcript = store
+        .read_session_transcript(&blobs, M_A, "sess-traced", None)?
+        .ok_or("expected transcript")?;
+    let ts: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    assert_eq!(transcript.turns.len(), 3);
+    assert_eq!(transcript.turns[0].kind, TranscriptTurnKind::ToolOutput);
+    assert_eq!(transcript.turns[0].tool_name.as_deref(), Some("bash"));
+    assert_eq!(transcript.turns[0].content, "ok");
+    assert_eq!(transcript.turns[0].timestamp_us, Some(ts.as_microsecond()));
+    assert_eq!(transcript.turns[1].kind, TranscriptTurnKind::ToolOutput);
+    assert_eq!(transcript.turns[1].tool_name, None);
+    assert_eq!(transcript.turns[1].content, "anon");
+    assert_eq!(transcript.turns[2].kind, TranscriptTurnKind::Prompt);
+    assert_eq!(transcript.turns[2].timestamp_us, None);
+
+    let with_traces = store.sessions_with_traces()?;
+    assert_eq!(
+        with_traces.into_iter().collect::<Vec<_>>(),
+        vec![(M_A.to_owned(), Tool::ClaudeCode, "sess-traced".to_owned())]
+    );
+    let detail = store
+        .get_session_detail(M_A, "sess-traced", None)?
+        .ok_or("traced detail")?;
+    assert!(detail.has_traces);
+    let detail = store
+        .get_session_detail(M_A, "sess-untraced", None)?
+        .ok_or("untraced detail")?;
+    assert!(!detail.has_traces);
+    Ok(())
+}
+
+// Covers: R-API-8
+#[test]
+fn older_than_deletion_removes_old_orphan_chunks_but_keeps_chunks_of_recent_sessions() -> TestResult
+{
+    let dir = TempDir::new()?;
+    let blobs = MemBlobs::default();
+    let store = open_with_machines(dir.path())?;
+
+    let recent = make_event(
+        Tool::Codex,
+        "s-recent",
+        "k1",
+        "gpt-5",
+        90_000,
+        100,
+        None,
+        None,
+        false,
+    )?;
+    store.ingest_events(M_A, &[recent])?;
+
+    let k_orphan = upload_chunk(
+        &store,
+        &blobs,
+        M_A,
+        Tool::ClaudeCode,
+        "s-orphan",
+        "orphan.jsonl",
+        0,
+        b"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"orphan\"}}\n",
+    )?;
+    let k_recent = upload_chunk(
+        &store,
+        &blobs,
+        M_A,
+        Tool::Codex,
+        "s-recent",
+        "recent.jsonl",
+        0,
+        b"{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"recent\"}}\n",
+    )?;
+    store.index_pending(&blobs, 20_000)?;
+
+    let report = store.delete_traces(&blobs, &TraceDeletion::OlderThan { before_us: 50_000 })?;
+    assert_eq!(report.chunks_deleted, 1);
+    assert!(!blobs.exists(&k_orphan)?);
+    assert!(blobs.exists(&k_recent)?);
+    let remaining: Vec<String> = store
+        .list_trace_chunks(None)?
+        .into_iter()
+        .map(|c| c.session_id)
+        .collect();
+    assert_eq!(remaining, vec!["s-recent".to_owned()]);
+    Ok(())
+}

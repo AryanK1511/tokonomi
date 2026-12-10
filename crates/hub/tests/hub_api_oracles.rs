@@ -1158,3 +1158,507 @@ async fn server_shuts_down_cleanly_on_shutdown_signal() -> TestResult {
     drop(rebound);
     Ok(())
 }
+
+// Covers: R-API-12
+#[tokio::test]
+async fn overview_reports_per_tool_plan_prices_and_null_plan_when_unsubscribed() -> TestResult {
+    let hub = ApiHarness::new(Some(json!({
+        "subscriptions": [
+            { "provider": "anthropic", "plan": "pro" },
+            { "provider": "openai", "plan": "plus" }
+        ]
+    })))?;
+    let (status, _, ov) = hub.json_req("GET", "/api/v1/overview", &[], None).await?;
+    assert_eq!(status, StatusCode::OK, "{ov}");
+    let by_tool = ov["by_tool"].as_array().ok_or("by_tool")?;
+    assert_eq!(by_tool[0]["tool"], json!("claude_code"));
+    assert_eq!(by_tool[0]["plan_id"], json!("pro"));
+    assert_eq!(by_tool[0]["plan_label"], json!("anthropic/pro"));
+    assert_eq!(
+        by_tool[0]["plan_price_nanodollars"].as_u64(),
+        Some(20_000_000_000)
+    );
+    assert_eq!(by_tool[2]["tool"], json!("antigravity"));
+    assert_eq!(by_tool[2]["plan_id"], Value::Null);
+    assert_eq!(by_tool[2]["plan_price_nanodollars"], Value::Null);
+
+    let bare = ApiHarness::new(None)?;
+    let (status, _, ov) = bare.json_req("GET", "/api/v1/overview", &[], None).await?;
+    assert_eq!(status, StatusCode::OK, "{ov}");
+    assert_eq!(ov["total_plan_price_nanodollars"], Value::Null);
+    assert_eq!(ov["overall_roi_bps"], Value::Null);
+    assert_eq!(
+        ov["generated_at"],
+        json!(Timestamp::from_microsecond(T0)?.to_string())
+    );
+    Ok(())
+}
+
+// Covers: R-API-17
+#[tokio::test]
+async fn machines_cost_window_covers_exactly_the_last_30_days() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    hub.state
+        .set_price_catalog(fixed_catalog("test-model", 10_000_000, 0));
+    let (m1, s1) = hub.enroll_with_meta("box", None, None, None).await?;
+    let evs = json!([
+        event_json(
+            Tool::Codex,
+            "s",
+            "k1",
+            "test-model",
+            T0 - 10 * DAY_US,
+            1_000_000,
+            0,
+            None,
+            None,
+            false
+        )?,
+        event_json(
+            Tool::Codex,
+            "s",
+            "k2",
+            "test-model",
+            T0 - 29 * DAY_US,
+            2_000_000,
+            0,
+            None,
+            None,
+            false
+        )?,
+        event_json(
+            Tool::ClaudeCode,
+            "s2",
+            "k3",
+            "test-model",
+            T0 - 40 * DAY_US,
+            4_000_000,
+            0,
+            None,
+            None,
+            false
+        )?,
+    ]);
+    hub.ingest(&s1, evs).await?;
+
+    let (status, _, body) = hub.json_req("GET", "/api/v1/machines", &[], None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let machine = &body["machines"][0];
+    assert_eq!(machine["machine_id"], json!(m1));
+    assert_eq!(
+        machine["cost_nanodollars_30d"].as_u64(),
+        Some(30_000_000_000)
+    );
+    assert_eq!(machine["event_count_24h"].as_u64(), Some(0));
+    assert_eq!(machine["active_tools"], json!(["codex"]));
+    Ok(())
+}
+
+// Covers: R-API-13
+#[tokio::test]
+async fn attribution_keys_shares_day_order_and_all_machine_filter_are_exact() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    hub.state
+        .set_price_catalog(fixed_catalog("test-model", 10_000_000, 0));
+    let (_, s1) = hub.enroll_with_meta("host-a", None, None, None).await?;
+    let evs = json!([
+        event_json(
+            Tool::ClaudeCode,
+            "s1",
+            "k1",
+            "test-model",
+            T0 - MIN_US,
+            1_000_000,
+            3_000_000,
+            Some("/work/alpha"),
+            None,
+            false
+        )?,
+        event_json(
+            Tool::Codex,
+            "s2",
+            "k2",
+            "test-model",
+            T0 - DAY_US,
+            3_000_000,
+            0,
+            Some(""),
+            None,
+            false
+        )?,
+        event_json(
+            Tool::Antigravity,
+            "s3",
+            "k3",
+            "mystery-model",
+            T0 - MIN_US,
+            1_000,
+            3_000,
+            None,
+            None,
+            false
+        )?,
+    ]);
+    hub.ingest(&s1, evs).await?;
+
+    let (status, _, by_project) = hub
+        .json_req(
+            "GET",
+            "/api/v1/attribution?by=project&machine_id=all",
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{by_project}");
+    assert_eq!(
+        by_project["total_cost_nanodollars"].as_u64(),
+        Some(40_000_000_000)
+    );
+    let rows = by_project["rows"].as_array().ok_or("rows")?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["key"], json!("unattributed"));
+    assert_eq!(rows[0]["share_bps"].as_u64(), Some(7_500));
+    assert_eq!(rows[1]["key"], json!("/work/alpha"));
+    assert_eq!(rows[1]["label"], json!("work/alpha"));
+    assert_eq!(rows[1]["share_bps"].as_u64(), Some(2_500));
+
+    let (status, _, unpriced) = hub
+        .json_req(
+            "GET",
+            "/api/v1/attribution?by=model&tool=antigravity",
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{unpriced}");
+    assert_eq!(unpriced["total_cost_nanodollars"].as_u64(), Some(0));
+    assert_eq!(unpriced["rows"][0]["key"], json!("mystery-model"));
+    assert_eq!(unpriced["rows"][0]["share_bps"].as_u64(), Some(10_000));
+
+    let (status, _, by_day) = hub
+        .json_req("GET", "/api/v1/attribution?by=day", &[], None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{by_day}");
+    let day = |us: i64| -> Result<String, Box<dyn Error>> {
+        Ok(Timestamp::from_microsecond(us)?
+            .strftime("%Y-%m-%d")
+            .to_string())
+    };
+    assert_eq!(by_day["rows"][0]["key"], json!(day(T0 - MIN_US)?));
+    assert_eq!(by_day["rows"][1]["key"], json!(day(T0 - DAY_US)?));
+    assert_eq!(
+        by_day["rows"][1]["cost_nanodollars"].as_u64(),
+        Some(30_000_000_000)
+    );
+    Ok(())
+}
+
+// Covers: R-API-14
+#[tokio::test]
+async fn sessions_filter_by_machine_and_detail_reports_hostname_and_step_durations() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (m1, s1) = hub.enroll_with_meta("host-one", None, None, None).await?;
+    let (_, s2) = hub.enroll_with_meta("host-two", None, None, None).await?;
+    hub.ingest(
+        &s1,
+        json!([
+            event_json(
+                Tool::ClaudeCode,
+                "sess-a",
+                "k1",
+                "m-a",
+                T0 - 10 * MIN_US,
+                10,
+                0,
+                None,
+                None,
+                false
+            )?,
+            event_json(
+                Tool::ClaudeCode,
+                "sess-a",
+                "k2",
+                "m-a",
+                T0 - 5 * MIN_US,
+                10,
+                0,
+                None,
+                None,
+                false
+            )?,
+        ]),
+    )
+    .await?;
+    hub.ingest(
+        &s2,
+        json!([event_json(
+            Tool::Codex,
+            "sess-b",
+            "k3",
+            "m-b",
+            T0,
+            10,
+            0,
+            None,
+            None,
+            false
+        )?]),
+    )
+    .await?;
+
+    let (_, _, all) = hub
+        .json_req("GET", "/api/v1/sessions?machine_id=all", &[], None)
+        .await?;
+    assert_eq!(all["total"].as_u64(), Some(2), "{all}");
+    let (_, _, only_m1) = hub
+        .json_req(
+            "GET",
+            &format!("/api/v1/sessions?machine_id={m1}"),
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(only_m1["total"].as_u64(), Some(1), "{only_m1}");
+    assert_eq!(only_m1["sessions"][0]["session_id"], json!("sess-a"));
+    assert_eq!(
+        only_m1["sessions"][0]["machine_hostname"],
+        json!("host-one")
+    );
+    assert_eq!(only_m1["sessions"][0]["model"], json!("m-a"));
+    assert_eq!(
+        only_m1["sessions"][0]["duration_ms"].as_u64(),
+        Some(300_000)
+    );
+
+    let (status, _, detail) = hub
+        .json_req("GET", &format!("/api/v1/sessions/{m1}/sess-a"), &[], None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["session"]["machine_hostname"], json!("host-one"));
+    assert_eq!(detail["steps"][0]["duration_ms"].as_u64(), Some(300_000));
+    assert_eq!(detail["steps"][1]["duration_ms"].as_u64(), Some(1_000));
+    assert_eq!(detail["steps"][1]["offset_ms"].as_u64(), Some(300_000));
+    Ok(())
+}
+
+// Covers: R-API-15, R-API-16
+#[tokio::test]
+async fn trace_search_machine_filter_transcript_hostname_and_project_and_age_deletes() -> TestResult
+{
+    let hub = ApiHarness::new(None)?;
+    let (m1, s1) = hub.enroll_with_meta("trace-one", None, None, None).await?;
+    let (_, s2) = hub.enroll_with_meta("trace-two", None, None, None).await?;
+    hub.ingest(
+        &s1,
+        json!([event_json(
+            Tool::ClaudeCode,
+            "t1",
+            "k1",
+            "m",
+            T0 - 5 * DAY_US,
+            10,
+            0,
+            Some("/w/p1"),
+            None,
+            false
+        )?]),
+    )
+    .await?;
+    hub.ingest(
+        &s2,
+        json!([event_json(
+            Tool::ClaudeCode,
+            "t2",
+            "k2",
+            "m",
+            T0 - 5 * DAY_US,
+            10,
+            0,
+            Some("/w/p2"),
+            None,
+            false
+        )?]),
+    )
+    .await?;
+    let raw = b"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"walrus\"}}\n";
+    assert_eq!(
+        hub.upload_trace(&s1, Tool::ClaudeCode, "t1", 0, raw)
+            .await?,
+        StatusCode::OK
+    );
+    assert_eq!(
+        hub.upload_trace(&s2, Tool::ClaudeCode, "t2", 0, raw)
+            .await?,
+        StatusCode::OK
+    );
+    hub.state.reindex_traces()?;
+
+    let (_, _, all) = hub
+        .json_req(
+            "GET",
+            "/api/v1/traces/search?q=walrus&machine_id=all",
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(all["total_hits"].as_u64(), Some(2), "{all}");
+    let (_, _, only_m1) = hub
+        .json_req(
+            "GET",
+            &format!("/api/v1/traces/search?q=walrus&machine_id={m1}"),
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(only_m1["total_hits"].as_u64(), Some(1), "{only_m1}");
+    assert_eq!(only_m1["hits"][0]["machine_hostname"], json!("trace-one"));
+    assert_eq!(only_m1["hits"][0]["role"], json!("user"));
+
+    let (_, _, transcript) = hub
+        .json_req(
+            "GET",
+            &format!("/api/v1/traces/sessions/{m1}/t1"),
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(
+        transcript["machine_hostname"],
+        json!("trace-one"),
+        "{transcript}"
+    );
+
+    let (status, _, del) = hub
+        .json_req(
+            "DELETE",
+            "/api/v1/traces",
+            &[],
+            Some(json!({ "project": "/w/p1" })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{del}");
+    assert_eq!(del["deleted_chunks"].as_u64(), Some(1));
+
+    let (status, _, del) = hub
+        .json_req(
+            "DELETE",
+            "/api/v1/traces",
+            &[],
+            Some(json!({ "older_than_days": u64::MAX })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{del}");
+    assert_eq!(del["deleted_chunks"].as_u64(), Some(0));
+
+    let (status, _, del) = hub
+        .json_req(
+            "DELETE",
+            "/api/v1/traces",
+            &[],
+            Some(json!({ "older_than_days": 3 })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{del}");
+    assert_eq!(del["deleted_chunks"].as_u64(), Some(1));
+    assert!(hub.state.store().list_trace_chunks(None)?.is_empty());
+    Ok(())
+}
+
+// Covers: R-API-19
+#[tokio::test]
+async fn spa_fallback_rejects_non_get_methods_for_assets_and_not_modified() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (_, headers, _) = hub.req("GET", "/", &[], None).await?;
+    let etag = headers
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing etag")?
+        .to_owned();
+    let (status, _, _) = hub.req("POST", "/", &[], None).await?;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let (status, _, _) = hub
+        .req("POST", "/", &[("if-none-match", etag.clone())], None)
+        .await?;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let (status, _, body) = hub.req("HEAD", "/", &[], None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    let (status, _, _) = hub
+        .req("HEAD", "/", &[("if-none-match", etag)], None)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    Ok(())
+}
+
+// Covers: R-API-18
+#[tokio::test]
+async fn sse_stream_emits_config_changed_when_hub_json_is_edited_on_disk() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/stream")
+        .body(Body::empty())?;
+    let Ok(response) = router(hub.state.clone()).oneshot(req).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+
+    let path = hub.dir.path().join("hub.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    cfg["logging"]["traces"] = json!(false);
+    std::fs::write(&path, serde_json::to_string_pretty(&cfg)?)?;
+    let _ = hub.state.bind_addr();
+    let rev = hub.state.active_revision().ok_or("revision")?;
+
+    let mut collected = String::new();
+    while !collected.contains("config_changed") {
+        match tokio::time::timeout(Duration::from_secs(2), body.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    collected.push_str(&String::from_utf8_lossy(data));
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(collected.contains("config_changed"), "{collected}");
+    assert!(collected.contains(&rev), "{collected}");
+    Ok(())
+}
+
+// Covers: R-API-20
+#[cfg(unix)]
+#[test]
+fn serve_runs_until_sigterm_then_exits_cleanly() -> TestResult {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let hub = ApiHarness::new(Some(json!({
+        "server": { "url": format!("http://127.0.0.1:{port}") }
+    })))?;
+    let state = hub.state.clone();
+    let handle = std::thread::spawn(move || tokonomi_hub::serve(state).map_err(|e| e.to_string()));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(!handle.is_finished(), "serve exited before binding");
+        assert!(std::time::Instant::now() < deadline, "serve never bound");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!handle.is_finished(), "serve exited without a signal");
+
+    let status = std::process::Command::new("kill")
+        .args(["-TERM", &std::process::id().to_string()])
+        .status()?;
+    assert!(status.success());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "serve ignored SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(handle.join().map_err(|_| "serve panicked")?, Ok(()));
+    Ok(())
+}
