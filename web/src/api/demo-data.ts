@@ -24,23 +24,26 @@ import type {
   TraceTurn,
 } from "./types";
 import { NANODOLLARS_PER_USD, sumTokens } from "@/lib/format";
-import { resolvePlanLabel, resolvePlanPriceNanodollars } from "@/lib/plans";
+import {
+  providerForTool,
+  resolvePlanLabel,
+  resolvePlanPriceNanodollars,
+} from "@/lib/plans";
 
 const USD = (dollars: number): number => Math.round(dollars * NANODOLLARS_PER_USD);
 
 const INITIAL_CONFIG: HubConfig = {
   server: {
     url: "https://hub.tokonomi.ts.net",
-    bind: "127.0.0.1:7742",
   },
-  subscriptions: {
-    claude_code: { plan_id: "claude_max_20x", custom_monthly_usd: null },
-    codex: { plan_id: "chatgpt_pro", custom_monthly_usd: null },
-    antigravity: { plan_id: "google_ai_pro", custom_monthly_usd: null },
-  },
+  subscriptions: [
+    { provider: "anthropic", plan: "ultra" },
+    { provider: "openai", plan: "pro_200" },
+    { provider: "google", plan: "ai_pro" },
+  ],
   logging: {
-    traces_enabled: true,
-    enabled_tools: ["claude_code", "codex", "antigravity"],
+    traces: true,
+    tools: ["claude_code", "codex", "antigravity"],
     exclude_projects: ["/Users/aryank/private/taxes"],
     exclude_trace_projects: ["/Users/aryank/work/secrets-ops"],
     redaction: {
@@ -48,11 +51,14 @@ const INITIAL_CONFIG: HubConfig = {
       extra_patterns: ["sk-proj-[A-Za-z0-9_-]{20,}", "ghp_[A-Za-z0-9]{36}"],
     },
   },
-  machine_overrides: {
+  machines: {
     "mach-hetzner-03": {
-      traces_enabled: false,
-      enabled_tools: ["claude_code", "codex"],
-      exclude_trace_projects: ["/srv/prod-deploy"],
+      hostname: "dev-hetzner-eu1",
+      logging: {
+        traces: false,
+        tools: ["claude_code", "codex"],
+        exclude_trace_projects: ["/srv/prod-deploy"],
+      },
     },
   },
 };
@@ -576,8 +582,12 @@ class DemoHubStore {
     this.configUpdatedAt = new Date().toISOString();
   }
 
+  currentRevision(): string {
+    return `hub-cfg-v${this.configVersion}`;
+  }
+
   currentEtag(): string {
-    return `"hub-cfg-v${this.configVersion}"`;
+    return `"${this.currentRevision()}"`;
   }
 
   getOverview(range = "30d"): OverviewResponse {
@@ -625,15 +635,24 @@ class DemoHubStore {
     };
 
     const byTool: ToolRoiSummary[] = (["claude_code", "codex", "antigravity"] as ToolId[]).map((tool) => {
-      const sub = this.config.subscriptions[tool];
-      const planNano = resolvePlanPriceNanodollars(tool, sub.plan_id, sub.custom_monthly_usd);
+      const provider = providerForTool(tool);
+      const matching = this.config.subscriptions.filter((s) => s.provider === provider);
+      const primary = matching[0];
+      const planNanoRaw = matching.reduce(
+        (sum, s) =>
+          sum + (resolvePlanPriceNanodollars(tool, s.plan, s.custom_monthly_usd) ?? 0),
+        0,
+      );
+      const planNano = planNanoRaw > 0 ? planNanoRaw : null;
       const apiNano = toolStats[tool].cost;
       const roiBps =
         planNano && planNano > 0 ? Math.round((apiNano * 10_000) / planNano) : null;
       return {
         tool,
-        plan_id: sub.plan_id,
-        plan_label: resolvePlanLabel(tool, sub.plan_id, sub.custom_monthly_usd),
+        plan_id: primary ? primary.plan : null,
+        plan_label: primary
+          ? resolvePlanLabel(tool, primary.plan, primary.custom_monthly_usd)
+          : null,
         plan_price_nanodollars: planNano,
         api_cost_nanodollars: apiNano,
         roi_bps: roiBps,
@@ -904,16 +923,14 @@ class DemoHubStore {
 
   createJoinToken(req: CreateJoinTokenRequest): CreateJoinTokenResponse {
     const rand = Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
-    const token = `tkj_${rand}`;
+    const join_token = `tkj_${rand}`;
     const hubUrl = this.config.server.url || "https://hub.tokonomi.ts.net";
-    const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+    const expires_at_us = (Date.now() + 15 * 60_000) * 1000;
     return {
-      token,
-      expires_at: expiresAt,
-      ttl_seconds: 900,
-      hub_url: hubUrl,
-      target_machine_id: req.machine_id ?? null,
-      command: `tokonomi join ${hubUrl} ${token}`,
+      join_token,
+      expires_at_us,
+      machine_id: req.machine_id ?? null,
+      join_command: `tokonomi agent enroll ${hubUrl} ${join_token}`,
     };
   }
 
@@ -928,11 +945,10 @@ class DemoHubStore {
   getConfig(): HubConfigResponse {
     return {
       config: structuredClone(this.config),
-      raw_json: this.rawJson,
+      revision: this.currentRevision(),
+      error: this.parseError,
       etag: this.currentEtag(),
-      path: "~/.config/tokonomi/hub.json",
-      parse_error: this.parseError,
-      updated_at: this.configUpdatedAt,
+      raw_json: this.rawJson,
     };
   }
 
@@ -940,7 +956,8 @@ class DemoHubStore {
     nextConfig: HubConfig,
     ifMatch: string,
   ): { ok: true; response: HubConfigResponse } | { ok: false; latest: HubConfigResponse } {
-    if (ifMatch !== "*" && ifMatch !== this.currentEtag()) {
+    const normalized = ifMatch.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
+    if (normalized !== "*" && normalized !== this.currentRevision()) {
       return { ok: false, latest: this.getConfig() };
     }
     this.config = structuredClone(nextConfig);

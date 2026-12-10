@@ -113,7 +113,7 @@ describe("Tokonomi Hub Web UI pages", () => {
 
     await user.click(screen.getByRole("button", { name: /Add Machine/i }));
     const cmd = await screen.findByTestId("join-command-text");
-    expect(cmd.textContent).toMatch(/^tokonomi join https:\/\/.+ tkj_/);
+    expect(cmd.textContent).toMatch(/^tokonomi agent enroll https:\/\/.+ tkj_/);
     expect(screen.getAllByText(/expires in 15 minutes/i).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Done" }));

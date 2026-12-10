@@ -39,6 +39,10 @@ diesel::table! {
         secret_hash -> Binary,
         created_at_us -> BigInt,
         revoked_at_us -> Nullable<BigInt>,
+        os -> Nullable<Text>,
+        arch -> Nullable<Text>,
+        agent_version -> Nullable<Text>,
+        last_seen_at_us -> Nullable<BigInt>,
     }
 }
 

@@ -56,19 +56,19 @@ describe("format helpers", () => {
 });
 
 describe("bundled plan catalog", () => {
-  it("resolves built-in plans and custom monthly USD overrides", () => {
-    expect(BUNDLED_PLAN_CATALOG.claude_code.length).toBeGreaterThanOrEqual(4);
-    expect(resolvePlanPriceNanodollars("claude_code", "claude_max_20x")).toBe(
+  it("resolves built-in plans matching spec/config.md and custom monthly USD overrides", () => {
+    expect(BUNDLED_PLAN_CATALOG.claude_code.length).toBe(4);
+    expect(resolvePlanPriceNanodollars("claude_code", "ultra")).toBe(
       200 * NANODOLLARS_PER_USD,
     );
-    expect(resolvePlanPriceNanodollars("codex", "chatgpt_plus")).toBe(
+    expect(resolvePlanPriceNanodollars("codex", "plus")).toBe(
       20 * NANODOLLARS_PER_USD,
     );
-    expect(resolvePlanPriceNanodollars("antigravity", "google_ai_ultra")).toBe(
-      250 * NANODOLLARS_PER_USD,
+    expect(resolvePlanPriceNanodollars("antigravity", "ai_ultra_20x")).toBe(
+      199_990_000_000,
     );
-    expect(resolvePlanPriceNanodollars("claude_code", "none")).toBeNull();
-    expect(resolvePlanPriceNanodollars("claude_code", "custom", 150)).toBe(
+    expect(resolvePlanPriceNanodollars("claude_code", "free")).toBeNull();
+    expect(resolvePlanPriceNanodollars("claude_code", "max", 150)).toBe(
       150 * NANODOLLARS_PER_USD,
     );
     expect(resolvePlanLabel("claude_code", "custom", 150)).toBe("Custom ($150/mo)");

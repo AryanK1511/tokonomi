@@ -99,6 +99,21 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+function normalizeConfigResponse(
+  payload: { config: HubConfig; revision: string | null; error: string | null },
+  headerEtag: string | null,
+): HubConfigResponse {
+  const etag =
+    headerEtag ?? (payload.revision ? `"${payload.revision}"` : "");
+  return {
+    config: payload.config,
+    revision: payload.revision,
+    error: payload.error,
+    etag,
+    raw_json: JSON.stringify(payload.config, null, 2),
+  };
+}
+
 export const hubApi = {
   async getOverview(range = "30d"): Promise<OverviewResponse> {
     if (isDemoMode()) {
@@ -161,7 +176,12 @@ export const hubApi = {
 
   async searchTraces(
     query: string,
-    filters?: { tool?: string; machine_id?: string },
+    filters?: {
+      tool?: string;
+      machine_id?: string;
+      project?: string;
+      session_id?: string;
+    },
   ): Promise<TraceSearchResponse> {
     if (isDemoMode()) {
       return demoHubStore.searchTraces(query, filters);
@@ -171,6 +191,8 @@ export const hubApi = {
     if (filters?.machine_id && filters.machine_id !== "all") {
       qs.set("machine_id", filters.machine_id);
     }
+    if (filters?.project) qs.set("project", filters.project);
+    if (filters?.session_id) qs.set("session_id", filters.session_id);
     return fetchJson<TraceSearchResponse>(`/api/v1/traces/search?${qs.toString()}`);
   },
 
@@ -217,10 +239,11 @@ export const hubApi = {
     if (isDemoMode()) {
       return demoHubStore.createJoinToken(req);
     }
+    const body = req.machine_id ? { machine_id: req.machine_id } : {};
     return fetchJson<CreateJoinTokenResponse>("/api/v1/join-tokens", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(req),
+      body: JSON.stringify(body),
     });
   },
 
@@ -247,12 +270,12 @@ export const hubApi = {
         `Failed to load config (${response.status})`,
       );
     }
-    const data = (await response.json()) as HubConfigResponse;
-    const headerEtag = response.headers.get("etag");
-    return {
-      ...data,
-      etag: headerEtag ?? data.etag,
+    const data = (await response.json()) as {
+      config: HubConfig;
+      revision: string | null;
+      error: string | null;
     };
+    return normalizeConfigResponse(data, response.headers.get("etag"));
   },
 
   async saveConfig(
@@ -283,7 +306,21 @@ export const hubApi = {
     if (response.status === 409) {
       let latest: HubConfigResponse | null = null;
       try {
-        latest = (await response.json()) as HubConfigResponse;
+        const payload = (await response.json()) as Partial<{
+          config: HubConfig;
+          revision: string | null;
+          error: string | null;
+        }>;
+        if (payload && payload.config) {
+          latest = normalizeConfigResponse(
+            {
+              config: payload.config,
+              revision: payload.revision ?? null,
+              error: payload.error ?? null,
+            },
+            response.headers.get("etag"),
+          );
+        }
       } catch {
         latest = null;
       }
@@ -301,11 +338,11 @@ export const hubApi = {
       );
     }
 
-    const data = (await response.json()) as HubConfigResponse;
+    const data = (await response.json()) as { revision: string };
     const headerEtag = response.headers.get("etag");
-    return {
-      ...data,
-      etag: headerEtag ?? data.etag,
-    };
+    return normalizeConfigResponse(
+      { config, revision: data.revision, error: null },
+      headerEtag,
+    );
   },
 };

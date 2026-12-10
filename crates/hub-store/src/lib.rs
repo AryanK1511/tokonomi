@@ -164,15 +164,103 @@ pub enum TraceDeletion {
         tool: Tool,
         session_id: String,
     },
+    SessionAnyTool {
+        machine_id: String,
+        session_id: String,
+    },
     Project {
         project: String,
     },
     Machine {
         machine_id: String,
     },
+    OlderThan {
+        before_us: i64,
+    },
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct DeletionReport {
     pub chunks_deleted: u64,
+    pub sessions_deleted: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MachineRecord {
+    pub machine_id: String,
+    pub hostname: String,
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub agent_version: Option<String>,
+    pub last_seen_at_us: Option<i64>,
+    pub created_at_us: i64,
+    pub revoked_at_us: Option<i64>,
+}
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentFilter {
+    #[default]
+    All,
+    Only,
+    Exclude,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UsageQueryFilter {
+    pub since_us: Option<i64>,
+    pub until_us: Option<i64>,
+    pub tool: Option<Tool>,
+    pub machine_id: Option<String>,
+    pub subagents: SubagentFilter,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HubUsageEvent {
+    pub machine_id: String,
+    pub event: tokonomi_core::model::UsageEvent,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SessionListFilter {
+    pub tool: Option<Tool>,
+    pub machine_id: Option<String>,
+    pub q: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionDetailRecord {
+    pub session: SessionRollup,
+    pub descendants: Vec<SessionRollup>,
+    pub steps: Vec<tokonomi_core::model::UsageEvent>,
+    pub has_traces: bool,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptTurnKind {
+    Prompt,
+    Reply,
+    Thinking,
+    ToolCall,
+    ToolOutput,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptTurn {
+    pub turn_index: usize,
+    pub kind: TranscriptTurnKind,
+    pub timestamp_us: Option<i64>,
+    pub model: Option<String>,
+    pub tool_name: Option<String>,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SessionTranscript {
+    pub machine_id: String,
+    pub tool: Tool,
+    pub session_id: String,
+    pub turns: Vec<TranscriptTurn>,
+    pub skipped_chunks: u64,
 }
