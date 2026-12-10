@@ -17,6 +17,9 @@ use tokonomi_core::pricing::{
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{LocalStore, QueryFilter, SubagentFilter};
 
+use crate::agent_auth::{
+    AgentAuthError, CurlHubTransport, EnrollOptions, default_credentials_path, enroll,
+};
 use crate::config::{
     ConfigError, SourcesConfig, default_config_path, default_db_path, load_config,
     resolve_effective_sources,
@@ -62,6 +65,11 @@ pub enum CliError {
     Store(#[from] StoreError),
     #[error(transparent)]
     PricingCache(#[from] PricingCacheError),
+    #[error(transparent)]
+    AgentAuth(#[from] AgentAuthError),
+    #[cfg(feature = "hub")]
+    #[error(transparent)]
+    Hub(#[from] tokonomi_hub::HubError),
     #[error("{0}")]
     Args(String),
 }
@@ -157,7 +165,7 @@ fn month_bounds(year: i32, month: u32) -> Result<(Timestamp, Timestamp), CliErro
     Ok((start, end))
 }
 
-fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
+pub(crate) fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
     *idx += 1;
     args.get(*idx)
         .cloned()
@@ -546,7 +554,66 @@ fn run_local(
     }
 }
 
+fn system_hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn run_agent_enroll(args: &[String]) -> Result<String, CliError> {
+    let mut positional = Vec::new();
+    let mut allow_insecure_http = false;
+    let mut force = false;
+    let mut hostname = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--allow-insecure-http" => allow_insecure_http = true,
+            "--force" => force = true,
+            "--hostname" => hostname = Some(take_value(args, &mut i, "--hostname")?),
+            other if other.starts_with("--") => {
+                return Err(CliError::Args(format!(
+                    "unknown argument for `tokonomi agent enroll`: {other}"
+                )));
+            }
+            other => positional.push(other.to_owned()),
+        }
+        i += 1;
+    }
+    let [hub_url, join_token] = positional.as_slice() else {
+        return Err(CliError::Args(
+            "usage: tokonomi agent enroll <hub_url> <join_token> [--allow-insecure-http] [--force] [--hostname <name>]"
+                .to_owned(),
+        ));
+    };
+    let hostname = hostname.unwrap_or_else(system_hostname);
+    let credentials_path = default_credentials_path();
+    let credentials = enroll(
+        &CurlHubTransport,
+        &EnrollOptions {
+            hub_url,
+            join_token,
+            hostname: &hostname,
+            credentials_path: &credentials_path,
+            allow_insecure_http,
+            force,
+        },
+    )?;
+    Ok(format!(
+        "Enrolled as machine {}; credentials saved to {}\n",
+        credentials.machine_id,
+        credentials_path.display()
+    ))
+}
+
 fn run_agent(args: &[String]) -> Result<String, CliError> {
+    if args.first().map(String::as_str) == Some("enroll") {
+        return run_agent_enroll(&args[1..]);
+    }
     let mut config_path: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -647,8 +714,10 @@ where
         "local" => run_local(&strings[2..], cache_dir, fetcher, now),
         "agent" => run_agent(&strings[2..]),
         "pricing" => run_pricing(&strings[2..], cache_dir, fetcher, now),
+        #[cfg(feature = "hub")]
+        "hub" => crate::hub_cmd::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Run local collector scan\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local    Scan local tool logs and display usage & ROI summary\n  agent    Run local collector scan (`tokonomi agent enroll <hub_url> <join_token>` to join a Hub)\n  pricing  Manage pricing catalogs (`tokonomi pricing update`)\n  hub      Manage the Hub (`tokonomi hub token create`, `tokonomi hub machine revoke <id>`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(

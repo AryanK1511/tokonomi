@@ -35,3 +35,27 @@ _Avoid_: Built-in table, default prices
 **Cached Catalog**:
 The on-disk **Price Catalog** refreshed from upstream LiteLLM and `models.dev` feeds with HTTP `ETag` metadata.
 _Avoid_: Local cache, downloaded prices
+
+**Hub**:
+The self-hosted server that receives **Usage Events** from every **Agent**, stores them per **Machine**, and serves the web UI.
+_Avoid_: Server, backend, dashboard
+
+**Agent**:
+The background process on one **Machine** that scans tool logs into the **Local Store** and pushes **Unsynced Events** to the **Hub**.
+_Avoid_: Collector, daemon, client
+
+**Machine**:
+One computer registered with the **Hub**, identified by a hub-assigned machine ID.
+_Avoid_: Host, device, node
+
+**Join Token**:
+A one-time, short-lived token that the **Hub** shows in its UI to register a new **Machine** or re-enroll an existing one.
+_Avoid_: Invite code, enrollment key
+
+**Machine Secret**:
+The long-lived, revocable credential an **Agent** uses to authenticate to the **Hub**. The hub stores only its hash.
+_Avoid_: API key, agent token
+
+**Hub Store**:
+The SQLite database on the **Hub** (`hub.sqlite`) that holds **Machines**, **Join Token** hashes, and received **Usage Events**.
+_Avoid_: Hub DB, server database

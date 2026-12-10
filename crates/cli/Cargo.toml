@@ -17,9 +17,19 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
+tokonomi-hub = { path = "../hub", version = "0.1.0", optional = true }
 toml.workspace = true
 
+[features]
+default = ["hub"]
+hub = ["dep:tokonomi-hub"]
+
 [dev-dependencies]
+axum.workspace = true
+http-body-util.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+tower.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 
