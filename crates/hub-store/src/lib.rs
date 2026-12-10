@@ -1,6 +1,6 @@
 mod blob;
 mod hub;
-mod schema;
+pub mod schema;
 
 use std::fmt;
 

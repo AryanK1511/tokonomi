@@ -13,10 +13,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
-use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,13 +23,12 @@ use thiserror::Error;
 use tokonomi_core::config::{
     CollectionPolicy, ConfigError, HubConfig, default_hub_config_json, parse_hub_config,
 };
-use tokonomi_core::model::{UsageEvent, merge_events};
+use tokonomi_core::model::UsageEvent;
 
-mod schema;
+use tokonomi_hub_store::schema::{join_tokens, machines};
+use tokonomi_hub_store::{ChunkBlobStore, ChunkUpload, HubStore, LocalFsBlobStore};
+pub use tokonomi_hub_store::{DeletionReport, IndexReport, TraceDeletion};
 
-use schema::{join_tokens, machines, usage_events};
-
-const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 const JOIN_TOKEN_TTL_US: i64 = 900_000_000;
 const JOIN_TOKEN_PREFIX: &str = "tkj_";
 const MACHINE_SECRET_PREFIX: &str = "tks_";
@@ -40,6 +37,7 @@ const SECRET_BYTES: usize = 32;
 const MACHINE_ID_BYTES: usize = 16;
 const MAX_HOSTNAME_BYTES: usize = 255;
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub const TRACE_INDEX_INTERVAL: Duration = Duration::from_secs(5);
 
 pub trait Clock: Send + Sync + fmt::Debug {
     fn now_us(&self) -> i64;
@@ -127,7 +125,8 @@ fn reload_config(config: &Mutex<ConfigState>) {
 
 #[derive(Clone)]
 pub struct HubState {
-    conn: Arc<Mutex<SqliteConnection>>,
+    store: Arc<HubStore>,
+    blobs: Arc<dyn ChunkBlobStore>,
     clock: Arc<dyn Clock>,
     audit: AuditWriter,
     config: Arc<Mutex<ConfigState>>,
@@ -139,6 +138,14 @@ impl fmt::Debug for HubState {
             .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Queryable)]
+pub struct MachineInfo {
+    pub machine_id: String,
+    pub hostname: String,
+    pub created_at_us: i64,
+    pub revoked_at_us: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,23 +200,13 @@ impl HubState {
         clock: Arc<dyn Clock>,
         audit: AuditWriter,
     ) -> Result<Self, HubError> {
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(store_err)?;
-        }
-        let url = db_path
-            .to_str()
-            .ok_or_else(|| HubError::Store("hub store path is not valid UTF-8".to_owned()))?;
-        let mut conn = SqliteConnection::establish(url).map_err(store_err)?;
-        conn.batch_execute(
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; \
-             PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
-        )
-        .map_err(store_err)?;
-        conn.run_pending_migrations(MIGRATIONS).map_err(store_err)?;
+        let store = HubStore::open(db_path).map_err(store_err)?;
+        let data_dir = db_path.parent().unwrap_or(Path::new("."));
         let (active, active_value) =
             parse_config_text(&default_hub_config_json()).map_err(store_err)?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            store: Arc::new(store),
+            blobs: Arc::new(LocalFsBlobStore::new(data_dir)),
             clock,
             audit,
             config: Arc::new(Mutex::new(ConfigState {
@@ -306,37 +303,18 @@ impl HubState {
     }
 
     fn store_events(&self, machine_id: &str, events: &[UsageEvent]) -> Result<(), HubError> {
-        self.conn()?
-            .immediate_transaction(|conn| -> QueryResult<()> {
-                for event in events {
-                    let existing: Option<String> = usage_events::table
-                        .find((machine_id, &event.event_id))
-                        .select(usage_events::event_json)
-                        .first(conn)
-                        .optional()?;
-                    let merged = existing
-                        .and_then(|json| serde_json::from_str::<UsageEvent>(&json).ok())
-                        .map_or_else(|| event.clone(), |old| merge_events(&old, event));
-                    let event_json = serde_json::to_string(&merged)
-                        .map_err(|e| diesel::result::Error::SerializationError(Box::new(e)))?;
-                    diesel::replace_into(usage_events::table)
-                        .values((
-                            usage_events::machine_id.eq(machine_id),
-                            usage_events::event_id.eq(&merged.event_id),
-                            usage_events::tool.eq(merged.tool.as_str()),
-                            usage_events::event_json.eq(event_json),
-                        ))
-                        .execute(conn)?;
-                }
-                Ok(())
-            })
+        self.store
+            .ingest_events(machine_id, events)
+            .map(|_| ())
             .map_err(store_err)
     }
 
+    pub fn store(&self) -> &HubStore {
+        &self.store
+    }
+
     fn conn(&self) -> Result<MutexGuard<'_, SqliteConnection>, HubError> {
-        self.conn
-            .lock()
-            .map_err(|_| HubError::Store("hub store lock poisoned".to_owned()))
+        self.store.connection().map_err(store_err)
     }
 
     fn audit(&self, event: &str, machine_id: Option<&str>, outcome: &str) {
@@ -384,6 +362,50 @@ impl HubState {
             expires_at_us,
             machine_id: machine_id.map(str::to_owned),
         })
+    }
+
+    pub fn list_machines(&self) -> Result<Vec<MachineInfo>, HubError> {
+        machines::table
+            .select((
+                machines::machine_id,
+                machines::hostname,
+                machines::created_at_us,
+                machines::revoked_at_us,
+            ))
+            .order(machines::created_at_us.asc())
+            .load(&mut *self.conn()?)
+            .map_err(store_err)
+    }
+
+    pub fn index_pending_traces(&self) -> Result<IndexReport, HubError> {
+        self.store
+            .index_pending(self.blobs.as_ref(), self.clock.now_us())
+            .map_err(store_err)
+    }
+
+    pub fn reindex_traces(&self) -> Result<IndexReport, HubError> {
+        self.store
+            .reindex(self.blobs.as_ref(), self.clock.now_us())
+            .map_err(store_err)
+    }
+
+    pub fn delete_traces(&self, target: &TraceDeletion) -> Result<DeletionReport, HubError> {
+        self.store
+            .delete_traces(self.blobs.as_ref(), target)
+            .map_err(store_err)
+    }
+
+    pub fn spawn_trace_indexer(&self, interval: Duration) {
+        let store: Weak<HubStore> = Arc::downgrade(&self.store);
+        let blobs = Arc::clone(&self.blobs);
+        let clock = Arc::clone(&self.clock);
+        std::thread::spawn(move || {
+            while let Some(store) = store.upgrade() {
+                let _ = store.index_pending(blobs.as_ref(), clock.now_us());
+                drop(store);
+                std::thread::sleep(interval);
+            }
+        });
     }
 
     pub fn revoke_machine(&self, machine_id: &str) -> Result<(), HubError> {
@@ -662,17 +684,70 @@ async fn ingest_route(State(state): State<HubState>, headers: HeaderMap, body: B
     }
 }
 
-async fn trace_chunks_route(State(state): State<HubState>, headers: HeaderMap) -> Response {
+const TRACE_PARSER_VERSION: i64 = 1;
+
+fn chunk_upload(machine_id: &str, headers: &HeaderMap, body: Bytes) -> Option<ChunkUpload> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let sha256 = header("x-tokonomi-sha256")?;
+    let source_hash = header("x-tokonomi-source-hash")?;
+    let is_hex64 = |v: &str| {
+        v.len() == 64
+            && v.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    if !is_hex64(sha256) || !is_hex64(source_hash) {
+        return None;
+    }
+    Some(ChunkUpload {
+        machine_id: machine_id.to_owned(),
+        tool: header("x-tokonomi-tool")?.parse().ok()?,
+        session_id: header("x-tokonomi-session-id")?.to_owned(),
+        source_hash: source_hash.to_owned(),
+        seq: header("x-tokonomi-seq")?.parse().ok()?,
+        sha256: sha256.to_owned(),
+        parser_version: TRACE_PARSER_VERSION,
+        compressed: body.to_vec(),
+    })
+}
+
+async fn trace_chunks_route(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let machine_id = match authenticated(&state, &headers) {
         Ok(id) => id,
         Err(response) => return response,
     };
     let policy = state.collection_policy(&machine_id);
-    if policy.traces {
-        // Trace chunk storage is specified separately; only the traces-off discard is defined.
-        return StatusCode::NOT_IMPLEMENTED.into_response();
+    if !policy.traces {
+        return policy_response(&policy);
     }
-    policy_response(&policy)
+    let Some(upload) = chunk_upload(&machine_id, &headers, body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing or malformed trace chunk headers" })),
+        )
+            .into_response();
+    };
+    if !policy.allows_tool(upload.tool) {
+        return policy_response(&policy);
+    }
+    match state.store.put_trace_chunk(state.blobs.as_ref(), &upload) {
+        Ok(outcome) if outcome.http_status() == 200 => policy_response(&policy),
+        Ok(outcome) => (
+            StatusCode::from_u16(outcome.http_status()).unwrap_or(StatusCode::BAD_REQUEST),
+            Json(json!({ "error": format!("{outcome:?}") })),
+        )
+            .into_response(),
+        Err(err) => error_response(&store_err(err)),
+    }
 }
 
 async fn get_config_route(State(state): State<HubState>) -> Response {
@@ -754,6 +829,7 @@ pub fn router(state: HubState) -> Router {
 pub fn serve(state: HubState) -> Result<(), HubError> {
     let addr = state.bind_addr();
     state.watch_config();
+    state.spawn_trace_indexer(TRACE_INDEX_INTERVAL);
     let runtime = tokio::runtime::Runtime::new().map_err(store_err)?;
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::bind(&addr)
