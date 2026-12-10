@@ -295,3 +295,108 @@ impl TraceShipper {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{AgentEndpoint, Credentials, HubResponse, HubTransport};
+    use tempfile::TempDir;
+
+    struct AcceptAll;
+
+    impl HubTransport for AcceptAll {
+        fn post(&self, _u: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
+            Ok(HubResponse {
+                status: 200,
+                body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#.to_owned(),
+            })
+        }
+
+        fn post_bytes(
+            &self,
+            url: &str,
+            bearer: Option<&str>,
+            _h: &[(&str, String)],
+            _b: &[u8],
+        ) -> Result<HubResponse, String> {
+            self.post(url, bearer, "")
+        }
+    }
+
+    fn client() -> Result<HubClient, Box<dyn std::error::Error>> {
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".to_owned(),
+            machine_id: "m".to_owned(),
+            machine_secret: "tks_1".to_owned(),
+        };
+        let mut client = HubClient::new(creds, Box::new(AcceptAll), false)?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        Ok(client)
+    }
+
+    #[test]
+    fn file_identity_distinguishes_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&a, "x")?;
+        fs::write(&b, "x")?;
+        let id_a = file_identity(&fs::metadata(&a)?);
+        assert_eq!(id_a, file_identity(&fs::metadata(&a)?));
+        assert_ne!(id_a, file_identity(&fs::metadata(&b)?));
+        assert!(id_a.is_some_and(|id| id.contains(':')));
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_metadata_column_and_malformed_rows_are_exported_with_warnings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let db = dir.path().join("c.db");
+        let conn = Connection::open(&db)?;
+        conn.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);
+             INSERT INTO steps VALUES (1, x'0801'), (2, x'0f');",
+        )?;
+        drop(conn);
+        let mut store = LocalStore::open_in_memory()?;
+        let mut hub = client()?;
+        let out = TraceShipper::new(Instant::now()).ship_antigravity_db(
+            &mut store,
+            &mut hub,
+            &db,
+            false,
+            Timestamp::now(),
+            &mut |_| {},
+        )?;
+        assert_eq!(out.chunks_uploaded, 1);
+        assert_eq!(out.warnings.len(), 1);
+        let cursor = store
+            .get_trace_cursor(&db.to_string_lossy())?
+            .ok_or("cursor")?;
+        assert_eq!((cursor.last_row_idx, cursor.last_meta_idx), (Some(2), None));
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_without_pending_delay_does_not_sleep() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("s.jsonl");
+        fs::write(&path, "{\"a\":1}\n")?;
+        let started = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        let mut sleeps = Vec::new();
+        let out = TraceShipper::new(started).ship_jsonl_file(
+            &mut LocalStore::open_in_memory()?,
+            &mut client()?,
+            Tool::ClaudeCode,
+            &path,
+            true,
+            Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            &mut |d| sleeps.push(d),
+        )?;
+        assert_eq!(out.chunks_uploaded, 1);
+        assert!(sleeps.is_empty(), "{sleeps:?}");
+        Ok(())
+    }
+}

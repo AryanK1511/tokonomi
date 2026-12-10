@@ -737,6 +737,33 @@ mod tests {
     }
 
     #[test]
+    fn unsent_batch_for_tools_filters_by_tool() -> Result<(), StoreError> {
+        let mut store = LocalStore::open_in_memory()?;
+        for (id, tool) in [("a", Tool::ClaudeCode), ("b", Tool::Codex)] {
+            store.upsert_event(&UsageEvent {
+                event_id: id.to_owned(),
+                tool,
+                model: "m".to_owned(),
+                session_id: "s".to_owned(),
+                is_subagent: false,
+                subagent_id: None,
+                timestamp: Timestamp::UNIX_EPOCH,
+                tokens: TokenCounts {
+                    input_tokens: 1,
+                    ..TokenCounts::default()
+                },
+                project: None,
+                parent_session_id: None,
+            })?;
+        }
+        let codex = store.fetch_unsent_batch_for_tools(10, &[Tool::Codex])?;
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].event_id, "b");
+        assert!(store.fetch_unsent_batch_for_tools(10, &[])?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn debug_hides_connection() -> Result<(), StoreError> {
         let store = LocalStore::open_in_memory()?;
         assert_eq!(format!("{store:?}"), "LocalStore { .. }");

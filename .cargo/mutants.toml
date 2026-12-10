@@ -1,2 +1,3 @@
-# Disabling the shutdown signal makes LiveWatcher::run spin forever, which cargo-mutants reports as TIMEOUT rather than caught.
-exclude_re = ["ShutdownSignal::trigger", "ShutdownSignal::is_triggered"]
+# Disabling the shutdown signal makes LiveWatcher::run spin forever, and dropping `--once` from
+# `agent run` parsing starts the live watcher; cargo-mutants reports both as TIMEOUT rather than caught.
+exclude_re = ["ShutdownSignal::trigger", "ShutdownSignal::is_triggered", "parse_agent_args"]

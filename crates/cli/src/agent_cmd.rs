@@ -354,3 +354,147 @@ pub(crate) fn run_agent_subcommand(
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokonomi_agent::auth::{AgentEndpoint, Credentials, HubResponse};
+
+    struct AcceptAll;
+
+    impl HubTransport for AcceptAll {
+        fn post(&self, _u: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
+            Ok(HubResponse {
+                status: 200,
+                body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#.to_owned(),
+            })
+        }
+
+        fn post_bytes(
+            &self,
+            url: &str,
+            bearer: Option<&str>,
+            _h: &[(&str, String)],
+            _b: &[u8],
+        ) -> Result<HubResponse, String> {
+            self.post(url, bearer, "")
+        }
+    }
+
+    fn context(sources: SourcesConfig) -> Result<AgentRunContext, Box<dyn std::error::Error>> {
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".to_owned(),
+            machine_id: "m".to_owned(),
+            machine_secret: "tks_1".to_owned(),
+        };
+        let mut client = HubClient::new(creds, Box::new(AcceptAll), false)?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        Ok(AgentRunContext {
+            store: LocalStore::open_in_memory()?,
+            sources,
+            client: Some(client),
+            syncer: EventSyncer::new(),
+            shipper: TraceShipper::new(Instant::now()),
+            resolver: ProjectResolver::new(None),
+            tracker: SessionProjectTracker::new(),
+            sleep: Box::new(|_| {}),
+            events_synced: 0,
+            chunks_uploaded: 0,
+        })
+    }
+
+    #[test]
+    fn parse_agent_args_reads_known_flags_and_rejects_others() -> Result<(), CliError> {
+        let args: Vec<String> = ["--once", "--json", "--allow-insecure-http", "--config", "c"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let all = ["--once", "--json", "--allow-insecure-http", "--config"];
+        let parsed = parse_agent_args("run", &args, &all)?;
+        assert!(parsed.once && parsed.json && parsed.allow_insecure_http);
+        assert_eq!(parsed.config_path, Some(PathBuf::from("c")));
+        assert!(!parse_agent_args("run", &[], &all)?.once);
+        assert!(parse_agent_args("run", &args, &["--once"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn agent_sources_default_antigravity_only_for_implicit_default_config() {
+        let default_cfg = LocalConfig::default();
+        assert_eq!(
+            agent_sources(&default_cfg, false),
+            resolve_effective_sources(&SourcesConfig::default(), true)
+        );
+        assert_eq!(
+            agent_sources(&default_cfg, true),
+            resolve_effective_sources(&SourcesConfig::default(), false)
+        );
+        let custom = LocalConfig {
+            sources: SourcesConfig {
+                claude_projects_dir: Some(PathBuf::from("/c")),
+                ..SourcesConfig::default()
+            },
+            ..LocalConfig::default()
+        };
+        assert_eq!(
+            agent_sources(&custom, false),
+            resolve_effective_sources(&custom.sources, false)
+        );
+        if home_dir().is_some() {
+            assert_ne!(
+                agent_sources(&default_cfg, false),
+                agent_sources(&default_cfg, true)
+            );
+        }
+    }
+
+    #[test]
+    fn ship_counts_antigravity_chunks_and_skips_summary_dbs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        for name in ["x.db", "conversation_summaries.db"] {
+            let conn = rusqlite::Connection::open(dir.path().join(name))?;
+            conn.execute_batch(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
+                 INSERT INTO steps VALUES (1, x'0801');",
+            )?;
+        }
+        let mut ctx = context(SourcesConfig {
+            antigravity_dirs: vec![dir.path().to_path_buf()],
+            ..SourcesConfig::default()
+        })?;
+        ctx.ship(false);
+        assert_eq!(ctx.chunks_uploaded, 1);
+        let key = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        assert!(ctx.store.get_trace_cursor(&key("x.db"))?.is_some());
+        assert!(
+            ctx.store
+                .get_trace_cursor(&key("conversation_summaries.db"))?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fs_events_scan_only_the_given_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj)?;
+        std::fs::write(
+            proj.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"assistant","sessionId":"s1","isSidechain":false,"requestId":"r1","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+                "\n"
+            ),
+        )?;
+        let mut ctx = context(SourcesConfig {
+            claude_projects_dir: Some(dir.path().to_path_buf()),
+            ..SourcesConfig::default()
+        })?;
+        assert_eq!(ctx.handle_reason(&RescanReason::FsEvents(Vec::new()))?, 0);
+        assert_eq!(ctx.store.count_events()?, 0);
+        assert_eq!(ctx.handle_reason(&RescanReason::Periodic)?, 1);
+        assert_eq!(ctx.events_synced, 1);
+        Ok(())
+    }
+}
