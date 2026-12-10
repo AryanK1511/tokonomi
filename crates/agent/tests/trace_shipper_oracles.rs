@@ -368,7 +368,7 @@ fn backfill_waits_by_throttle_and_live_uploads_do_not() -> Result<(), Box<dyn st
     let mut store = LocalStore::open_in_memory()?;
     let recorder = Recorder::new(vec![Ok((200, POLICY_ALL))]);
     let mut hub = with_policy(&recorder, &mut store)?;
-    let mut shipper = TraceShipper::new(Instant::now());
+    let mut shipper = TraceShipper::new(Instant::now() + Duration::from_secs(3_600));
 
     let mut waits = Vec::new();
     shipper.ship_jsonl_file(

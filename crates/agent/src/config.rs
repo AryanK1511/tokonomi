@@ -103,3 +103,72 @@ pub fn filter_sources_by_policy(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokonomi_core::config::RedactionPolicy;
+
+    #[test]
+    fn effective_sources_fill_home_defaults_and_antigravity_only_on_request() {
+        let configured = SourcesConfig {
+            claude_projects_dir: Some(PathBuf::from("/c")),
+            codex_sessions_dir: None,
+            antigravity_dirs: Vec::new(),
+        };
+        let home = home_dir();
+        assert_eq!(
+            home,
+            std::env::var_os("HOME").map(PathBuf::from).or(home.clone())
+        );
+        let without = resolve_effective_sources(&configured, false);
+        assert_eq!(without.claude_projects_dir, Some(PathBuf::from("/c")));
+        assert!(without.antigravity_dirs.is_empty());
+        if let Some(h) = home {
+            assert!(!h.as_os_str().is_empty());
+            assert_eq!(
+                without.codex_sessions_dir,
+                Some(h.join(".codex").join("sessions"))
+            );
+            let with = resolve_effective_sources(&configured, true);
+            assert_eq!(
+                with.antigravity_dirs.first(),
+                Some(
+                    &h.join(".gemini")
+                        .join("antigravity-cli")
+                        .join("conversations")
+                )
+            );
+        }
+        let explicit = SourcesConfig {
+            antigravity_dirs: vec![PathBuf::from("/ag")],
+            ..configured
+        };
+        assert_eq!(
+            resolve_effective_sources(&explicit, true).antigravity_dirs,
+            vec![PathBuf::from("/ag")]
+        );
+    }
+
+    #[test]
+    fn policy_filter_drops_sources_of_excluded_tools() {
+        let sources = SourcesConfig {
+            claude_projects_dir: Some(PathBuf::from("/c")),
+            codex_sessions_dir: Some(PathBuf::from("/x")),
+            antigravity_dirs: vec![PathBuf::from("/ag")],
+        };
+        let policy = |tools: Vec<Tool>| CollectionPolicy {
+            traces: true,
+            tools,
+            exclude_projects: Vec::new(),
+            exclude_trace_projects: Vec::new(),
+            redaction: RedactionPolicy::default(),
+        };
+        let all = policy(vec![Tool::ClaudeCode, Tool::Codex, Tool::Antigravity]);
+        assert_eq!(filter_sources_by_policy(&sources, &all), sources);
+        let codex_only = filter_sources_by_policy(&sources, &policy(vec![Tool::Codex]));
+        assert_eq!(codex_only.claude_projects_dir, None);
+        assert_eq!(codex_only.codex_sessions_dir, Some(PathBuf::from("/x")));
+        assert!(codex_only.antigravity_dirs.is_empty());
+    }
+}

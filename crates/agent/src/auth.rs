@@ -265,10 +265,6 @@ impl HubClient {
         self.stopped
     }
 
-    pub fn machine_id(&self) -> &str {
-        &self.credentials.machine_id
-    }
-
     fn check_allowed(&self, endpoint: AgentEndpoint) -> Result<(), AgentAuthError> {
         if self.stopped {
             return Err(AgentAuthError::ReEnrollRequired);
@@ -609,5 +605,120 @@ mod tests {
             .post(&format!("http://127.0.0.1:{port}/x"), None, "{}")
             .unwrap_err();
         assert!(err.starts_with("curl failed"), "{err}");
+    }
+
+    #[derive(Default)]
+    struct Counting {
+        calls: std::sync::Mutex<Vec<String>>,
+        status: u16,
+        body: String,
+    }
+
+    impl HubTransport for std::sync::Arc<Counting> {
+        fn post(&self, url: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
+            self.calls
+                .lock()
+                .map_err(|e| e.to_string())?
+                .push(url.to_owned());
+            Ok(HubResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post_bytes(
+            &self,
+            url: &str,
+            bearer: Option<&str>,
+            _h: &[(&str, String)],
+            _b: &[u8],
+        ) -> Result<HubResponse, String> {
+            self.post(url, bearer, "")
+        }
+    }
+
+    fn policy_json(traces: bool) -> String {
+        format!(
+            r#"{{"collection_policy":{{"traces":{traces},"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{{"enabled":true,"extra_patterns":[]}}}}}}"#
+        )
+    }
+
+    fn hub(status: u16, body: String) -> (HubClient, std::sync::Arc<Counting>) {
+        let transport = std::sync::Arc::new(Counting {
+            calls: std::sync::Mutex::default(),
+            status,
+            body,
+        });
+        let client = HubClient::new(creds(), Box::new(transport.clone()), false).unwrap();
+        (client, transport)
+    }
+
+    #[test]
+    fn client_gates_requests_on_policy_traces_and_revocation() {
+        let (mut client, transport) = hub(200, policy_json(false));
+        assert!(matches!(
+            client.post(AgentEndpoint::Ingest, "{}"),
+            Err(AgentAuthError::PolicyMissing)
+        ));
+        assert!(matches!(
+            client.post_trace_chunk(&[], b"x"),
+            Err(AgentAuthError::PolicyMissing)
+        ));
+        assert!(transport.calls.lock().unwrap().is_empty());
+
+        client.post(AgentEndpoint::Heartbeat, "{}").unwrap();
+        assert!(client.policy().is_some_and(|p| !p.traces));
+        assert!(matches!(
+            client.post_trace_chunk(&[], b"x"),
+            Err(AgentAuthError::TracesDisabled)
+        ));
+        client.post(AgentEndpoint::Ingest, "{}").unwrap();
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
+
+        let (mut traced, transport) = hub(200, policy_json(true));
+        traced.post(AgentEndpoint::Heartbeat, "{}").unwrap();
+        traced.post_trace_chunk(&[], b"x").unwrap();
+        assert!(transport.calls.lock().unwrap()[1].ends_with("/api/v1/agent/traces/chunks"));
+
+        let (mut revoked, transport) = hub(401, String::new());
+        assert!(!revoked.is_stopped());
+        assert!(matches!(
+            revoked.post(AgentEndpoint::Heartbeat, "{}"),
+            Err(AgentAuthError::ReEnrollRequired)
+        ));
+        assert!(revoked.is_stopped());
+        assert!(matches!(
+            revoked.post(AgentEndpoint::Heartbeat, "{}"),
+            Err(AgentAuthError::ReEnrollRequired)
+        ));
+        assert_eq!(transport.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn curl_transport_uploads_binary_bodies_with_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/api/v1/agent/traces/chunks",
+            listener.local_addr().unwrap()
+        );
+        let server = serve_once(listener);
+        let response = CurlHubTransport
+            .post_bytes(
+                &url,
+                Some("tks_abc"),
+                &[("X-Tokonomi-Seq", "3".to_owned())],
+                b"chunk-bytes",
+            )
+            .unwrap();
+        let (headers, received) = server.join().unwrap();
+        assert_eq!(response.status, 201);
+        assert_eq!(received, "chunk-bytes");
+        for needle in [
+            "Authorization: Bearer tks_abc",
+            "X-Tokonomi-Seq: 3",
+            "Content-Type: application/zstd",
+        ] {
+            assert!(headers.contains(needle), "{needle} missing from {headers}");
+        }
     }
 }
