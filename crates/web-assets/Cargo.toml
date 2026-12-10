@@ -1,0 +1,16 @@
+[package]
+name = "tokonomi-web-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rust-embed = { version = "8", default-features = false, features = ["debug-embed"] }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #f8f9fb;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f3f4f6;
+  --bg-subtle: #eceef2;
+  --border-hairline: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-claude: #d97757;
+  --accent-codex: #10b981;
+  --accent-antigravity: #6366f1;
+  --status-ok: #059669;
+  --status-warn: #d97706;
+  --status-err: #e11d48;
+  --chart-grid: rgba(15, 23, 42, 0.06);
+  --chart-axis: #64748b;
+  --chart-tooltip-bg: #ffffff;
+  --chart-tooltip-border: rgba(15, 23, 42, 0.12);
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-canvas: #0a0b0e;
+  --bg-panel: #111318;
+  --bg-elevated: #161920;
+  --bg-subtle: #1d212b;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --accent-claude: #d97757;
+  --accent-codex: #10b981;
+  --accent-antigravity: #818cf8;
+  --status-ok: #10b981;
+  --status-warn: #f59e0b;
+  --status-err: #f43f5e;
+  --chart-grid: rgba(255, 255, 255, 0.055);
+  --chart-axis: #6b7280;
+  --chart-tooltip-bg: #161920;
+  --chart-tooltip-border: rgba(255, 255, 255, 0.12);
+}
+
+* {
+  border-color: var(--border-hairline);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-panel {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+}
+
+.surface-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* Shiki block normalization */
+.tokonomi-shiki pre {
+  margin: 0;
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  overflow-x: auto;
+  background-color: var(--bg-canvas) !important;
+  border: 1px solid var(--border-hairline);
+}
+
+mark.trace-hit {
+  background-color: rgba(245, 158, 11, 0.24);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}

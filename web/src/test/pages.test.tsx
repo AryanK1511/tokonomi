@@ -1,0 +1,162 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createAppQueryClient, HubRoutes } from "@/App";
+import { setDemoMode } from "@/api/client";
+import { demoHubStore } from "@/api/demo-data";
+import { ThemeProvider } from "@/lib/theme";
+
+function renderAppAt(initialRoute: string) {
+  setDemoMode(true);
+  const queryClient = createAppQueryClient();
+  return render(
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[initialRoute]}>
+          <HubRoutes
+            demoMode={true}
+            onToggleDemoMode={() => {}}
+            onEnableDemo={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>,
+  );
+}
+
+describe("Tokonomi Hub Web UI pages", () => {
+  beforeEach(() => {
+    demoHubStore.reset();
+    window.localStorage.clear();
+  });
+
+  it("renders Overview KPIs, subscription ROI cards, unpriced model warning, and SSE badge", async () => {
+    renderAppAt("/");
+
+    expect(await screen.findByText("Overall Subscription ROI")).toBeInTheDocument();
+    expect(screen.getByText(/Unpriced models detected/i)).toBeInTheDocument();
+    expect(screen.getByText(/claude-experimental-preview-202612/i)).toBeInTheDocument();
+    expect(screen.getByTestId("sse-indicator")).toHaveTextContent("Demo Stream");
+    expect(screen.getByText("mbp-m4-max.local")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    const themeBtn = screen.getByRole("button", { name: /Switch to light theme/i });
+    await user.click(themeBtn);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
+  it("switches Attribution breakdowns across Machine, Project, Tool, Model, Subagent, and Day", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/attribution");
+
+    expect(await screen.findByText("dev/tokonomi")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Model" }));
+    expect(await screen.findByText("claude-opus-4-5")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Subagent" }));
+    expect(await screen.findByText("Subagent Workers")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Machine" }));
+    expect(await screen.findByText("workstation-nixos")).toBeInTheDocument();
+  });
+
+  it("filters Sessions and drills down into Session Detail waterfall and subagent tree", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/sessions");
+
+    expect(await screen.findByText("sess-cl-9f2a41")).toBeInTheDocument();
+    expect(screen.getByText("sess-cx-7c1b80")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    await waitFor(() => {
+      expect(screen.queryByText("sess-cl-9f2a41")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("sess-cx-7c1b80")).toBeInTheDocument();
+
+    await user.click(screen.getByText("sess-cx-7c1b80"));
+    expect(await screen.findByText("Parent & Subagent Tree")).toBeInTheDocument();
+    expect(screen.getByText("Step Execution Waterfall")).toBeInTheDocument();
+    expect(screen.getByText("Codebase Explorer (read-only)")).toBeInTheDocument();
+  });
+
+  it("searches Traces with highlighted snippets and deletes trace preserving usage stats", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/traces");
+
+    const searchInput = await screen.findByLabelText("Search traces");
+    await user.type(searchInput, "resolve_asset");
+
+    await waitFor(() => {
+      const marks = document.querySelectorAll("mark.trace-hit");
+      expect(marks.length).toBeGreaterThan(0);
+    });
+
+    await user.click(screen.getByRole("button", { name: /Delete Trace/i }));
+    expect(
+      await screen.findByText(/Usage statistics, token totals, API-equivalent costs/i),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Confirm Delete Trace/i }));
+    expect(
+      await screen.findByText(/Usage events & subscription ROI were preserved/i),
+    ).toBeInTheDocument();
+  });
+
+  it("mints a 15-min one-time join command and revokes a machine on Machines page", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/machines");
+
+    expect(await screen.findByText("mbp-m4-max.local")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Add Machine/i }));
+    const cmd = await screen.findByTestId("join-command-text");
+    expect(cmd.textContent).toMatch(/^tokonomi join https:\/\/.+ tkj_/);
+    expect(screen.getAllByText(/expires in 15 minutes/i).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    const revokeButtons = screen.getAllByRole("button", { name: /^Revoke$/i });
+    await user.click(revokeButtons[0]);
+    await user.click(screen.getByRole("button", { name: /Confirm Revoke/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Revoked").length).toBeGreaterThan(0);
+    });
+  });
+
+  it("handles Settings ETag 409 Conflict, broken external JSON banner, and Raw JSON tab", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings");
+
+    const urlInput = await screen.findByLabelText("server.url");
+    expect(urlInput).toHaveValue("https://hub.tokonomi.ts.net");
+
+    // Simulate external edit so next save triggers 409 Conflict.
+    await user.click(
+      screen.getByRole("button", { name: /Simulate External Edit/i }),
+    );
+    await user.click(screen.getByRole("button", { name: /Save hub\.json/i }));
+
+    expect(await screen.findByTestId("config-conflict-banner")).toBeInTheDocument();
+
+    // Overwrite remote using latest ETag clears the conflict banner.
+    await user.click(screen.getByRole("button", { name: /Overwrite Remote/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("config-conflict-banner")).not.toBeInTheDocument();
+    });
+
+    // Simulate broken external JSON and verify non-clobbering diagnostic banner.
+    await user.click(
+      screen.getByRole("button", { name: /Simulate Broken External JSON/i }),
+    );
+    expect(await screen.findByTestId("broken-json-banner")).toBeInTheDocument();
+
+    // Jump straight into Raw JSON tab.
+    await user.click(screen.getByRole("button", { name: /Inspect Raw JSON/i }));
+    const rawArea = await screen.findByLabelText("Raw hub.json editor");
+    expect((rawArea as HTMLTextAreaElement).value).toContain("trailing comma");
+  });
+});
