@@ -451,9 +451,12 @@ fn token_in(output: &str) -> Option<String> {
 #[tokio::test]
 async fn hub_token_create_cli_prints_usable_join_token() -> TestResult {
     let dir = TempDir::new()?;
-    let db = dir.path().join("hub.sqlite");
+    let db = dir.path().join("tokonomi.sqlite");
     let db_arg = db.display().to_string();
-    let output = run_cli(["tokonomi", "hub", "token", "create", "--db", &db_arg])?;
+    let cfg_arg = dir.path().join("config.json").display().to_string();
+    let output = run_cli([
+        "tokonomi", "hub", "token", "create", "--db", &db_arg, "--config", &cfg_arg,
+    ])?;
     let token = token_in(&output).ok_or("no tkj_ token printed")?;
     assert_eq!(token.len(), 47);
 
@@ -473,8 +476,9 @@ async fn hub_token_create_cli_prints_usable_join_token() -> TestResult {
 #[tokio::test]
 async fn hub_cli_targets_and_revokes_existing_machines_only() -> TestResult {
     let dir = TempDir::new()?;
-    let db = dir.path().join("hub.sqlite");
+    let db = dir.path().join("tokonomi.sqlite");
     let db_arg = db.display().to_string();
+    let cfg_arg = dir.path().join("config.json").display().to_string();
     let state = open_hub(&db)?;
     let token = state.create_join_token(None)?.join_token;
     let (status, value) = post(
@@ -503,7 +507,9 @@ async fn hub_cli_targets_and_revokes_existing_machines_only() -> TestResult {
             "--machine",
             "m_AAAAAAAAAAAAAAAAAAAAAA",
             "--db",
-            &db_arg
+            &db_arg,
+            "--config",
+            &cfg_arg
         ])
         .is_err()
     );
@@ -515,7 +521,9 @@ async fn hub_cli_targets_and_revokes_existing_machines_only() -> TestResult {
             "revoke",
             "m_AAAAAAAAAAAAAAAAAAAAAA",
             "--db",
-            &db_arg
+            &db_arg,
+            "--config",
+            &cfg_arg
         ])
         .is_err()
     );
@@ -528,6 +536,8 @@ async fn hub_cli_targets_and_revokes_existing_machines_only() -> TestResult {
         machine_id.as_str(),
         "--db",
         &db_arg,
+        "--config",
+        &cfg_arg,
     ])?;
     let (status, _) = post(&state, "/api/v1/agent/heartbeat", Some(&secret), json!({})).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -541,6 +551,8 @@ async fn hub_cli_targets_and_revokes_existing_machines_only() -> TestResult {
         machine_id.as_str(),
         "--db",
         &db_arg,
+        "--config",
+        &cfg_arg,
     ])?;
     let rotate = token_in(&output).ok_or("no tkj_ token printed")?;
     let (status, value) = post(

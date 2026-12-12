@@ -131,14 +131,14 @@ describe("Tokonomi Hub Web UI pages", () => {
     const user = userEvent.setup();
     renderAppAt("/settings");
 
-    const urlInput = await screen.findByLabelText("server.url");
+    const urlInput = await screen.findByLabelText("hub.server.url");
     expect(urlInput).toHaveValue("https://hub.tokonomi.ts.net");
 
     // Simulate external edit so next save triggers 409 Conflict.
     await user.click(
       screen.getByRole("button", { name: /Simulate External Edit/i }),
     );
-    await user.click(screen.getByRole("button", { name: /Save hub\.json/i }));
+    await user.click(screen.getByRole("button", { name: /Save config\.json/i }));
 
     expect(await screen.findByTestId("config-conflict-banner")).toBeInTheDocument();
 
@@ -156,7 +156,7 @@ describe("Tokonomi Hub Web UI pages", () => {
 
     // Jump straight into Raw JSON tab.
     await user.click(screen.getByRole("button", { name: /Inspect Raw JSON/i }));
-    const rawArea = await screen.findByLabelText("Raw hub.json editor");
+    const rawArea = await screen.findByLabelText("Raw config.json editor");
     expect((rawArea as HTMLTextAreaElement).value).toContain("trailing comma");
   });
 });

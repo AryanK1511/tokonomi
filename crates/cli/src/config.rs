@@ -47,12 +47,10 @@ pub fn resolve_hub_db_path(
     if let Some(path) = explicit {
         return path.to_path_buf();
     }
-    let share = home.join(".local").join("share").join("tokonomi");
-    let legacy = share.join("hub.sqlite");
-    if legacy.exists() {
-        return legacy;
-    }
-    config_db_path.map_or_else(|| share.join("tokonomi.sqlite"), Path::to_path_buf)
+    config_db_path.map_or_else(
+        || home.join(".local/share/tokonomi/tokonomi.sqlite"),
+        Path::to_path_buf,
+    )
 }
 
 pub(crate) fn configured_db_path(explicit_config: Option<&Path>) -> Option<PathBuf> {

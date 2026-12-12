@@ -18,22 +18,6 @@ const MACHINE_ID_BYTES: usize = 16;
 const DEFAULT_LOCAL_HOSTNAME: &str = "localhost";
 
 pub const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
-const KNOWN_SCHEMA_VERSIONS: [&str; 4] = [
-    "20261209000000",
-    "20261210000000",
-    "20261210120000",
-    UNIFIED_SCHEMA_VERSION,
-];
-const LEGACY_TABLES: [&str; 8] = [
-    "machines",
-    "join_tokens",
-    "usage_events",
-    "hub_usage_events",
-    "sessions",
-    "trace_chunks",
-    "source_cursors",
-    "trace_cursors",
-];
 
 const MIGRATIONS_TABLE_SQL: &str = "
 CREATE TABLE IF NOT EXISTS __diesel_schema_migrations (
@@ -398,16 +382,6 @@ fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     .map(|n| n > 0)
 }
 
-fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<BTreeSet<String>> {
-    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
-    let names = stmt.query_map([table], |r| r.get::<_, String>(0))?;
-    names.collect()
-}
-
-fn column_or_null<'a>(columns: &BTreeSet<String>, name: &'a str) -> &'a str {
-    if columns.contains(name) { name } else { "NULL" }
-}
-
 fn new_machine_id() -> Result<String, StoreError> {
     let mut buf = [0u8; MACHINE_ID_BYTES];
     getrandom::fill(&mut buf).map_err(|e| StoreError::Other(e.to_string()))?;
@@ -445,126 +419,6 @@ fn refresh_session(
     Ok(())
 }
 
-fn copy_legacy_rows(tx: &Transaction<'_>, legacy: &BTreeSet<&str>) -> Result<(), StoreError> {
-    if legacy.contains("machines") {
-        let cols = table_columns(tx, "legacy_machines")?;
-        tx.execute_batch(&format!(
-            "INSERT INTO machines (machine_id, hostname, secret_hash, is_local, created_at_us,
-                revoked_at_us, os, arch, agent_version, last_seen_at_us)
-             SELECT machine_id, hostname, secret_hash, 0, created_at_us, revoked_at_us,
-                {}, {}, {}, {} FROM legacy_machines;",
-            column_or_null(&cols, "os"),
-            column_or_null(&cols, "arch"),
-            column_or_null(&cols, "agent_version"),
-            column_or_null(&cols, "last_seen_at_us"),
-        ))?;
-    }
-    let local_id = ensure_local_machine(tx)?;
-    if legacy.contains("join_tokens") {
-        tx.execute_batch(
-            "INSERT INTO join_tokens (token_hash, machine_id, created_at_us, expires_at_us,
-                consumed_at_us)
-             SELECT token_hash, machine_id, created_at_us, expires_at_us, consumed_at_us
-             FROM legacy_join_tokens;",
-        )?;
-    }
-    if legacy.contains("hub_usage_events") {
-        tx.execute_batch(&format!(
-            "INSERT INTO usage_events ({EVENT_COLUMNS}, day_utc, synced_at)
-             SELECT {EVENT_COLUMNS}, day_utc, NULL FROM legacy_hub_usage_events;"
-        ))?;
-    }
-    if legacy.contains("usage_events") {
-        let cols = table_columns(tx, "legacy_usage_events")?;
-        tx.execute(
-            &format!(
-                "INSERT INTO usage_events ({EVENT_COLUMNS}, day_utc, synced_at)
-                 SELECT ?1, event_id, tool, model, session_id, is_subagent, subagent_id, {}, {},
-                    timestamp_us, input_tokens, output_tokens, thinking_tokens, cache_read_tokens,
-                    cache_write_5m_tokens, cache_write_1h_tokens, day_utc, {}
-                 FROM legacy_usage_events",
-                column_or_null(&cols, "project"),
-                column_or_null(&cols, "parent_session_id"),
-                column_or_null(&cols, "synced_at"),
-            ),
-            [&local_id],
-        )?;
-    }
-    if legacy.contains("sessions") {
-        tx.execute_batch(&format!(
-            "INSERT INTO sessions ({SESSION_COLUMNS})
-             SELECT {SESSION_COLUMNS} FROM legacy_sessions;"
-        ))?;
-    }
-    if legacy.contains("trace_chunks") {
-        tx.execute_batch(
-            "INSERT INTO trace_chunks (machine_id, tool, session_id, source_hash, seq, sha256,
-                blob_key, compressed_bytes, parser_version, indexed_at_us)
-             SELECT machine_id, tool, session_id, source_hash, seq, sha256, blob_key,
-                compressed_bytes, parser_version, indexed_at_us
-             FROM legacy_trace_chunks;",
-        )?;
-    }
-    if legacy.contains("source_cursors") {
-        tx.execute_batch(
-            "INSERT INTO source_cursors (source_path, file_id, byte_offset, last_row_idx,
-                checkpoint_json)
-             SELECT source_path, file_id, byte_offset, last_row_idx, checkpoint_json
-             FROM legacy_source_cursors;",
-        )?;
-    }
-    if legacy.contains("trace_cursors") {
-        tx.execute_batch(
-            "INSERT INTO trace_cursors (source_path, file_id, byte_offset, last_row_idx,
-                last_meta_idx, next_seq, source_hash)
-             SELECT source_path, file_id, byte_offset, last_row_idx, last_meta_idx, next_seq,
-                source_hash
-             FROM legacy_trace_cursors;",
-        )?;
-    }
-    let keys: Vec<(String, String)> = {
-        let mut stmt = tx.prepare(
-            "SELECT DISTINCT tool, session_id FROM usage_events e
-             WHERE machine_id = ?1 AND NOT EXISTS (
-                SELECT 1 FROM sessions s WHERE s.machine_id = e.machine_id
-                    AND s.tool = e.tool AND s.session_id = e.session_id)",
-        )?;
-        let rows = stmt.query_map([&local_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for (tool, session_id) in keys {
-        refresh_session(tx, &local_id, &tool, &session_id)?;
-    }
-    Ok(())
-}
-
-fn unify_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let mut legacy = BTreeSet::new();
-    for table in LEGACY_TABLES {
-        if table_exists(tx, table)? {
-            tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO legacy_{table};"))?;
-            legacy.insert(table);
-        }
-    }
-    let legacy_indexes: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'index' AND sql IS NOT NULL AND tbl_name LIKE 'legacy\\_%' ESCAPE '\\'",
-        )?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for index in legacy_indexes {
-        tx.execute_batch(&format!("DROP INDEX \"{index}\";"))?;
-    }
-    tx.execute_batch(UNIFIED_SCHEMA_SQL)?;
-    copy_legacy_rows(tx, &legacy)?;
-    for table in &legacy {
-        tx.execute_batch(&format!("DROP TABLE legacy_{table};"))?;
-    }
-    Ok(())
-}
-
 fn migrate(conn: &mut Connection) -> Result<String, StoreError> {
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     let result = (|| {
@@ -575,14 +429,14 @@ fn migrate(conn: &mut Connection) -> Result<String, StoreError> {
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        if let Some(unknown) = applied
-            .iter()
-            .find(|v| !KNOWN_SCHEMA_VERSIONS.contains(&v.as_str()))
-        {
-            return Err(StoreError::NewerSchema(unknown.clone()));
+        if let Some(newer) = applied.iter().find(|v| v.as_str() > UNIFIED_SCHEMA_VERSION) {
+            return Err(StoreError::NewerSchema(newer.clone()));
         }
-        if !applied.iter().any(|v| v == UNIFIED_SCHEMA_VERSION) {
-            unify_schema(&tx)?;
+        if let Some(older) = applied.iter().find(|v| v.as_str() < UNIFIED_SCHEMA_VERSION) {
+            return Err(StoreError::UnsupportedSchema(older.clone()));
+        }
+        if applied.is_empty() {
+            tx.execute_batch(UNIFIED_SCHEMA_SQL)?;
             tx.execute(
                 "INSERT INTO __diesel_schema_migrations (version) VALUES (?1)",
                 [UNIFIED_SCHEMA_VERSION],

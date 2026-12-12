@@ -1,24 +1,31 @@
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokonomi_core::config::{
-    CollectionPolicy, RedactionPolicy, Subscription, bundled_plan_catalog, default_hub_config_json,
-    parse_hub_config, parse_usd_nanodollars, provider_for_tool, resolve_plan_prices,
+    CollectionPolicy, ConfigError, HubConfig, RedactionPolicy, Subscription, bundled_plan_catalog,
+    default_tokonomi_config_json, parse_tokonomi_config, parse_usd_nanodollars, provider_for_tool,
+    resolve_plan_prices,
 };
 use tokonomi_core::model::Tool;
 
 fn default_config() -> Value {
     json!({
-        "server": { "url": "http://127.0.0.1:7742" },
         "subscriptions": [],
-        "logging": {
-            "traces": true,
-            "tools": ["claude_code", "codex", "antigravity"],
-            "exclude_projects": [],
-            "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] }
-        },
-        "machines": {}
+        "hub": {
+            "server": { "url": "http://127.0.0.1:7742" },
+            "logging": {
+                "traces": true,
+                "tools": ["claude_code", "codex", "antigravity"],
+                "exclude_projects": [],
+                "exclude_trace_projects": [],
+                "redaction": { "enabled": true, "extra_patterns": [] }
+            },
+            "machines": {}
+        }
     })
+}
+
+fn parse_hub_config(text: &str) -> Result<HubConfig, ConfigError> {
+    parse_tokonomi_config(text).map(|c| c.hub_config())
 }
 
 fn with(path: &[&str], value: Value) -> String {
@@ -211,7 +218,7 @@ fn server_url_validation_matches_agent_transport_guard() {
         "https://hub.example.com:8443/",
     ] {
         assert!(
-            parse_hub_config(&with(&["server", "url"], json!(ok))).is_ok(),
+            parse_hub_config(&with(&["hub", "server", "url"], json!(ok))).is_ok(),
             "{ok}"
         );
     }
@@ -228,7 +235,7 @@ fn server_url_validation_matches_agent_transport_guard() {
         "",
     ] {
         assert!(
-            parse_hub_config(&with(&["server", "url"], json!(bad))).is_err(),
+            parse_hub_config(&with(&["hub", "server", "url"], json!(bad))).is_err(),
             "{bad}"
         );
     }
@@ -245,7 +252,7 @@ fn bind_address_follows_server_url_scheme() -> Result<(), Box<dyn std::error::Er
         ("https://hub.example.ts.net", "127.0.0.1:7742"),
         ("https://hub.example.com:8443", "127.0.0.1:7742"),
     ] {
-        let config = parse_hub_config(&with(&["server", "url"], json!(url)))?;
+        let config = parse_hub_config(&with(&["hub", "server", "url"], json!(url)))?;
         assert_eq!(config.bind_addr(), bind, "{url}");
     }
     Ok(())
@@ -255,13 +262,13 @@ fn bind_address_follows_server_url_scheme() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn invalid_extra_pattern_is_rejected_with_its_text() {
     let err = parse_hub_config(&with(
-        &["logging", "redaction", "extra_patterns"],
+        &["hub", "logging", "redaction", "extra_patterns"],
         json!(["ok-[0-9]+", "(unclosed"]),
     ));
     assert!(err.err().is_some_and(|e| e.message.contains("(unclosed")));
 
     let mut config = default_config();
-    config["machines"] = json!({ "m_x": { "hostname": "h", "logging": { "redaction": { "extra_patterns": ["[z-a]"] } } } });
+    config["hub"]["machines"] = json!({ "m_x": { "hostname": "h", "logging": { "redaction": { "extra_patterns": ["[z-a]"] } } } });
     let err = parse_hub_config(&config.to_string());
     assert!(err.err().is_some_and(|e| e.message.contains("[z-a]")));
 }
@@ -270,12 +277,16 @@ fn invalid_extra_pattern_is_rejected_with_its_text() {
 #[test]
 fn unknown_keys_and_tools_are_rejected_by_name() {
     let mut machine_typo = default_config();
-    machine_typo["machines"] = json!({ "m_x": { "hostname": "h", "logging": { "trace": false } } });
+    machine_typo["hub"]["machines"] =
+        json!({ "m_x": { "hostname": "h", "logging": { "trace": false } } });
     let cases = [
-        (with(&["logging", "trace"], json!(false)), "trace"),
+        (with(&["hub", "logging", "trace"], json!(false)), "trace"),
         (with(&["extra"], json!(1)), "extra"),
-        (with(&["server", "port"], json!(1)), "port"),
-        (with(&["logging", "tools"], json!(["cursor"])), "cursor"),
+        (with(&["hub", "server", "port"], json!(1)), "port"),
+        (
+            with(&["hub", "logging", "tools"], json!(["cursor"])),
+            "cursor",
+        ),
         (machine_typo.to_string(), "trace"),
     ];
     for (text, name) in cases {
@@ -285,7 +296,7 @@ fn unknown_keys_and_tools_are_rejected_by_name() {
             "{name}: {err:?}"
         );
     }
-    let err = parse_hub_config("{\n  \"server\": ");
+    let err = parse_hub_config("{\n  \"hub\": ");
     assert!(
         err.err()
             .is_some_and(|e| e.line == Some(2) && e.column.is_some())
@@ -294,9 +305,10 @@ fn unknown_keys_and_tools_are_rejected_by_name() {
 
 // Covers: R-CFG-10
 #[test]
-fn default_hub_config_text_parses_to_defaults() -> Result<(), Box<dyn std::error::Error>> {
-    let text = default_hub_config_json();
-    assert_eq!(serde_json::from_str::<Value>(&text)?, default_config());
+fn default_config_text_parses_to_hub_defaults() -> Result<(), Box<dyn std::error::Error>> {
+    let text = default_tokonomi_config_json();
+    let value = serde_json::from_str::<Value>(&text)?;
+    assert_eq!(value["hub"], default_config()["hub"]);
     let config = parse_hub_config(&text)?;
     assert_eq!(config.server_url, "http://127.0.0.1:7742");
     assert!(config.subscriptions.is_empty() && config.machines.is_empty());
@@ -321,9 +333,9 @@ fn policy(traces: bool, tools: &[Tool], enabled: bool, patterns: &[&str]) -> Col
 fn collection_policy_replaces_set_fields_and_inherits_omitted_ones()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut config = default_config();
-    config["logging"]["exclude_projects"] = json!(["github.com/acme/secret"]);
-    config["logging"]["redaction"]["extra_patterns"] = json!(["acme-[0-9]+"]);
-    config["machines"] = json!({
+    config["hub"]["logging"]["exclude_projects"] = json!(["github.com/acme/secret"]);
+    config["hub"]["logging"]["redaction"]["extra_patterns"] = json!(["acme-[0-9]+"]);
+    config["hub"]["machines"] = json!({
         "m_a": { "hostname": "a", "logging": { "tools": ["codex"], "redaction": { "enabled": false } } },
         "m_b": { "hostname": "b", "logging": { "exclude_projects": [], "redaction": { "extra_patterns": ["b-[0-9]+"] } } },
         "m_c": { "hostname": "c" }

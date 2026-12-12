@@ -6,12 +6,9 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
-use tokonomi_core::config::{
-    CapturePolicy, CollectionPolicy, SyncPolicy, resolve_effective_sync_filter,
-};
+use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
 use tokonomi_core::model::UsageEvent;
 use tokonomi_store::error::StoreError;
-use tokonomi_store::store::LocalStore;
 use tokonomi_store::unified::TokonomiStore;
 
 use crate::auth::{AgentAuthError, AgentEndpoint, HubClient, heartbeat_payload};
@@ -107,35 +104,6 @@ pub struct EventSyncer {
     next_retry_at: Option<Instant>,
 }
 
-fn collect_allowed_batch<F>(
-    store: &LocalStore,
-    policy: &CollectionPolicy,
-    project_of: &mut F,
-) -> Result<Vec<UsageEvent>, SyncError>
-where
-    F: FnMut(&UsageEvent) -> Option<String>,
-{
-    let fetch_limit = if policy.exclude_projects.is_empty() {
-        MAX_INGEST_BATCH
-    } else {
-        usize::MAX
-    };
-    let rows = store.fetch_unsent_batch_for_tools(fetch_limit, &policy.tools)?;
-    let mut allowed = Vec::new();
-    for mut event in rows {
-        if let Some(project) = project_of(&event) {
-            event.project = Some(project);
-        }
-        if policy.allows_project(event.project.as_deref()) {
-            allowed.push(event);
-            if allowed.len() == MAX_INGEST_BATCH {
-                break;
-            }
-        }
-    }
-    Ok(allowed)
-}
-
 impl EventSyncer {
     pub fn new() -> Self {
         Self::default()
@@ -156,81 +124,11 @@ impl EventSyncer {
         SyncOutcome::RetryScheduled { delay, reason }
     }
 
-    pub fn drain_once<F>(
-        &mut self,
-        store: &mut LocalStore,
-        client: &mut HubClient,
-        mut project_of: F,
-        now_mono: Instant,
-        now_wall: Timestamp,
-        rng: &mut dyn JitterRng,
-    ) -> Result<SyncOutcome, SyncError>
-    where
-        F: FnMut(&UsageEvent) -> Option<String>,
-    {
-        if client.is_stopped() {
-            return Ok(SyncOutcome::Revoked);
-        }
-        if let Some(retry_at) = self.next_retry_at {
-            if now_mono < retry_at {
-                return Ok(SyncOutcome::BackedOff {
-                    retry_after: retry_at.saturating_duration_since(now_mono),
-                });
-            }
-        }
-
-        let mut batches_sent = 0u64;
-        let mut events_synced = 0u64;
-        loop {
-            let (endpoint, body, event_ids) = if let Some(policy) = client.policy() {
-                let batch = collect_allowed_batch(store, policy, &mut project_of)?;
-                if batch.is_empty() {
-                    break;
-                }
-                let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
-                let body = serde_json::to_string(&json!({ "events": batch }))?;
-                (AgentEndpoint::Ingest, body, ids)
-            } else {
-                (AgentEndpoint::Heartbeat, heartbeat_payload(), Vec::new())
-            };
-            match client.post(endpoint, &body) {
-                Ok(resp) if resp.status == 200 => {
-                    if client.policy().is_none() {
-                        let reason = "hub response carried no collection policy".to_owned();
-                        return Ok(self.schedule_retry(now_mono, rng, reason));
-                    }
-                    self.backoff.reset();
-                    self.next_retry_at = None;
-                    if !event_ids.is_empty() {
-                        store.mark_synced(&event_ids, now_wall)?;
-                        batches_sent += 1;
-                        events_synced += u64::try_from(event_ids.len()).unwrap_or(u64::MAX);
-                    }
-                }
-                Err(AgentAuthError::ReEnrollRequired) => return Ok(SyncOutcome::Revoked),
-                Ok(resp) => {
-                    let reason = format!("hub responded HTTP {}", resp.status);
-                    return Ok(self.schedule_retry(now_mono, rng, reason));
-                }
-                Err(err) => return Ok(self.schedule_retry(now_mono, rng, err.to_string())),
-            }
-        }
-
-        if batches_sent == 0 {
-            Ok(SyncOutcome::Idle)
-        } else {
-            Ok(SyncOutcome::Synced {
-                batches_sent,
-                events_synced,
-            })
-        }
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "explicit store, client, policies, clocks, and rng keep sync deterministic in tests"
     )]
-    pub fn drain_unified_once(
+    pub fn drain_once(
         &mut self,
         store: &mut TokonomiStore,
         client: &mut HubClient,
@@ -323,17 +221,8 @@ pub fn query_local_queue_stats(db_path: &Path) -> Result<LocalQueueStats, SyncEr
     }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(Duration::from_millis(5_000))?;
-    let unified: bool = conn.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('usage_events') WHERE name = 'machine_id'",
-        [],
-        |r| r.get(0),
-    )?;
-    let sql = if unified {
-        "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events
-         WHERE machine_id = (SELECT machine_id FROM machines WHERE is_local = 1)"
-    } else {
-        "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events"
-    };
+    let sql = "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events
+         WHERE machine_id = (SELECT machine_id FROM machines WHERE is_local = 1)";
     let (total, synced, last_synced): (i64, i64, Option<i64>) =
         conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let total_u64 = u64::try_from(total).unwrap_or(0);
@@ -353,6 +242,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
     use tokonomi_core::model::{TokenCounts, Tool};
+    use tokonomi_store::store::SourceCursor;
 
     struct ZeroRng;
     impl JitterRng for ZeroRng {
@@ -463,16 +353,17 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_precedes_ingest_and_projects_are_attributed()
+    fn heartbeat_precedes_ingest_and_stored_projects_are_sent()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut store = LocalStore::open_in_memory()?;
-        store.upsert_event(&event("e1"))?;
+        let mut store = TokonomiStore::open_in_memory()?;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("e1")])?;
         let (mut hub, seen) = client(&[(200, POLICY), (200, POLICY)])?;
         let mut syncer = EventSyncer::new();
         let outcome = syncer.drain_once(
             &mut store,
             &mut hub,
-            |_| Some("github.com/o/r".to_owned()),
+            &CapturePolicy::default(),
+            &SyncPolicy::default(),
             Instant::now(),
             Timestamp::from_second(42)?,
             &mut ZeroRng,
@@ -487,26 +378,29 @@ mod tests {
         let seen = seen.lock().map_err(|e| e.to_string())?.clone();
         assert!(seen[0].0.ends_with("/api/v1/agent/heartbeat"));
         assert!(seen[1].0.ends_with("/api/v1/agent/ingest"));
-        assert!(seen[1].1.contains("\"project\":\"github.com/o/r\""));
-        assert!(store.fetch_unsent_batch(10)?.is_empty());
+        assert!(seen[1].1.contains("\"project\":\"/work/repo\""));
+        assert!(store.list_local_unsynced_events(10)?.is_empty());
         Ok(())
     }
 
     #[test]
     fn missing_policy_server_errors_and_revocation() -> Result<(), Box<dyn std::error::Error>> {
-        let mut store = LocalStore::open_in_memory()?;
-        store.upsert_event(&event("e1"))?;
+        let mut store = TokonomiStore::open_in_memory()?;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("e1")])?;
         let now = Instant::now();
         let wall = Timestamp::UNIX_EPOCH;
+        let (cap, sync) = (CapturePolicy::default(), SyncPolicy::default());
 
         let (mut hub, _) = client(&[(200, "{}")])?;
         let mut syncer = EventSyncer::new();
-        let first = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        let first =
+            syncer.drain_once(&mut store, &mut hub, &cap, &sync, now, wall, &mut ZeroRng)?;
         assert!(matches!(first, SyncOutcome::RetryScheduled { .. }));
 
         let (mut hub, _) = client(&[(200, POLICY), (503, "")])?;
         let mut syncer = EventSyncer::new();
-        let first = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        let first =
+            syncer.drain_once(&mut store, &mut hub, &cap, &sync, now, wall, &mut ZeroRng)?;
         assert_eq!(
             first,
             SyncOutcome::RetryScheduled {
@@ -515,7 +409,8 @@ mod tests {
             }
         );
         assert_eq!(syncer.backoff_failures(), 1);
-        let gated = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        let gated =
+            syncer.drain_once(&mut store, &mut hub, &cap, &sync, now, wall, &mut ZeroRng)?;
         assert_eq!(
             gated,
             SyncOutcome::BackedOff {
@@ -525,11 +420,13 @@ mod tests {
 
         let (mut hub, _) = client(&[(200, POLICY), (401, "")])?;
         let mut syncer = EventSyncer::new();
-        let revoked = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        let revoked =
+            syncer.drain_once(&mut store, &mut hub, &cap, &sync, now, wall, &mut ZeroRng)?;
         assert_eq!(revoked, SyncOutcome::Revoked);
-        let again = syncer.drain_once(&mut store, &mut hub, |_| None, now, wall, &mut ZeroRng)?;
+        let again =
+            syncer.drain_once(&mut store, &mut hub, &cap, &sync, now, wall, &mut ZeroRng)?;
         assert_eq!(again, SyncOutcome::Revoked);
-        assert_eq!(store.fetch_unsent_batch(10)?.len(), 1);
+        assert_eq!(store.list_local_unsynced_events(10)?.len(), 1);
         Ok(())
     }
 
@@ -539,11 +436,10 @@ mod tests {
         let db = dir.path().join("t.sqlite");
         assert_eq!(query_local_queue_stats(&db)?, LocalQueueStats::default());
         {
-            let mut store = LocalStore::open(&db)?;
-            for key in ["a", "b", "c"] {
-                store.upsert_event(&event(key))?;
-            }
-            store.mark_synced(
+            let mut store = TokonomiStore::open(&db)?;
+            let events: Vec<UsageEvent> = ["a", "b", "c"].into_iter().map(event).collect();
+            store.commit_local_scan_batch(&SourceCursor::default(), &events)?;
+            store.mark_local_events_synced(
                 &["a".to_owned(), "b".to_owned()],
                 Timestamp::from_second(42)?,
             )?;

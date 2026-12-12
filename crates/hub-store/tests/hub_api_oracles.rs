@@ -69,7 +69,7 @@ impl ChunkBlobStore for MemBlobs {
 }
 
 fn open_with_machines(dir: &Path) -> Result<HubStore, Box<dyn Error>> {
-    let store = HubStore::open(&dir.join("hub.sqlite"))?;
+    let store = HubStore::open(&dir.join("tokonomi.sqlite"))?;
     store.create_machine(&NewMachine {
         machine_id: M_A.to_owned(),
         hostname: "alpha.local".to_owned(),
@@ -154,55 +154,12 @@ fn upload_chunk(
     Ok(blob_key(machine_id, tool, &source_hash, seq))
 }
 
-// Covers: R-API-1
-#[test]
-fn telemetry_migration_upgrades_earlier_schema_and_preserves_existing_machines() -> TestResult {
-    let dir = TempDir::new()?;
-    let db_path = dir.path().join("hub.sqlite");
-
-    {
-        let conn = rusqlite::Connection::open(&db_path)?;
-        conn.execute_batch(
-            "CREATE TABLE __diesel_schema_migrations (
-                version VARCHAR(50) PRIMARY KEY NOT NULL,
-                run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            INSERT INTO __diesel_schema_migrations (version) VALUES ('20261209000000');
-            INSERT INTO __diesel_schema_migrations (version) VALUES ('20261210000000');",
-        )?;
-        conn.execute_batch(include_str!(
-            "../migrations/2026-12-09-000000_create_hub_auth/up.sql"
-        ))?;
-        conn.execute_batch(include_str!(
-            "../migrations/2026-12-10-000000_create_hub_storage/up.sql"
-        ))?;
-        conn.execute(
-            "INSERT INTO machines (machine_id, hostname, secret_hash, created_at_us, revoked_at_us)
-             VALUES (?1, ?2, ?3, ?4, NULL)",
-            rusqlite::params![M_A, "legacy-host", vec![7u8; 32], 123_456i64],
-        )?;
-    }
-
-    let store = HubStore::open(&db_path)?;
-    let records = store.list_machine_records()?;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].machine_id, M_A);
-    assert_eq!(records[0].hostname, "legacy-host");
-    assert_eq!(records[0].created_at_us, 123_456);
-    assert_eq!(records[0].os, None);
-    assert_eq!(records[0].arch, None);
-    assert_eq!(records[0].agent_version, None);
-    assert_eq!(records[0].last_seen_at_us, None);
-    assert_eq!(records[0].revoked_at_us, None);
-    Ok(())
-}
-
 // Covers: R-API-2, R-API-3
 #[test]
 fn record_machine_seen_updates_telemetry_without_clearing_and_lists_ordered_records() -> TestResult
 {
     let dir = TempDir::new()?;
-    let store = HubStore::open(&dir.path().join("hub.sqlite"))?;
+    let store = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
     store.create_machine(&NewMachine {
         machine_id: M_B.to_owned(),
         hostname: "second".to_owned(),
@@ -220,7 +177,11 @@ fn record_machine_seen_updates_telemetry_without_clearing_and_lists_ordered_reco
     store.record_machine_seen(M_A, 9_000, None, Some(""), Some("0.5.1"))?;
 
     let records = store.list_machine_records()?;
-    assert_eq!(records.len(), 2);
+    assert_eq!(
+        records.len(),
+        3,
+        "two enrolled machines plus the Local Machine"
+    );
     assert_eq!(records[0].machine_id, M_A);
     assert_eq!(records[0].hostname, "first");
     assert_eq!(records[0].os.as_deref(), Some("macOS 15.4"));

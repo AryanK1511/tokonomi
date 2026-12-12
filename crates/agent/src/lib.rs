@@ -7,6 +7,6 @@ pub mod project;
 pub mod service;
 pub mod syncer;
 pub mod trace_capturer;
-pub mod trace_shipper;
+pub mod trace_source;
 pub mod trace_syncer;
 pub mod watcher;

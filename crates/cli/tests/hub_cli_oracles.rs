@@ -79,7 +79,7 @@ fn hub(db: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     let db = db.to_string_lossy().into_owned();
     let mut argv = vec!["tokonomi", "hub"];
     argv.extend_from_slice(args);
-    argv.extend_from_slice(&["--db", &db, "--config", "/nonexistent/hub.json"]);
+    argv.extend_from_slice(&["--db", &db, "--config", "/nonexistent/config.json"]);
     Ok(run_cli(argv)?)
 }
 
@@ -87,17 +87,18 @@ fn hub(db: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
 #[tokio::test]
 async fn machine_list_prints_id_hostname_and_status_in_creation_order() -> TestResult {
     let dir = tempfile::TempDir::new()?;
-    let db = dir.path().join("hub.sqlite");
+    let db = dir.path().join("tokonomi.sqlite");
     let state = open(&db)?;
     let (first, _) = enroll(&state, "alpha").await?;
     let (second, _) = enroll(&state, "beta").await?;
     state.revoke_machine(&second)?;
     drop(state);
 
+    let local = open(&db)?.local_machine_id().to_owned();
     let out = hub(&db, &["machine", "list"])?;
     assert_eq!(
         out,
-        format!("{first}\talpha\tactive\n{second}\tbeta\trevoked\n")
+        format!("{local}\tlocalhost\tactive\n{first}\talpha\tactive\n{second}\tbeta\trevoked\n")
     );
     Ok(())
 }
@@ -106,7 +107,7 @@ async fn machine_list_prints_id_hostname_and_status_in_creation_order() -> TestR
 #[tokio::test]
 async fn traces_reindex_reports_counts_and_warnings() -> TestResult {
     let dir = tempfile::TempDir::new()?;
-    let db = dir.path().join("hub.sqlite");
+    let db = dir.path().join("tokonomi.sqlite");
     let state = open(&db)?;
     let (_, secret) = enroll(&state, "alpha").await?;
     upload(&state, &secret, "s1").await?;
@@ -141,7 +142,7 @@ async fn traces_reindex_reports_counts_and_warnings() -> TestResult {
 #[tokio::test]
 async fn traces_delete_targets_and_usage_errors() -> TestResult {
     let dir = tempfile::TempDir::new()?;
-    let db = dir.path().join("hub.sqlite");
+    let db = dir.path().join("tokonomi.sqlite");
     let state = open(&db)?;
     let (machine, secret) = enroll(&state, "alpha").await?;
     upload(&state, &secret, "s1").await?;

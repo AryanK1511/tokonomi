@@ -241,14 +241,14 @@ impl ServiceInstaller for NoInstaller {
 #[test]
 fn hub_refuses_to_start_on_invalid_config_and_leaves_file_untouched() -> TestResult {
     let dir = TempDir::new()?;
-    let config = dir.path().join("hub.json");
+    let config = dir.path().join("config.json");
     let broken = "{\n  \"server\": { \"url\": \"http://0.0.0.0:7742\" ";
     std::fs::write(&config, broken)?;
     let output = Command::new(env!("CARGO_BIN_EXE_tokonomi"))
         .args(["hub", "serve", "--config"])
         .arg(&config)
         .arg("--db")
-        .arg(dir.path().join("hub.sqlite"))
+        .arg(dir.path().join("tokonomi.sqlite"))
         .output()?;
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);

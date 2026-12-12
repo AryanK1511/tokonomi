@@ -760,7 +760,7 @@ where
         #[cfg(feature = "hub")]
         "dashboard" => crate::hub_cmd::run_dashboard(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub|dashboard> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n  dashboard  Serve the Hub dashboard over the unified local store (`dashboard [--db <path>] [--config <path>]`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub|dashboard> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n  dashboard  Serve the Hub dashboard over the local Tokonomi Store (`dashboard [--db <path>] [--config <path>]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(

@@ -1,7 +1,5 @@
-// @generated automatically by Diesel CLI.
-
 diesel::table! {
-    hub_usage_events (machine_id, event_id) {
+    usage_events (machine_id, event_id) {
         machine_id -> Text,
         event_id -> Text,
         tool -> Text,
@@ -19,6 +17,7 @@ diesel::table! {
         cache_read_tokens -> BigInt,
         cache_write_5m_tokens -> BigInt,
         cache_write_1h_tokens -> BigInt,
+        synced_at -> Nullable<BigInt>,
     }
 }
 
@@ -36,7 +35,8 @@ diesel::table! {
     machines (machine_id) {
         machine_id -> Text,
         hostname -> Text,
-        secret_hash -> Binary,
+        secret_hash -> Nullable<Binary>,
+        is_local -> Bool,
         created_at_us -> BigInt,
         revoked_at_us -> Nullable<BigInt>,
         os -> Nullable<Text>,
@@ -81,15 +81,15 @@ diesel::table! {
     }
 }
 
-diesel::joinable!(hub_usage_events -> machines (machine_id));
+diesel::joinable!(usage_events -> machines (machine_id));
 diesel::joinable!(join_tokens -> machines (machine_id));
 diesel::joinable!(sessions -> machines (machine_id));
 diesel::joinable!(trace_chunks -> machines (machine_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
-    hub_usage_events,
     join_tokens,
     machines,
     sessions,
     trace_chunks,
+    usage_events,
 );

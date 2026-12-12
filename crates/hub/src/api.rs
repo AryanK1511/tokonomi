@@ -256,7 +256,7 @@ fn build_machine_summaries(
             .map(|set| set.iter().copied().collect())
             .unwrap_or_default();
         out.push(MachineSummaryDto {
-            is_local: state.local_machine_id.as_deref() == Some(rec.machine_id.as_str()),
+            is_local: state.local_machine_id == rec.machine_id,
             event_count_24h: count_24h.get(&rec.machine_id).copied().unwrap_or(0),
             cost_nanodollars_30d: cost_30d,
             active_tools,

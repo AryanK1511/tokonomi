@@ -52,8 +52,8 @@ async fn machines_api_includes_local_machine_with_online_and_offline_status() ->
     let dir = TempDir::new()?;
     let clock = Arc::new(FixedClock(AtomicI64::new(1_800_000_000_000_000)));
     let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
-    let state = HubState::open_unified(&dir.path().join("tokonomi.sqlite"), clock.clone(), audit)?;
-    let local_id = state.local_machine_id()?;
+    let state = HubState::open(&dir.path().join("tokonomi.sqlite"), clock.clone(), audit)?;
+    let local_id = state.local_machine_id().to_owned();
 
     state.update_local_machine_seen("macbook-pro", "macos", "aarch64", "0.1.0", clock.now_us())?;
     let (status, _, body) = send(&state, Method::GET, "/api/v1/machines", &[], Vec::new()).await?;
@@ -88,8 +88,8 @@ async fn enroll_rejects_self_enrollment_with_409_without_consuming_token_and_all
     let dir = TempDir::new()?;
     let clock = Arc::new(FixedClock(AtomicI64::new(1_800_000_000_000_000)));
     let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
-    let state = HubState::open_unified(&dir.path().join("tokonomi.sqlite"), clock, audit)?;
-    let local_id = state.local_machine_id()?;
+    let state = HubState::open(&dir.path().join("tokonomi.sqlite"), clock, audit)?;
+    let local_id = state.local_machine_id().to_owned();
 
     let token = state.create_join_token(None)?.join_token;
     let self_body = json!({
@@ -165,8 +165,8 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
 
     let clock = Arc::new(FixedClock(AtomicI64::new(1_800_000_000_000_000)));
     let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
-    let state = HubState::open_unified(&dir.path().join("tokonomi.sqlite"), clock, audit)?
-        .with_tokonomi_config(&config_path)?;
+    let state = HubState::open(&dir.path().join("tokonomi.sqlite"), clock, audit)?
+        .with_config(&config_path)?;
 
     let (status, headers, got) =
         send(&state, Method::GET, "/api/v1/config", &[], Vec::new()).await?;
@@ -235,8 +235,8 @@ async fn hub_indexes_local_and_remote_chunks_and_emits_sse_on_external_sqlite_co
     let db_path = dir.path().join("tokonomi.sqlite");
     let clock = Arc::new(FixedClock(AtomicI64::new(1_800_000_000_000_000)));
     let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
-    let state = HubState::open_unified(&db_path, clock, audit)?;
-    let local_id = state.local_machine_id()?;
+    let state = HubState::open(&db_path, clock, audit)?;
+    let local_id = state.local_machine_id().to_owned();
 
     // Baseline poll sees no external commit yet.
     assert!(!state.poll_external_changes()?);

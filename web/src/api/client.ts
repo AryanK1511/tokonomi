@@ -5,7 +5,7 @@ import type {
   CreateJoinTokenResponse,
   DeleteTracesRequest,
   DeleteTracesResponse,
-  HubConfig,
+  TokonomiConfig,
   HubConfigResponse,
   MachineSummary,
   OverviewResponse,
@@ -100,7 +100,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 function normalizeConfigResponse(
-  payload: { config: HubConfig; revision: string | null; error: string | null },
+  payload: { config: TokonomiConfig; revision: string | null; error: string | null },
   headerEtag: string | null,
 ): HubConfigResponse {
   const etag =
@@ -271,7 +271,7 @@ export const hubApi = {
       );
     }
     const data = (await response.json()) as {
-      config: HubConfig;
+      config: TokonomiConfig;
       revision: string | null;
       error: string | null;
     };
@@ -279,14 +279,14 @@ export const hubApi = {
   },
 
   async saveConfig(
-    config: HubConfig,
+    config: TokonomiConfig,
     ifMatch: string,
   ): Promise<HubConfigResponse> {
     if (isDemoMode()) {
       const result = demoHubStore.updateConfig(config, ifMatch);
       if (!result.ok) {
         throw new ConfigConflictError(
-          "hub.json was modified externally (ETag mismatch)",
+          "config.json was modified externally (ETag mismatch)",
           result.latest,
         );
       }
@@ -307,7 +307,7 @@ export const hubApi = {
       let latest: HubConfigResponse | null = null;
       try {
         const payload = (await response.json()) as Partial<{
-          config: HubConfig;
+          config: TokonomiConfig;
           revision: string | null;
           error: string | null;
         }>;
@@ -325,7 +325,7 @@ export const hubApi = {
         latest = null;
       }
       throw new ConfigConflictError(
-        "hub.json was modified externally (409 Conflict)",
+        "config.json was modified externally (409 Conflict)",
         latest,
       );
     }

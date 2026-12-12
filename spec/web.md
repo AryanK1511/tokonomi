@@ -1,4 +1,4 @@
-# Tokonomi Specification — Hub Web UI & Embedded Web Assets
+# Tokonomi Specification — Web: Hub Web UI & Embedded Web Assets
 
 > Scope: The embedded static SPA asset crate `crates/web-assets` (`tokonomi-web-assets`) and the React single-page observability dashboard in `web/` served by the Tokonomi Hub without Node.js in production.
 >
@@ -41,8 +41,8 @@ The React SPA consumes the following Hub HTTP endpoints under `/api/v1/`:
 | `GET` | `/api/v1/machines` | Fleet status list (`machine_id`, `hostname`, `os`, `arch`, `agent_version`, `status`, `last_seen_at`, `revoked_at`). |
 | `POST` | `/api/v1/join-tokens` | Mint a one-time 15-minute `tkj_` join token (optionally targeting `machine_id` to rotate a secret). |
 | `DELETE` | `/api/v1/machines/:machine_id` | Revoke a machine credential (`204 No Content`), preserving historical usage. |
-| `GET` | `/api/v1/config` | Read live `hub.json` configuration with strong `ETag` header and optional external JSON syntax error diagnostics. |
-| `PUT` | `/api/v1/config` | Update `hub.json` with `If-Match: <etag>` optimistic locking; handles `409 Conflict` without clobbering external edits. |
+| `GET` | `/api/v1/config` | Read the live **Tokonomi Config** with strong `ETag` header and optional external JSON syntax error diagnostics. |
+| `PUT` | `/api/v1/config` | Update the **Tokonomi Config** with `If-Match: <etag>` optimistic locking; handles `409 Conflict` without clobbering external edits. |
 | `GET` | `/api/v1/stream` | Server-Sent Events stream pushing `usage_updated`, `machine_heartbeat`, `config_changed`, and `ping` events for live query invalidation. |
 
 ### Design System & Visual Invariants (Informative)

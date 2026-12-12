@@ -16,22 +16,12 @@ use tower::ServiceExt;
 type TestResult = Result<(), Box<dyn Error>>;
 
 fn default_config() -> Value {
-    json!({
-        "server": { "url": "http://127.0.0.1:7742" },
-        "subscriptions": [],
-        "logging": {
-            "traces": true,
-            "tools": ["claude_code", "codex", "antigravity"],
-            "exclude_projects": [],
-            "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] }
-        },
-        "machines": {}
-    })
+    serde_json::from_str(&tokonomi_core::config::default_tokonomi_config_json())
+        .unwrap_or(Value::Null)
 }
 
 fn default_policy() -> Value {
-    default_config()["logging"].clone()
+    default_config()["hub"]["logging"].clone()
 }
 
 fn revision(bytes: &[u8]) -> String {
@@ -55,13 +45,17 @@ struct Hub {
 impl Hub {
     fn with_file(content: Option<&str>) -> Result<Self, Box<dyn Error>> {
         let dir = TempDir::new()?;
-        let config_path = dir.path().join("hub.json");
+        let config_path = dir.path().join("config.json");
         if let Some(text) = content {
             std::fs::write(&config_path, text)?;
         }
         let audit: AuditWriter = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let state = HubState::open(&dir.path().join("hub.sqlite"), Arc::new(SystemClock), audit)?
-            .with_config(&config_path)?;
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            Arc::new(SystemClock),
+            audit,
+        )?
+        .with_config(&config_path)?;
         Ok(Self { dir, state })
     }
 
@@ -74,7 +68,7 @@ impl Hub {
     }
 
     fn config_path(&self) -> PathBuf {
-        self.dir.path().join("hub.json")
+        self.dir.path().join("config.json")
     }
 
     fn file_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -95,8 +89,8 @@ impl Hub {
     }
 
     fn usage_event_rows(&self) -> Result<i64, Box<dyn Error>> {
-        let conn = rusqlite::Connection::open(self.dir.path().join("hub.sqlite"))?;
-        Ok(conn.query_row("SELECT COUNT(*) FROM hub_usage_events", [], |r| r.get(0))?)
+        let conn = rusqlite::Connection::open(self.dir.path().join("tokonomi.sqlite"))?;
+        Ok(conn.query_row("SELECT COUNT(*) FROM usage_events", [], |r| r.get(0))?)
     }
 
     async fn send(
@@ -230,7 +224,7 @@ async fn missing_hub_config_is_initialized_with_defaults() -> TestResult {
     let leftovers: Vec<_> = std::fs::read_dir(hub.dir.path())?
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains("hub.json") && n != "hub.json")
+        .filter(|n| n.contains("config.json") && n != "config.json")
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
     Ok(())
@@ -288,7 +282,7 @@ async fn put_config_with_stale_revision_or_broken_file_returns_409() -> TestResu
     let hub = Hub::new()?;
     let stale = hub.file_revision()?;
     let mut edited = default_config();
-    edited["logging"]["traces"] = json!(false);
+    edited["hub"]["logging"]["traces"] = json!(false);
     hub.write_external(&edited.to_string())?;
     let before = hub.file_bytes()?;
     let reply = hub
@@ -314,13 +308,13 @@ async fn put_config_with_invalid_body_returns_400_and_changes_nothing() -> TestR
     let before = hub.file_bytes()?;
     let rev = hub.file_revision()?;
     let mut bad_url = default_config();
-    bad_url["server"]["url"] = json!("http://0.0.0.0:7742");
+    bad_url["hub"]["server"]["url"] = json!("http://0.0.0.0:7742");
     let mut bad_plan = default_config();
     bad_plan["subscriptions"] = json!([{ "provider": "anthropic", "plan": "mega" }]);
     let mut bad_regex = default_config();
-    bad_regex["logging"]["redaction"]["extra_patterns"] = json!(["(unclosed"]);
+    bad_regex["hub"]["logging"]["redaction"]["extra_patterns"] = json!(["(unclosed"]);
     let mut unknown_key = default_config();
-    unknown_key["logging"]["trace"] = json!(false);
+    unknown_key["hub"]["logging"]["trace"] = json!(false);
     for body in [
         "{not json".to_owned(),
         bad_url.to_string(),
@@ -346,13 +340,13 @@ async fn put_config_with_invalid_body_returns_400_and_changes_nothing() -> TestR
 async fn external_valid_edit_is_applied_before_next_config_dependent_request() -> TestResult {
     let hub = Hub::new()?;
     let mut edited = default_config();
-    edited["logging"]["traces"] = json!(false);
+    edited["hub"]["logging"]["traces"] = json!(false);
     hub.write_external(&serde_json::to_string_pretty(&edited)?)?;
     let get = hub.get_config().await?;
     assert_eq!(get.body["config"], edited);
     assert_eq!(get.body["revision"], json!(hub.file_revision()?));
 
-    edited["logging"]["tools"] = json!(["codex"]);
+    edited["hub"]["logging"]["tools"] = json!(["codex"]);
     hub.write_external(&edited.to_string())?;
     let reply = hub.enroll(None, "laptop").await?;
     assert_eq!(reply.status, StatusCode::CREATED);
@@ -391,7 +385,7 @@ fn watcher_reloads_changed_file_within_two_seconds_without_requests() -> TestRes
     let hub = Hub::new()?;
     hub.state.watch_config();
     let mut edited = default_config();
-    edited["logging"]["traces"] = json!(false);
+    edited["hub"]["logging"]["traces"] = json!(false);
     hub.write_external(&edited.to_string())?;
     let expected = hub.file_revision()?;
     let deadline = Instant::now() + Duration::from_millis(2_500);
@@ -410,11 +404,11 @@ async fn enrollment_adds_missing_machine_entry_and_keeps_existing_ones() -> Test
     let hub = Hub::with_config(&initial)?;
     let (machine_id, _) = hub.enroll_new("laptop").await?;
     let mut expected = initial.clone();
-    expected["machines"] = json!({ machine_id.clone(): { "hostname": "laptop" } });
+    expected["hub"]["machines"] = json!({ machine_id.clone(): { "hostname": "laptop" } });
     assert_eq!(hub.file_json()?, expected);
 
     let rev = hub.file_revision()?;
-    expected["machines"][&machine_id] = json!({
+    expected["hub"]["machines"][&machine_id] = json!({
         "hostname": "renamed",
         "logging": { "traces": false }
     });
@@ -434,7 +428,7 @@ async fn enrollment_adds_missing_machine_entry_and_keeps_existing_ones() -> Test
 #[tokio::test]
 async fn machine_entry_for_unknown_id_is_accepted_and_ignored() -> TestResult {
     let mut config = default_config();
-    config["machines"] = json!({
+    config["hub"]["machines"] = json!({
         "m_AAAAAAAAAAAAAAAAAAAAAA": { "hostname": "gone", "logging": { "traces": false } }
     });
     let hub = Hub::with_config(&config)?;
@@ -519,7 +513,7 @@ async fn enrollment_response_includes_resolved_collection_policy() -> TestResult
         .to_owned();
 
     let mut config = hub.file_json()?;
-    config["machines"][&machine_id]["logging"] = json!({ "tools": ["codex"] });
+    config["hub"]["machines"][&machine_id]["logging"] = json!({ "tools": ["codex"] });
     let rev = hub.file_revision()?;
     hub.put_config(Some(&rev), config.to_string()).await?;
     let reply = hub.enroll(Some(&machine_id), "laptop").await?;
@@ -546,7 +540,7 @@ async fn ingest_response_includes_collection_policy() -> TestResult {
 #[tokio::test]
 async fn ingest_discards_events_from_disabled_tools_with_200() -> TestResult {
     let mut config = default_config();
-    config["logging"]["tools"] = json!(["claude_code"]);
+    config["hub"]["logging"]["tools"] = json!(["claude_code"]);
     let hub = Hub::with_config(&config)?;
     let (_, secret) = hub.enroll_new("laptop").await?;
     let reply = hub
@@ -569,7 +563,7 @@ async fn ingest_discards_events_from_disabled_tools_with_200() -> TestResult {
 #[tokio::test]
 async fn trace_chunks_are_discarded_with_200_while_traces_off() -> TestResult {
     let mut config = default_config();
-    config["logging"]["traces"] = json!(false);
+    config["hub"]["logging"]["traces"] = json!(false);
     let hub = Hub::with_config(&config)?;
     let (_, secret) = hub.enroll_new("laptop").await?;
     let before: Vec<_> = std::fs::read_dir(hub.dir.path())?
@@ -608,7 +602,7 @@ async fn policy_change_leaves_stored_usage_events_in_place() -> TestResult {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(hub.usage_event_rows()?, 1);
     let mut config = hub.file_json()?;
-    config["logging"]["tools"] = json!(["claude_code"]);
+    config["hub"]["logging"]["tools"] = json!(["claude_code"]);
     let rev = hub.file_revision()?;
     assert_eq!(
         hub.put_config(Some(&rev), config.to_string()).await?.status,
@@ -632,7 +626,7 @@ async fn join_token_response_includes_join_command_with_server_url() -> TestResu
     );
 
     let mut config = default_config();
-    config["server"]["url"] = json!("https://hub.example.ts.net");
+    config["hub"]["server"]["url"] = json!("https://hub.example.ts.net");
     let rev = hub.file_revision()?;
     hub.put_config(Some(&rev), config.to_string()).await?;
     let reply = hub.create_token(None).await?;

@@ -16,6 +16,7 @@ use tokonomi_core::model::{Tool, compute_event_id};
 use tokonomi_core::pricing::{ModelRates, PriceCatalog, RateCard, TierMode};
 use tokonomi_core::trace::{compute_source_hash, encode_chunk};
 use tokonomi_hub::{AuditWriter, Clock, HubState, router, serve_with_shutdown};
+use tokonomi_hub_store::MachineRecord;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -44,21 +45,34 @@ impl ApiHarness {
         let dir = TempDir::new()?;
         let clock = Arc::new(ManualClock(AtomicI64::new(T0)));
         let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
-        let config_path = dir.path().join("hub.json");
+        let config_path = dir.path().join("config.json");
         let mut cfg: Value =
-            serde_json::from_str(&tokonomi_core::config::default_hub_config_json())?;
-        if let (Some(dst), Some(patch)) = (
-            cfg.as_object_mut(),
-            config_patch.and_then(|v| v.as_object().cloned()),
-        ) {
-            for (k, v) in patch {
-                dst.insert(k, v);
+            serde_json::from_str(&tokonomi_core::config::default_tokonomi_config_json())?;
+        for (k, v) in config_patch
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+        {
+            if k == "subscriptions" {
+                cfg[k] = v;
+            } else {
+                cfg["hub"][k] = v;
             }
         }
         std::fs::write(&config_path, serde_json::to_string_pretty(&cfg)?)?;
-        let state = HubState::open(&dir.path().join("hub.sqlite"), clock.clone(), audit)?
+        let state = HubState::open(&dir.path().join("tokonomi.sqlite"), clock.clone(), audit)?
             .with_config(&config_path)?;
         Ok(Self { dir, clock, state })
+    }
+
+    fn remote_records(&self) -> Result<Vec<MachineRecord>, Box<dyn Error>> {
+        let local = self.state.local_machine_id();
+        Ok(self
+            .state
+            .store()
+            .list_machine_records()?
+            .into_iter()
+            .filter(|r| r.machine_id != local)
+            .collect())
     }
 
     fn advance(&self, us: i64) {
@@ -281,7 +295,7 @@ async fn agent_endpoints_record_last_seen_and_telemetry_without_clearing() -> Te
         .enroll_with_meta("mbp-dev", Some("macOS 15.4"), Some("arm64"), Some("0.4.0"))
         .await?;
 
-    let records = hub.state.store().list_machine_records()?;
+    let records = hub.remote_records()?;
     assert_eq!(records[0].os.as_deref(), Some("macOS 15.4"));
     assert_eq!(records[0].arch.as_deref(), Some("arm64"));
     assert_eq!(records[0].agent_version.as_deref(), Some("0.4.0"));
@@ -298,7 +312,7 @@ async fn agent_endpoints_record_last_seen_and_telemetry_without_clearing() -> Te
         .await?;
     assert_eq!(status, StatusCode::OK);
 
-    let records = hub.state.store().list_machine_records()?;
+    let records = hub.remote_records()?;
     assert_eq!(records[0].os.as_deref(), Some("macOS 15.4"));
     assert_eq!(records[0].arch.as_deref(), Some("arm64"));
     assert_eq!(records[0].agent_version.as_deref(), Some("0.4.1"));
@@ -316,7 +330,7 @@ async fn agent_endpoints_record_last_seen_and_telemetry_without_clearing() -> Te
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        hub.state.store().list_machine_records()?[0].last_seen_at_us,
+        hub.remote_records()?[0].last_seen_at_us,
         Some(T0 + 61 * MIN_US)
     );
 
@@ -324,7 +338,7 @@ async fn agent_endpoints_record_last_seen_and_telemetry_without_clearing() -> Te
     let (status, _) = hub.ingest(&secret, json!([])).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        hub.state.store().list_machine_records()?[0].last_seen_at_us,
+        hub.remote_records()?[0].last_seen_at_us,
         Some(T0 + 62 * MIN_US)
     );
 
@@ -633,7 +647,7 @@ async fn overview_computes_exact_costs_roi_burn_series_and_rejects_bad_range() -
     assert_eq!(ov_24h["unpriced_models"], json!(["mystery-model"]));
     assert_eq!(ov_24h["unpriced_events"].as_u64(), Some(1));
     assert_eq!(ov_24h["active_machine_count"].as_u64(), Some(1));
-    assert_eq!(ov_24h["total_machine_count"].as_u64(), Some(1));
+    assert_eq!(ov_24h["total_machine_count"].as_u64(), Some(2));
     assert_eq!(ov_24h["by_tool"].as_array().map(Vec::len), Some(3));
     assert!(
         ov_24h["burn_series"]
@@ -970,7 +984,11 @@ async fn machines_endpoint_reports_online_offline_revoked_and_rolling_metrics() 
     let (status, _, body) = hub.json_req("GET", "/api/v1/machines", &[], None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let list = body["machines"].as_array().ok_or("machines array")?;
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.len(), 4);
+    assert!(
+        list.iter()
+            .any(|m| m["machine_id"] == hub.state.local_machine_id() && m["is_local"] == true)
+    );
 
     let find = |id: &str| list.iter().find(|m| m["machine_id"] == id);
     let online = find(&m_online).ok_or("online")?;
@@ -1050,9 +1068,10 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
 
     // Trigger config_changed via PUT /api/v1/config
     let rev = state.active_revision().ok_or("revision")?;
-    let mut next_cfg: Value =
-        serde_json::from_str(&std::fs::read_to_string(hub.dir.path().join("hub.json"))?)?;
-    next_cfg["logging"]["traces"] = json!(false);
+    let mut next_cfg: Value = serde_json::from_str(&std::fs::read_to_string(
+        hub.dir.path().join("config.json"),
+    )?)?;
+    next_cfg["hub"]["logging"]["traces"] = json!(false);
     let put_req = Request::builder()
         .method("PUT")
         .uri("/api/v1/config")
@@ -1243,8 +1262,10 @@ async fn machines_cost_window_covers_exactly_the_last_30_days() -> TestResult {
 
     let (status, _, body) = hub.json_req("GET", "/api/v1/machines", &[], None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let machine = &body["machines"][0];
-    assert_eq!(machine["machine_id"], json!(m1));
+    let machine = body["machines"]
+        .as_array()
+        .and_then(|list| list.iter().find(|m| m["machine_id"] == json!(m1)))
+        .ok_or("machine m1")?;
     assert_eq!(
         machine["cost_nanodollars_30d"].as_u64(),
         Some(30_000_000_000)
@@ -1602,9 +1623,9 @@ async fn sse_stream_emits_config_changed_when_hub_json_is_edited_on_disk() -> Te
     assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body();
 
-    let path = hub.dir.path().join("hub.json");
+    let path = hub.dir.path().join("config.json");
     let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-    cfg["logging"]["traces"] = json!(false);
+    cfg["hub"]["logging"]["traces"] = json!(false);
     std::fs::write(&path, serde_json::to_string_pretty(&cfg)?)?;
     let _ = hub.state.bind_addr();
     let rev = hub.state.active_revision().ok_or("revision")?;

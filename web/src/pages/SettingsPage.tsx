@@ -13,7 +13,13 @@ import {
 import { useEffect, useState } from "react";
 import { ConfigConflictError, hubApi } from "@/api/client";
 import { demoHubStore } from "@/api/demo-data";
-import type { HubConfig, HubConfigResponse, HubSubscription, ToolId } from "@/api/types";
+import type {
+  HubConfigResponse,
+  HubSettings,
+  HubSubscription,
+  TokonomiConfig,
+  ToolId,
+} from "@/api/types";
 import {
   Button,
   HubUnavailableBanner,
@@ -146,7 +152,7 @@ export function SettingsPage({
 }) {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("structured");
-  const [draft, setDraft] = useState<HubConfig | null>(null);
+  const [draft, setDraft] = useState<TokonomiConfig | null>(null);
   const [rawText, setRawText] = useState("");
   const [rawError, setRawError] = useState<string | null>(null);
   const [loadedEtag, setLoadedEtag] = useState<string>("");
@@ -179,7 +185,7 @@ export function SettingsPage({
       nextConfig,
       etag,
     }: {
-      nextConfig: HubConfig;
+      nextConfig: TokonomiConfig;
       etag: string;
     }) => hubApi.saveConfig(nextConfig, etag),
     onSuccess: (res) => {
@@ -201,7 +207,7 @@ export function SettingsPage({
     },
   });
 
-  const updateDraft = (updater: (current: HubConfig) => HubConfig) => {
+  const updateDraft = (updater: (current: TokonomiConfig) => TokonomiConfig) => {
     setDraft((prev) => {
       if (!prev) return prev;
       const next = updater(structuredClone(prev));
@@ -212,11 +218,14 @@ export function SettingsPage({
     });
   };
 
+  const updateHub = (updater: (hub: HubSettings) => HubSettings) =>
+    updateDraft((c) => ({ ...c, hub: updater(c.hub) }));
+
   const handleRawChange = (value: string) => {
     setRawText(value);
     setIsDirty(true);
     try {
-      const parsed = JSON.parse(value) as HubConfig;
+      const parsed = JSON.parse(value) as TokonomiConfig;
       setDraft(parsed);
       setRawError(null);
     } catch (e) {
@@ -232,7 +241,7 @@ export function SettingsPage({
     }
     if (activeTab === "raw") {
       try {
-        const parsed = JSON.parse(rawText) as HubConfig;
+        const parsed = JSON.parse(rawText) as TokonomiConfig;
         setRawError(null);
         saveMutation.mutate({
           nextConfig: parsed,
@@ -272,7 +281,7 @@ export function SettingsPage({
       <div>
         <PageHeader
           title="Settings"
-          subtitle="Live-synced hub.json editor with ETag optimistic locking"
+          subtitle="Live-synced config.json editor with ETag optimistic locking"
         />
         <HubUnavailableBanner
           error={configQuery.error as Error}
@@ -291,8 +300,8 @@ export function SettingsPage({
         title="Settings"
         subtitle={
           remote
-            ? `Live-synced hub.json · ETag ${loadedEtag}`
-            : "Live-synced hub.json editor with ETag optimistic locking"
+            ? `Live-synced config.json · ETag ${loadedEtag}`
+            : "Live-synced config.json editor with ETag optimistic locking"
         }
         actions={
           <div className="flex items-center gap-2">
@@ -322,7 +331,7 @@ export function SettingsPage({
               onClick={() => void handleSave()}
             >
               <Save className="h-3.5 w-3.5" />
-              {saveMutation.isPending ? "Saving…" : "Save hub.json"}
+              {saveMutation.isPending ? "Saving…" : "Save config.json"}
             </Button>
           </div>
         }
@@ -338,7 +347,7 @@ export function SettingsPage({
             <FileWarning className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
             <div>
               <div className="font-semibold text-rose-300">
-                External hub.json contains invalid JSON
+                External config.json contains invalid JSON
               </div>
               <p className="mt-1 font-mono text-[11px] text-rose-200/90">
                 {remote.error}
@@ -369,7 +378,7 @@ export function SettingsPage({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
               <div className="font-semibold text-amber-300">
-                409 Conflict — hub.json changed externally
+                409 Conflict — config.json changed externally
               </div>
               <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Your local edits were kept intact. Remote ETag is now{" "}
@@ -402,7 +411,7 @@ export function SettingsPage({
 
       {!draft ? (
         <Panel className="p-8 text-center text-xs text-[var(--text-muted)]">
-          Loading hub.json…
+          Loading config.json…
         </Panel>
       ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
@@ -428,13 +437,13 @@ export function SettingsPage({
                   htmlFor="server-url"
                   className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
                 >
-                  server.url
+                  hub.server.url
                 </label>
                 <Input
                   id="server-url"
-                  value={draft.server.url}
+                  value={draft.hub.server.url}
                   onChange={(e) =>
-                    updateDraft((c) => ({
+                    updateHub((c) => ({
                       ...c,
                       server: { url: e.target.value },
                     }))
@@ -554,9 +563,9 @@ export function SettingsPage({
                 </div>
                 <Switch
                   aria-label="Archive trace transcripts"
-                  checked={draft.logging.traces}
+                  checked={draft.hub.logging.traces}
                   onCheckedChange={(checked) =>
-                    updateDraft((c) => ({
+                    updateHub((c) => ({
                       ...c,
                       logging: { ...c.logging, traces: checked },
                     }))
@@ -568,7 +577,7 @@ export function SettingsPage({
                 <div className="text-xs font-medium">Enabled Tools</div>
                 <div className="flex flex-wrap gap-2">
                   {ALL_TOOLS.map((tool) => {
-                    const enabled = draft.logging.tools.includes(tool);
+                    const enabled = draft.hub.logging.tools.includes(tool);
                     return (
                       <label
                         key={tool}
@@ -578,7 +587,7 @@ export function SettingsPage({
                           type="checkbox"
                           checked={enabled}
                           onChange={(e) =>
-                            updateDraft((c) => {
+                            updateHub((c) => {
                               const set = new Set<ToolId>(c.logging.tools);
                               if (e.target.checked) set.add(tool);
                               else set.delete(tool);
@@ -603,9 +612,9 @@ export function SettingsPage({
                 <StringListEditor
                   label="exclude_projects (skip usage & traces)"
                   placeholder="/path/to/private-repo"
-                  values={draft.logging.exclude_projects}
+                  values={draft.hub.logging.exclude_projects}
                   onChange={(next) =>
-                    updateDraft((c) => ({
+                    updateHub((c) => ({
                       ...c,
                       logging: { ...c.logging, exclude_projects: next },
                     }))
@@ -614,9 +623,9 @@ export function SettingsPage({
                 <StringListEditor
                   label="exclude_trace_projects (usage only, no traces)"
                   placeholder="/path/to/sensitive-repo"
-                  values={draft.logging.exclude_trace_projects}
+                  values={draft.hub.logging.exclude_trace_projects}
                   onChange={(next) =>
-                    updateDraft((c) => ({
+                    updateHub((c) => ({
                       ...c,
                       logging: { ...c.logging, exclude_trace_projects: next },
                     }))
@@ -634,9 +643,9 @@ export function SettingsPage({
                   </div>
                   <Switch
                     aria-label="Enable redaction"
-                    checked={draft.logging.redaction.enabled}
+                    checked={draft.hub.logging.redaction.enabled}
                     onCheckedChange={(checked) =>
-                      updateDraft((c) => ({
+                      updateHub((c) => ({
                         ...c,
                         logging: {
                           ...c.logging,
@@ -650,9 +659,9 @@ export function SettingsPage({
                 <StringListEditor
                   label="redaction.extra_patterns (Regex)"
                   placeholder="AKIA[0-9A-Z]{16}"
-                  values={draft.logging.redaction.extra_patterns}
+                  values={draft.hub.logging.redaction.extra_patterns}
                   onChange={(next) =>
-                    updateDraft((c) => ({
+                    updateHub((c) => ({
                       ...c,
                       logging: {
                         ...c.logging,
@@ -687,8 +696,8 @@ export function SettingsPage({
                     size="sm"
                     onClick={() => {
                       const id = newOverrideMachineId.trim();
-                      if (!id || draft.machines[id]) return;
-                      updateDraft((c) => ({
+                      if (!id || draft.hub.machines[id]) return;
+                      updateHub((c) => ({
                         ...c,
                         machines: {
                           ...c.machines,
@@ -707,13 +716,13 @@ export function SettingsPage({
                 </div>
               </div>
 
-              {Object.keys(draft.machines).length === 0 ? (
+              {Object.keys(draft.hub.machines).length === 0 ? (
                 <div className="rounded-md border border-dashed border-[var(--border-hairline)] p-4 text-center text-xs text-[var(--text-muted)]">
                   No per-machine overrides configured. All machines inherit global logging settings.
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {Object.entries(draft.machines).map(([machineId, entry]) => (
+                  {Object.entries(draft.hub.machines).map(([machineId, entry]) => (
                     <div
                       key={machineId}
                       className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
@@ -731,9 +740,9 @@ export function SettingsPage({
                           <span>Traces enabled</span>
                           <Switch
                             aria-label={`Traces for ${machineId}`}
-                            checked={entry.logging?.traces ?? draft.logging.traces}
+                            checked={entry.logging?.traces ?? draft.hub.logging.traces}
                             onCheckedChange={(checked) =>
-                              updateDraft((c) => ({
+                              updateHub((c) => ({
                                 ...c,
                                 machines: {
                                   ...c.machines,
@@ -753,7 +762,7 @@ export function SettingsPage({
                           type="button"
                           aria-label={`Remove override ${machineId}`}
                           onClick={() =>
-                            updateDraft((c) => {
+                            updateHub((c) => {
                               const next = { ...c.machines };
                               delete next[machineId];
                               return { ...c, machines: next };
@@ -775,7 +784,7 @@ export function SettingsPage({
             <Panel className="space-y-3 p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-sm font-semibold">Raw hub.json</h2>
+                  <h2 className="text-sm font-semibold">Raw config.json</h2>
                   <p className="text-xs text-[var(--text-secondary)]">
                     Direct JSON editing with live validation and ETag optimistic locking.
                   </p>
@@ -804,7 +813,7 @@ export function SettingsPage({
               )}
 
               <textarea
-                aria-label="Raw hub.json editor"
+                aria-label="Raw config.json editor"
                 value={rawText}
                 onChange={(e) => handleRawChange(e.target.value)}
                 spellCheck={false}

@@ -13,11 +13,6 @@ use tokonomi_store::unified::{NewLocalTraceChunk, TokonomiStore};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const LEGACY_LOCAL_V1_SQL: &str =
-    include_str!("../migrations/2026-12-09-000000_create_local_store/up.sql");
-const LEGACY_LOCAL_V2_SQL: &str =
-    include_str!("../migrations/2026-12-10-000000_add_trace_cursors_and_session_links/up.sql");
-
 #[derive(Debug, Default)]
 struct MemBlobStore {
     blobs: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -150,209 +145,36 @@ fn unified_store_opens_wal_with_all_tables_persistent_local_machine_and_refuses_
         .err()
         .ok_or("expected NewerSchema error")?;
     assert!(matches!(err, StoreError::NewerSchema(_)), "got {err:?}");
-    Ok(())
-}
 
-// Covers: R-LFT-2
-#[test]
-fn unified_store_migrates_legacy_local_and_hub_schemas_preserving_all_rows() -> TestResult {
-    let dir = TempDir::new()?;
-
-    // 1) Legacy local tokonomi.sqlite (v1 + v2).
-    let legacy_local = dir.path().join("legacy_local.sqlite");
-    let old_event_id = compute_event_id(Tool::ClaudeCode, "s-old", "m1:r1");
+    // A database from before the unified schema is refused and left untouched.
+    let old = dir.path().join("old.sqlite");
     {
-        let conn = rusqlite::Connection::open(&legacy_local)?;
-        conn.execute_batch(LEGACY_LOCAL_V1_SQL)?;
-        conn.execute_batch(LEGACY_LOCAL_V2_SQL)?;
+        let conn = rusqlite::Connection::open(&old)?;
         conn.execute_batch(
             "CREATE TABLE __diesel_schema_migrations (
                 version VARCHAR(50) PRIMARY KEY NOT NULL,
                 run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
              INSERT INTO __diesel_schema_migrations (version) VALUES ('20261209000000');
-             INSERT INTO __diesel_schema_migrations (version) VALUES ('20261210000000');",
-        )?;
-        conn.execute(
-            "INSERT INTO usage_events VALUES (?1, 'claude_code', 'claude-opus-5-5', 's-old',
-             0, NULL, 1765000000000000, '2025-12-06', 100, 50, 0, 10, 0, 0, NULL, 'github.com/a/b', NULL)",
-            [&old_event_id],
-        )?;
-        conn.execute(
-            "INSERT INTO source_cursors VALUES ('/logs/s-old.jsonl', '1:2', 512, NULL, NULL)",
-            [],
-        )?;
-        conn.execute(
-            "INSERT INTO trace_cursors VALUES ('/logs/s-old.jsonl', '1:2', 512, NULL, NULL, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
-            [],
+             CREATE TABLE usage_events (event_id TEXT PRIMARY KEY);
+             INSERT INTO usage_events VALUES ('kept');",
         )?;
     }
-
-    let migrated_local = TokonomiStore::open(&legacy_local)?;
-    let local_id = migrated_local.local_machine_id()?;
-    let events = migrated_local.list_usage_events(Some(&local_id))?;
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, local_id);
-    assert_eq!(events[0].1.event_id, old_event_id);
-    assert_eq!(events[0].1.tokens.input_tokens, 100);
-    assert_eq!(events[0].1.tokens.output_tokens, 50);
+    let err = TokonomiStore::open(&old)
+        .err()
+        .ok_or("expected UnsupportedSchema error")?;
     assert!(
-        migrated_local
-            .get_source_cursor("/logs/s-old.jsonl")?
-            .is_some()
+        matches!(err, StoreError::UnsupportedSchema(_)),
+        "got {err:?}"
     );
+    let conn = rusqlite::Connection::open(&old)?;
+    let kept: String = conn.query_row("SELECT event_id FROM usage_events", [], |r| r.get(0))?;
+    assert_eq!(kept, "kept");
     assert!(
-        migrated_local
-            .get_trace_cursor("/logs/s-old.jsonl")?
-            .is_some()
+        conn.prepare("SELECT 1 FROM machines").is_err(),
+        "refused open must not create unified tables"
     );
-
-    // 2) Legacy hub.sqlite with remote machine, join token, usage event, session, and trace chunk.
-    let legacy_hub = dir.path().join("legacy_hub.sqlite");
-    let remote_event_id = compute_event_id(Tool::Codex, "s-rem", "k1");
-    {
-        let conn = rusqlite::Connection::open(&legacy_hub)?;
-        conn.execute_batch(
-            "CREATE TABLE __diesel_schema_migrations (
-                version VARCHAR(50) PRIMARY KEY NOT NULL,
-                run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-             );
-             CREATE TABLE machines (
-                machine_id TEXT PRIMARY KEY NOT NULL,
-                hostname TEXT NOT NULL,
-                secret_hash BLOB NOT NULL,
-                created_at_us BIGINT NOT NULL,
-                revoked_at_us BIGINT,
-                os TEXT,
-                arch TEXT,
-                agent_version TEXT,
-                last_seen_at_us BIGINT
-             );
-             CREATE TABLE join_tokens (
-                token_hash BLOB PRIMARY KEY NOT NULL,
-                machine_id TEXT REFERENCES machines(machine_id),
-                created_at_us BIGINT NOT NULL,
-                expires_at_us BIGINT NOT NULL,
-                consumed_at_us BIGINT
-             );
-             CREATE TABLE hub_usage_events (
-                machine_id TEXT NOT NULL REFERENCES machines(machine_id),
-                event_id TEXT NOT NULL,
-                tool TEXT NOT NULL,
-                model TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                is_subagent BOOLEAN NOT NULL,
-                subagent_id TEXT,
-                project TEXT,
-                parent_session_id TEXT,
-                timestamp_us BIGINT NOT NULL,
-                day_utc TEXT NOT NULL,
-                input_tokens BIGINT NOT NULL,
-                output_tokens BIGINT NOT NULL,
-                thinking_tokens BIGINT NOT NULL,
-                cache_read_tokens BIGINT NOT NULL,
-                cache_write_5m_tokens BIGINT NOT NULL,
-                cache_write_1h_tokens BIGINT NOT NULL,
-                PRIMARY KEY (machine_id, event_id)
-             );
-             CREATE TABLE sessions (
-                machine_id TEXT NOT NULL REFERENCES machines(machine_id),
-                tool TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                project TEXT,
-                parent_session_id TEXT,
-                is_subagent BOOLEAN NOT NULL,
-                first_event_us BIGINT NOT NULL,
-                last_event_us BIGINT NOT NULL,
-                event_count BIGINT NOT NULL,
-                input_tokens BIGINT NOT NULL,
-                output_tokens BIGINT NOT NULL,
-                thinking_tokens BIGINT NOT NULL,
-                cache_read_tokens BIGINT NOT NULL,
-                cache_write_5m_tokens BIGINT NOT NULL,
-                cache_write_1h_tokens BIGINT NOT NULL,
-                PRIMARY KEY (machine_id, tool, session_id)
-             );
-             CREATE TABLE trace_chunks (
-                machine_id TEXT NOT NULL REFERENCES machines(machine_id),
-                tool TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                source_hash TEXT NOT NULL,
-                seq BIGINT NOT NULL,
-                sha256 TEXT NOT NULL,
-                blob_key TEXT NOT NULL,
-                compressed_bytes BIGINT NOT NULL,
-                parser_version BIGINT NOT NULL,
-                indexed_at_us BIGINT,
-                PRIMARY KEY (machine_id, tool, source_hash, seq)
-             );
-             INSERT INTO machines VALUES ('m_remote1', 'work-box', X'AABB', 100, NULL, 'linux', 'x86_64', '0.1.0', 200);
-             INSERT INTO sessions VALUES ('m_remote1', 'codex', 's-rem', 'github.com/org/app', NULL, 0, 1765000000000000, 1765000000000000, 1, 77, 33, 0, 0, 0, 0);
-             INSERT INTO trace_chunks VALUES ('m_remote1', 'codex', 's-rem', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 0, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'traces/m_remote1/codex/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/00000000.zst', 42, 1, NULL);",
-        )?;
-        conn.execute(
-            "INSERT INTO hub_usage_events VALUES ('m_remote1', ?1, 'codex', 'gpt-5', 's-rem', 0, NULL, 'github.com/org/app', NULL, 1765000000000000, '2025-12-06', 77, 33, 0, 0, 0, 0)",
-            [&remote_event_id],
-        )?;
-    }
-
-    let migrated_hub = TokonomiStore::open(&legacy_hub)?;
-    assert_ne!(migrated_hub.local_machine_id()?, "m_remote1");
-    let remote_events = migrated_hub.list_usage_events(Some("m_remote1"))?;
-    assert_eq!(remote_events.len(), 1);
-    assert_eq!(remote_events[0].1.event_id, remote_event_id);
-    assert_eq!(remote_events[0].1.tokens.input_tokens, 77);
-    assert_eq!(migrated_hub.list_sessions(Some("m_remote1"))?.len(), 1);
-    assert_eq!(migrated_hub.list_trace_chunks(Some("m_remote1"))?.len(), 1);
     Ok(())
-}
-
-proptest! {
-    // Covers: R-LFT-2
-    #[test]
-    fn migrating_legacy_local_events_preserves_every_event_id_and_token_count(
-        inputs in proptest::collection::vec(1u64..10_000, 1..6),
-    ) {
-        let dir = TempDir::new().map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let db = dir.path().join("legacy.sqlite");
-        let mut expected = Vec::new();
-        {
-            let conn = rusqlite::Connection::open(&db)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
-            conn.execute_batch(LEGACY_LOCAL_V1_SQL)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
-            conn.execute_batch(LEGACY_LOCAL_V2_SQL)
-                .map_err(|e| TestCaseError::fail(e.to_string()))?;
-            conn.execute_batch(
-                "CREATE TABLE __diesel_schema_migrations (
-                    version VARCHAR(50) PRIMARY KEY NOT NULL,
-                    run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                 );
-                 INSERT INTO __diesel_schema_migrations (version) VALUES ('20261209000000');
-                 INSERT INTO __diesel_schema_migrations (version) VALUES ('20261210000000');",
-            ).map_err(|e| TestCaseError::fail(e.to_string()))?;
-            for (idx, tok) in inputs.iter().enumerate() {
-                let eid = compute_event_id(Tool::ClaudeCode, "s-prop", &format!("k-{idx}"));
-                conn.execute(
-                    "INSERT INTO usage_events VALUES (?1, 'claude_code', 'claude-opus-5-5', 's-prop',
-                     0, NULL, ?2, '2025-12-06', ?3, 1, 0, 0, 0, 0, NULL, NULL, NULL)",
-                    rusqlite::params![&eid, 1_765_000_000_000_000i64 + i64::try_from(idx).unwrap_or(0), i64::try_from(*tok).unwrap_or(0)],
-                ).map_err(|e| TestCaseError::fail(e.to_string()))?;
-                expected.push((eid, *tok));
-            }
-        }
-        let store = TokonomiStore::open(&db).map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let local_id = store.local_machine_id().map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let actual = store.list_usage_events(Some(&local_id)).map_err(|e| TestCaseError::fail(e.to_string()))?;
-        prop_assert_eq!(actual.len(), expected.len());
-        for (eid, tok) in expected {
-            let found = actual.iter().find(|(_, e)| e.event_id == eid);
-            prop_assert!(found.is_some());
-            if let Some((_, e)) = found {
-                prop_assert_eq!(e.tokens.input_tokens, tok);
-            }
-        }
-    }
 }
 
 // Covers: R-LFT-5

@@ -26,7 +26,7 @@ Run `just` from the repo root to list the recipes.
 
 To start fresh, stop the agent and Hub, then run `just reset`. It shows the default Tokonomi data, config, and cache directories and asks before deleting them. For databases or configs saved at custom paths, handle those files separately. Run `just local --no-scan` to check the empty database before a normal scan re-imports your logs.
 
-For creating or inspecting migration SQL, see [Working with Diesel](docs/diesel.md).
+The Tokonomi Store schema is `UNIFIED_SCHEMA_SQL` in `crates/store/src/unified.rs`; it is created when the store first opens.
 
 ### Build and run the CLI
 
@@ -49,7 +49,7 @@ cargo build -p tokonomi-cli
 ./target/debug/tokonomi local --no-scan --by model
 ```
 
-After a Rust edit, rebuild before running the executable again, or use `cargo run` to build and run in one step. For a quick compiler check while editing the Local Store, run `cargo check -p tokonomi-store`. Think of it like `tsc --noEmit`. It checks the code for compiler errors without producing the final executable or running tests.
+After a Rust edit, rebuild before running the executable again, or use `cargo run` to build and run in one step. For a quick compiler check while editing the Tokonomi Store, run `cargo check -p tokonomi-store`. Think of it like `tsc --noEmit`. It checks the code for compiler errors without producing the final executable or running tests.
 
 ### Run the tests
 
@@ -59,7 +59,7 @@ From the repository root, run all Rust tests with Nextest:
 cargo nextest run --workspace
 ```
 
-Use `cargo nextest run -p tokonomi-store` to run just the Local Store tests. You can also use Rust's built-in runner with `cargo test --workspace` or `cargo test -p tokonomi-store`.
+Use `cargo nextest run -p tokonomi-store` to run just the Tokonomi Store tests. You can also use Rust's built-in runner with `cargo test --workspace` or `cargo test -p tokonomi-store`.
 
 Run the full Rust verification gate before submitting a change:
 
@@ -75,10 +75,10 @@ In one terminal at the repository root, start the Hub with a scratch database an
 
 ```sh
 hub_dev_dir=$(mktemp -d)
-cargo run -p tokonomi-cli -- hub serve --db "$hub_dev_dir/hub.sqlite" --config "$hub_dev_dir/hub.json"
+cargo run -p tokonomi-cli -- hub serve --db "$hub_dev_dir/tokonomi.sqlite" --config "$hub_dev_dir/config.json"
 ```
 
-To serve the dashboard over your own machine's data instead, run `cargo run -p tokonomi-cli -- dashboard`. It reads `~/.local/share/tokonomi/tokonomi.sqlite` and `~/.config/tokonomi/config.json`, the same store and config that `local` and `agent run` write to. The first run upgrades an existing store to the unified schema. Pass `--db` and `--config` to use other paths.
+To serve the dashboard over your own machine's data instead, run `cargo run -p tokonomi-cli -- dashboard`. It reads `~/.local/share/tokonomi/tokonomi.sqlite` and `~/.config/tokonomi/config.json`, the same store and config that `local` and `agent run` write to. A store created before the unified Tokonomi Store schema is refused; move it aside and Tokonomi creates a new one. Pass `--db` and `--config` to use other paths.
 
 In a second terminal at the repository root, start Vite:
 

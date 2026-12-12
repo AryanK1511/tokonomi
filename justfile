@@ -23,7 +23,7 @@ hub-scratch:
     set -euo pipefail
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
-    cargo run -p tokonomi-cli -- hub serve --db "$scratch/hub.sqlite" --config "$scratch/hub.json"
+    cargo run -p tokonomi-cli -- hub serve --db "$scratch/tokonomi.sqlite" --config "$scratch/config.json"
 
 build:
     cargo build -p tokonomi-cli
@@ -60,27 +60,6 @@ web-build:
 
 migrate *args:
     cargo run -p tokonomi-cli -- local --no-scan "$@"
-
-migration-new store name:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    case "$1" in
-        store|hub-store) cd "crates/$1" ;;
-        *) printf 'Choose store or hub-store.\n' >&2; exit 2 ;;
-    esac
-    diesel migration generate --no-down -- "$2"
-
-migration-schema store:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    case "$1" in
-        store|hub-store) cd "crates/$1" ;;
-        *) printf 'Choose store or hub-store.\n' >&2; exit 2 ;;
-    esac
-    scratch=$(mktemp -d)
-    trap 'rm -rf -- "$scratch"' EXIT
-    diesel migration run --no-schema --database-url "$scratch/schema.sqlite" >&2
-    diesel print-schema --database-url "$scratch/schema.sqlite"
 
 reset:
     #!/usr/bin/env bash

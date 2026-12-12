@@ -252,11 +252,10 @@ export interface HubMachineConfigEntry {
   logging?: HubLoggingOverride;
 }
 
-export interface HubConfig {
+export interface HubSettings {
   server: {
     url: string;
   };
-  subscriptions: HubSubscription[];
   logging: {
     traces: boolean;
     tools: ToolId[];
@@ -270,8 +269,14 @@ export interface HubConfig {
   machines: Record<string, HubMachineConfigEntry>;
 }
 
+export interface TokonomiConfig {
+  subscriptions: HubSubscription[];
+  hub: HubSettings;
+  [agentOwnedKey: string]: unknown;
+}
+
 export interface HubConfigResponse {
-  config: HubConfig;
+  config: TokonomiConfig;
   revision: string | null;
   error: string | null;
   etag: string;

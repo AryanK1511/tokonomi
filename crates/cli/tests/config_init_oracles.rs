@@ -211,7 +211,7 @@ fn hub_commands_exit_non_zero_when_config_cannot_be_created() -> TestResult {
 
 // Covers: R-INIT-15
 #[test]
-fn hub_db_path_prefers_flag_then_legacy_then_config_then_default() -> TestResult {
+fn hub_db_path_prefers_flag_then_config_then_default() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
     let share = h.join(".local/share/tokonomi");
@@ -231,12 +231,9 @@ fn hub_db_path_prefers_flag_then_legacy_then_config_then_default() -> TestResult
     fs::create_dir_all(&share)?;
     fs::write(share.join("hub.sqlite"), "")?;
     assert_eq!(
-        resolve_hub_db_path(None, Some(&configured), h),
-        share.join("hub.sqlite")
-    );
-    assert_eq!(
-        resolve_hub_db_path(Some(&explicit), Some(&configured), h),
-        explicit
+        resolve_hub_db_path(None, None, h),
+        share.join("tokonomi.sqlite"),
+        "a leftover hub.sqlite is ignored"
     );
     Ok(())
 }

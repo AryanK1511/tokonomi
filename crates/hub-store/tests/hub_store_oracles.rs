@@ -91,7 +91,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn open_hub(dir: &Path) -> Result<HubStore, Box<dyn std::error::Error>> {
-    let hub = HubStore::open(&dir.join("hub.sqlite"))?;
+    let hub = HubStore::open(&dir.join("tokonomi.sqlite"))?;
     for (i, id) in [M_A, M_B].into_iter().enumerate() {
         hub.create_machine(&NewMachine {
             machine_id: id.to_owned(),
@@ -269,78 +269,6 @@ fn local_fs_delete_removes_object_and_tolerates_absent_keys() -> TestResult {
     assert!(!blobs.exists(&key)?);
     assert_eq!(blobs.get(&key)?, None);
     blobs.delete(&key)?;
-    Ok(())
-}
-
-// Covers: R-STOR-25
-#[test]
-fn hub_store_opens_single_wal_database_with_all_tables_and_refuses_newer_schema() -> TestResult {
-    let dir = TempDir::new()?;
-    let db = dir.path().join("hub.sqlite");
-    {
-        let hub = HubStore::open(&db)?;
-        assert_eq!(hub.journal_mode()?.to_ascii_lowercase(), "wal");
-        assert!(hub.busy_timeout_ms()? >= 5_000);
-        assert_eq!(hub.synchronous_mode()?, 1);
-        let tables: BTreeSet<String> = hub.table_names()?.into_iter().collect();
-        for t in [
-            "machines",
-            "join_tokens",
-            "hub_usage_events",
-            "sessions",
-            "trace_chunks",
-        ] {
-            assert!(tables.contains(t), "missing table {t}");
-        }
-        let orphan = ev(Tool::Codex, "s", "k", 100, 10, None, None)?;
-        assert!(hub.ingest_events("m_unknown", &[orphan]).is_err());
-    }
-    let sqlite_files: Vec<_> = std::fs::read_dir(dir.path())?
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".sqlite"))
-        .collect();
-    assert_eq!(sqlite_files, vec!["hub.sqlite".to_owned()]);
-    {
-        let conn = rusqlite::Connection::open(&db)?;
-        let cols = |t: &str| -> rusqlite::Result<BTreeSet<String>> {
-            let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
-            stmt.query_map([t], |r| r.get::<_, String>(0))?.collect()
-        };
-        let set = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
-        assert_eq!(
-            cols("machines")?,
-            set(&[
-                "machine_id",
-                "hostname",
-                "secret_hash",
-                "created_at_us",
-                "revoked_at_us",
-                "os",
-                "arch",
-                "agent_version",
-                "last_seen_at_us"
-            ])
-        );
-        assert_eq!(
-            cols("join_tokens")?,
-            set(&[
-                "token_hash",
-                "machine_id",
-                "created_at_us",
-                "expires_at_us",
-                "consumed_at_us"
-            ])
-        );
-        conn.execute(
-            "INSERT INTO __diesel_schema_migrations (version) VALUES ('99991231000000')",
-            [],
-        )?;
-    }
-    assert!(matches!(
-        HubStore::open(&db),
-        Err(HubStoreError::NewerSchema(_))
-    ));
     Ok(())
 }
 

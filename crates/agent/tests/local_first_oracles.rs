@@ -479,7 +479,7 @@ fn unified_event_syncer_uploads_only_local_unsynced_allowed_events_never_remote_
         ..CapturePolicy::default()
     };
     let mut syncer = EventSyncer::new();
-    let outcome = syncer.drain_unified_once(
+    let outcome = syncer.drain_once(
         &mut store,
         &mut hub,
         &capture,
