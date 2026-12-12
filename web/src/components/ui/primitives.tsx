@@ -2,7 +2,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import { cva, type VariantProps } from "class-variance-authority";
-import { AlertTriangle, Sparkles, X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import type { ToolId } from "@/api/types";
 import { TOOL_META } from "@/lib/format";
@@ -290,11 +290,9 @@ export function PageHeader({
 
 export function HubUnavailableBanner({
   error,
-  onEnableDemo,
   onRetry,
 }: {
   error: Error;
-  onEnableDemo?: () => void;
   onRetry?: () => void;
 }) {
   return (
@@ -309,16 +307,9 @@ export function HubUnavailableBanner({
           </h2>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {error.message}. Ensure <code className="font-mono">tokonomi hub</code> is running on{" "}
-            <code className="font-mono">127.0.0.1:7742</code>, or switch to built-in Demo Mode to
-            inspect the full dashboard locally.
+            <code className="font-mono">127.0.0.1:7742</code>.
           </p>
           <div className="mt-4 flex items-center gap-2">
-            {onEnableDemo && (
-              <Button variant="default" onClick={onEnableDemo}>
-                <Sparkles className="h-3.5 w-3.5" />
-                Launch Demo Mode
-              </Button>
-            )}
             {onRetry && (
               <Button variant="secondary" onClick={onRetry}>
                 Retry Connection

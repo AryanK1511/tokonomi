@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ConfigConflictError, hubApi } from "@/api/client";
-import { demoHubStore } from "@/api/demo-data";
 import type { HubConfig, HubConfigResponse, HubSubscription, ToolId } from "@/api/types";
 import {
   Button,
@@ -137,13 +136,7 @@ function upsertProviderSubscription(
   return next;
 }
 
-export function SettingsPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function SettingsPage() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("structured");
   const [draft, setDraft] = useState<HubConfig | null>(null);
@@ -159,7 +152,7 @@ export function SettingsPage({
   const [newOverrideMachineId, setNewOverrideMachineId] = useState("");
 
   const configQuery = useQuery({
-    queryKey: ["config", demoMode],
+    queryKey: ["config"],
     queryFn: () => hubApi.getConfig(),
   });
 
@@ -191,7 +184,7 @@ export function SettingsPage({
       setRawError(null);
       setSavedBanner(true);
       window.setTimeout(() => setSavedBanner(false), 2500);
-      queryClient.setQueryData(["config", demoMode], res);
+      queryClient.setQueryData(["config"], res);
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
     onError: (err) => {
@@ -276,7 +269,6 @@ export function SettingsPage({
         />
         <HubUnavailableBanner
           error={configQuery.error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void configQuery.refetch()}
         />
       </div>
@@ -816,34 +808,6 @@ export function SettingsPage({
         </Tabs>
       )}
 
-      {demoMode && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-hairline)] px-4 py-2.5 text-[11px] text-[var(--text-muted)]">
-          <span>Demo Mode diagnostics — test optimistic locking & error banners:</span>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                demoHubStore.simulateExternalConfigEdit();
-                setIsDirty(true);
-              }}
-            >
-              Simulate External Edit (Next Save → 409)
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                demoHubStore.simulateBrokenExternalJson();
-                setIsDirty(false);
-                void configQuery.refetch();
-              }}
-            >
-              Simulate Broken External JSON
-            </Button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

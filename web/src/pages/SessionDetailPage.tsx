@@ -75,18 +75,12 @@ function SubagentTreeItem({
   );
 }
 
-export function SessionDetailPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function SessionDetailPage() {
   const { machineId = "", sessionId = "" } = useParams();
   const { theme } = useTheme();
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["session-detail", machineId, sessionId, demoMode],
+    queryKey: ["session-detail", machineId, sessionId],
     queryFn: () => hubApi.getSessionDetail(machineId, sessionId),
     enabled: Boolean(machineId && sessionId),
   });
@@ -164,7 +158,6 @@ export function SessionDetailPage({
         </Link>
         <HubUnavailableBanner
           error={error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void refetch()}
         />
       </div>

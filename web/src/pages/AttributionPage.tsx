@@ -43,13 +43,7 @@ const GROUP_OPTIONS: Array<{ id: AttributionGroupBy; label: string }> = [
 
 const columnHelper = createColumnHelper<AttributionRow>();
 
-export function AttributionPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function AttributionPage() {
   const [groupBy, setGroupBy] = useState<AttributionGroupBy>("project");
   const [range, setRange] = useState("30d");
   const [globalFilter, setGlobalFilter] = useState("");
@@ -59,7 +53,7 @@ export function AttributionPage({
   const { theme } = useTheme();
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["attribution", groupBy, range, demoMode],
+    queryKey: ["attribution", groupBy, range],
     queryFn: () => hubApi.getAttribution(groupBy, range),
   });
 
@@ -271,7 +265,6 @@ export function AttributionPage({
         />
         <HubUnavailableBanner
           error={error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void refetch()}
         />
       </div>
