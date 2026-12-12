@@ -33,7 +33,9 @@ The CLI is a development tool only. Users never need it, and CI does not install
 
 ## Add a schema change
 
-Run every command from `crates/store/`.
+From the repo root, `just migration-new store add_example_column` generates a forward-only migration. After editing `up.sql`, run `just migration-schema store` to apply the SQL to a temporary database and print the generated Rust schema for review. Use `hub-store` for the separate Hub's Diesel migrations. These recipes work with the Diesel migration directories. `just migrate` uses the application to open and migrate the unified local database.
+
+For the manual workflow, start in `crates/store/`.
 
 1. Create a migration without a `down.sql`:
 
@@ -46,14 +48,14 @@ Run every command from `crates/store/`.
 3. Apply all migrations to a scratch database and regenerate `schema.rs` from it:
 
    ```sh
-   diesel migration run --database-url /tmp/tokonomi-schema.sqlite
+   diesel migration run --no-schema --database-url /tmp/tokonomi-schema.sqlite
    diesel print-schema --database-url /tmp/tokonomi-schema.sqlite > src/schema.rs
    rm /tmp/tokonomi-schema.sqlite
    ```
 
 4. Update the queries in `store.rs` that touch the changed columns. The compiler points to each one.
 
-5. Run the full gate:
+5. Run the full gate from the repo root:
 
    ```sh
    scripts/hooks/verify.sh
@@ -81,7 +83,7 @@ When `LocalStore::open` runs:
 
 ## Reset your local database
 
-The **Local Store** is rebuilt from your tool logs, so during development you can delete it and rescan:
+To reset the local database, configs, traces, and pricing cache, stop the agent and Hub, then run `just reset` from the repo root. To delete only the default local database and rescan:
 
 ```sh
 rm ~/.local/share/tokonomi/tokonomi.sqlite*

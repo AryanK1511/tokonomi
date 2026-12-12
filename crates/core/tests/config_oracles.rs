@@ -62,7 +62,7 @@ fn bundled_plan_catalog_has_exact_nanodollar_prices() {
         ("openai", "pro_100", 100 * USD),
         ("openai", "pro_200", 200 * USD),
         ("openai", "pro_500", 500 * USD),
-        ("openai", "business", 20 * USD),
+        ("openai", "business", 25 * USD),
         ("google", "free", 0),
         ("google", "ai_pro", 19_990_000_000),
         ("google", "ai_ultra_5x", 99_990_000_000),
@@ -94,12 +94,12 @@ fn plan_price_per_tool_sums_provider_subscriptions_with_custom_override() {
         sub("openai", "business", None),
     ]);
     assert_eq!(prices.by_tool.get(&Tool::ClaudeCode), Some(&(200 * USD)));
-    assert_eq!(prices.by_tool.get(&Tool::Codex), Some(&(45 * USD)));
+    assert_eq!(prices.by_tool.get(&Tool::Codex), Some(&(50 * USD)));
     assert_eq!(
         prices.by_tool.get(&Tool::Antigravity).copied().unwrap_or(0),
         0
     );
-    assert_eq!(prices.overall_nanodollars, 245 * USD);
+    assert_eq!(prices.overall_nanodollars, 250 * USD);
 }
 
 proptest! {

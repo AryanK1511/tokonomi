@@ -316,13 +316,13 @@ pub fn scan_sources_with<S: ScanStore>(
     let sc = &mut Scanner { store, hook };
     let mut totals = ScanStats::default();
 
-    if let Some(ref claude_dir) = sources.claude_projects_dir {
+    for claude_dir in &sources.claude_projects_dirs {
         for path in collect_files_with_ext(claude_dir, "jsonl") {
             totals.merge(scan_claude_file(sc, &path)?);
         }
     }
 
-    if let Some(ref codex_dir) = sources.codex_sessions_dir {
+    for codex_dir in &sources.codex_sessions_dirs {
         for path in collect_files_with_ext(codex_dir, "jsonl") {
             if !is_codex_archived_path(&path) {
                 totals.merge(scan_codex_file(sc, &path)?);
@@ -361,34 +361,38 @@ pub fn scan_paths_with<S: ScanStore>(
         if !path.exists() {
             continue;
         }
-        if let Some(ref claude_dir) = sources.claude_projects_dir {
-            if path.starts_with(claude_dir) {
-                if path.is_dir() {
-                    for file in collect_files_with_ext(path, "jsonl") {
-                        totals.merge(scan_claude_file(sc, &file)?);
-                    }
-                } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                    totals.merge(scan_claude_file(sc, path)?);
+        if sources
+            .claude_projects_dirs
+            .iter()
+            .any(|dir| path.starts_with(dir))
+        {
+            if path.is_dir() {
+                for file in collect_files_with_ext(path, "jsonl") {
+                    totals.merge(scan_claude_file(sc, &file)?);
                 }
-                continue;
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                totals.merge(scan_claude_file(sc, path)?);
             }
+            continue;
         }
 
-        if let Some(ref codex_dir) = sources.codex_sessions_dir {
-            if path.starts_with(codex_dir) {
-                if path.is_dir() {
-                    for file in collect_files_with_ext(path, "jsonl") {
-                        if !is_codex_archived_path(&file) {
-                            totals.merge(scan_codex_file(sc, &file)?);
-                        }
+        if sources
+            .codex_sessions_dirs
+            .iter()
+            .any(|dir| path.starts_with(dir))
+        {
+            if path.is_dir() {
+                for file in collect_files_with_ext(path, "jsonl") {
+                    if !is_codex_archived_path(&file) {
+                        totals.merge(scan_codex_file(sc, &file)?);
                     }
-                } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                    && !is_codex_archived_path(path)
-                {
-                    totals.merge(scan_codex_file(sc, path)?);
                 }
-                continue;
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && !is_codex_archived_path(path)
+            {
+                totals.merge(scan_codex_file(sc, path)?);
             }
+            continue;
         }
 
         if sources

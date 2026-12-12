@@ -120,13 +120,8 @@ pub fn plan_watch_directories(sources: &SourcesConfig) -> WatchDirectoryPlan {
     let mut watched = Vec::new();
     let mut missing = Vec::new();
 
-    let mut candidates = Vec::new();
-    if let Some(ref p) = sources.claude_projects_dir {
-        candidates.push(p.clone());
-    }
-    if let Some(ref p) = sources.codex_sessions_dir {
-        candidates.push(p.clone());
-    }
+    let mut candidates = sources.claude_projects_dirs.clone();
+    candidates.extend(sources.codex_sessions_dirs.iter().cloned());
     candidates.extend(sources.antigravity_dirs.iter().cloned());
 
     for dir in candidates {
@@ -474,8 +469,8 @@ mod tests {
         let watched = dir.path().join("ephemeral");
         std::fs::create_dir_all(&watched)?;
         let sources = SourcesConfig {
-            claude_projects_dir: Some(watched.clone()),
-            codex_sessions_dir: None,
+            claude_projects_dirs: vec![watched.clone()],
+            codex_sessions_dirs: Vec::new(),
             antigravity_dirs: Vec::new(),
         };
         let mut lw = LiveWatcher::new(

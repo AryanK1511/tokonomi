@@ -99,8 +99,8 @@ fn watcher_plan_tolerates_missing_dirs_and_picks_them_up_later()
     std::fs::create_dir_all(&existing_claude)?;
 
     let sources = SourcesConfig {
-        claude_projects_dir: Some(existing_claude),
-        codex_sessions_dir: Some(missing_codex.clone()),
+        claude_projects_dirs: vec![existing_claude],
+        codex_sessions_dirs: vec![missing_codex.clone()],
         antigravity_dirs: vec![dir.path().join("missing_ag")],
     };
 

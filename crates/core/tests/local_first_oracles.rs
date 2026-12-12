@@ -32,12 +32,15 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     let custom = parse_tokonomi_config(
         r#"{
           "db_path": "/tmp/custom.sqlite",
-          "sources": { "claude_projects_dir": "/tmp/claude" },
+          "sources": {
+            "claude_code": { "projects_dirs": ["/tmp/claude"] },
+            "codex": { "enabled": false },
+            "antigravity": { "enabled": false }
+          },
           "watcher": { "debounce_ms": 500 },
           "subscriptions": [{ "provider": "anthropic", "plan": "max" }],
           "capture": {
             "traces": false,
-            "tools": ["claude_code"],
             "exclude_projects": ["github.com/org/secret"],
             "exclude_trace_projects": ["github.com/org/private/*"],
             "redaction": { "enabled": true, "extra_patterns": ["CORP_[0-9]+"] },
@@ -54,6 +57,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert_eq!(custom.db_path, Some(PathBuf::from("/tmp/custom.sqlite")));
     assert_eq!(custom.watcher.debounce_ms, 500);
     assert!(!custom.capture.traces);
+    assert_eq!(custom.capture.tools, vec![Tool::ClaudeCode]);
     assert_eq!(custom.capture.trace_retention_days, Some(90));
     assert!(custom.sync.usage);
     assert!(!custom.sync.traces);
@@ -66,7 +70,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
             r#"{"capture":{"redaction":{"extra_patterns":["[unclosed"]}}}"#,
             "[unclosed",
         ),
-        (r#"{"capture":{"tools":["cursor"]}}"#, "cursor"),
+        (r#"{"sources":{"cursor":{}}}"#, "cursor"),
         (
             r#"{"hub":{"server":{"url":"http://remote.example.com:7742"}}}"#,
             "url",

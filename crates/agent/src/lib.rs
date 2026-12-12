@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod init;
 pub mod lifecycle;
 pub mod live_config;
 pub mod project;
