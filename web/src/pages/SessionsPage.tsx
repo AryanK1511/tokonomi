@@ -38,13 +38,7 @@ import { cn } from "@/lib/utils";
 
 const columnHelper = createColumnHelper<SessionSummary>();
 
-export function SessionsPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function SessionsPage() {
   const navigate = useNavigate();
   const [toolFilter, setToolFilter] = useState<string>("all");
   const [machineFilter, setMachineFilter] = useState<string>("all");
@@ -54,12 +48,12 @@ export function SessionsPage({
   ]);
 
   const machinesQuery = useQuery({
-    queryKey: ["machines", demoMode],
+    queryKey: ["machines"],
     queryFn: () => hubApi.getMachines(),
   });
 
   const sessionsQuery = useQuery({
-    queryKey: ["sessions", toolFilter, machineFilter, query, demoMode],
+    queryKey: ["sessions", toolFilter, machineFilter, query],
     queryFn: () =>
       hubApi.getSessions({
         tool: toolFilter,
@@ -186,7 +180,6 @@ export function SessionsPage({
         />
         <HubUnavailableBanner
           error={sessionsQuery.error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void sessionsQuery.refetch()}
         />
       </div>

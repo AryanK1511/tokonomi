@@ -41,18 +41,12 @@ const RANGES = [
   { id: "all", label: "All" },
 ] as const;
 
-export function OverviewPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function OverviewPage() {
   const [range, setRange] = useState<string>("30d");
   const { theme } = useTheme();
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["overview", range, demoMode],
+    queryKey: ["overview", range],
     queryFn: () => hubApi.getOverview(range),
   });
 
@@ -168,7 +162,6 @@ export function OverviewPage({
         />
         <HubUnavailableBanner
           error={error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void refetch()}
         />
       </div>

@@ -22,7 +22,7 @@ import type {
   TraceSearchResponse,
   TraceSessionResponse,
   TraceTurn,
-} from "./types";
+} from "@/api/types";
 import { NANODOLLARS_PER_USD, sumTokens } from "@/lib/format";
 import {
   providerForTool,
@@ -563,7 +563,7 @@ LIMIT 50;`,
   };
 }
 
-class DemoHubStore {
+class HubFixture {
   machines: MachineSummary[] = makeInitialMachines();
   sessions: SessionSummary[] = makeInitialSessions();
   transcripts: Record<string, TraceTurn[]> = makeTraceTranscripts();
@@ -1002,4 +1002,4 @@ function buildHighlightedSnippet(content: string, query: string): string {
   return `${prefix}${before}<mark>${hit}</mark>${after}${suffix}`;
 }
 
-export const demoHubStore = new DemoHubStore();
+export const hubFixture = new HubFixture();

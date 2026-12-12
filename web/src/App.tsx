@@ -1,7 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { isDemoMode, setDemoMode } from "@/api/client";
 import { useHubStream } from "@/api/stream";
 import { AppShell } from "@/components/layout/AppShell";
 import { ThemeProvider } from "@/lib/theme";
@@ -25,55 +24,39 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
-export function HubRoutes({
-  demoMode,
-  onToggleDemoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onToggleDemoMode: () => void;
-  onEnableDemo: () => void;
-}) {
-  const stream = useHubStream(demoMode);
+export function HubRoutes() {
+  const stream = useHubStream();
 
   return (
-    <AppShell
-      stream={stream}
-      demoMode={demoMode}
-      onToggleDemoMode={onToggleDemoMode}
-    >
+    <AppShell stream={stream}>
       <Routes>
         <Route
           path="/"
-          element={<OverviewPage demoMode={demoMode} onEnableDemo={onEnableDemo} />}
+          element={<OverviewPage />}
         />
         <Route
           path="/attribution"
-          element={
-            <AttributionPage demoMode={demoMode} onEnableDemo={onEnableDemo} />
-          }
+          element={<AttributionPage />}
         />
         <Route
           path="/sessions"
-          element={<SessionsPage demoMode={demoMode} onEnableDemo={onEnableDemo} />}
+          element={<SessionsPage />}
         />
         <Route
           path="/sessions/:machineId/:sessionId"
-          element={
-            <SessionDetailPage demoMode={demoMode} onEnableDemo={onEnableDemo} />
-          }
+          element={<SessionDetailPage />}
         />
         <Route
           path="/traces"
-          element={<TracesPage demoMode={demoMode} onEnableDemo={onEnableDemo} />}
+          element={<TracesPage />}
         />
         <Route
           path="/machines"
-          element={<MachinesPage demoMode={demoMode} onEnableDemo={onEnableDemo} />}
+          element={<MachinesPage />}
         />
         <Route
           path="/settings"
-          element={<SettingsPage demoMode={demoMode} onEnableDemo={onEnableDemo} />}
+          element={<SettingsPage />}
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
@@ -83,32 +66,11 @@ export function HubRoutes({
 
 export function App() {
   const [queryClient] = useState(createAppQueryClient);
-  const [demoMode, setDemoState] = useState<boolean>(() => isDemoMode());
-
-  const handleToggleDemo = useCallback(() => {
-    setDemoState((prev) => {
-      const next = !prev;
-      setDemoMode(next);
-      void queryClient.invalidateQueries();
-      return next;
-    });
-  }, [queryClient]);
-
-  const handleEnableDemo = useCallback(() => {
-    setDemoMode(true);
-    setDemoState(true);
-    void queryClient.invalidateQueries();
-  }, [queryClient]);
-
   return (
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <HubRoutes
-            demoMode={demoMode}
-            onToggleDemoMode={handleToggleDemo}
-            onEnableDemo={handleEnableDemo}
-          />
+          <HubRoutes />
         </BrowserRouter>
       </QueryClientProvider>
     </ThemeProvider>

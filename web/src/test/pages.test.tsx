@@ -1,25 +1,59 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppQueryClient, HubRoutes } from "@/App";
-import { setDemoMode } from "@/api/client";
-import { demoHubStore } from "@/api/demo-data";
 import { ThemeProvider } from "@/lib/theme";
+import { hubFixture } from "./hub-fixture";
+
+vi.mock("@/api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api/client")>();
+  const { hubFixture: f } = await import("./hub-fixture");
+  const found = <T,>(v: T | null, msg: string): T => {
+    if (!v) throw new actual.HttpError(404, msg);
+    return v;
+  };
+  return {
+    ...actual,
+    hubApi: {
+      getOverview: async (range = "30d") => f.getOverview(range),
+      getAttribution: async (groupBy: Parameters<typeof f.getAttribution>[0], range = "30d") =>
+        f.getAttribution(groupBy, range),
+      getSessions: async (filters?: Parameters<typeof f.getSessions>[0]) => {
+        const sessions = f.getSessions(filters);
+        return { sessions, total: sessions.length };
+      },
+      getSessionDetail: async (m: string, s: string) =>
+        found(f.getSessionDetail(m, s), "Session not found"),
+      searchTraces: async (q: string, filters?: Parameters<typeof f.searchTraces>[1]) =>
+        f.searchTraces(q, filters),
+      getTraceSession: async (m: string, s: string) =>
+        found(f.getTraceSession(m, s), "Trace transcript not found"),
+      deleteTraces: async (req: Parameters<typeof f.deleteTraces>[0]) => f.deleteTraces(req),
+      getMachines: async () => [...f.machines],
+      createJoinToken: async (req: Parameters<typeof f.createJoinToken>[0]) =>
+        f.createJoinToken(req),
+      revokeMachine: async (id: string) => f.revokeMachine(id),
+      getConfig: async () => f.getConfig(),
+      saveConfig: async (config: Parameters<typeof f.updateConfig>[0], ifMatch: string) => {
+        const result = f.updateConfig(config, ifMatch);
+        if (!result.ok) {
+          throw new actual.ConfigConflictError("hub.json was modified externally", result.latest);
+        }
+        return result.response;
+      },
+    },
+  };
+});
 
 function renderAppAt(initialRoute: string) {
-  setDemoMode(true);
   const queryClient = createAppQueryClient();
   return render(
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[initialRoute]}>
-          <HubRoutes
-            demoMode={true}
-            onToggleDemoMode={() => {}}
-            onEnableDemo={() => {}}
-          />
+          <HubRoutes />
         </MemoryRouter>
       </QueryClientProvider>
     </ThemeProvider>,
@@ -28,7 +62,7 @@ function renderAppAt(initialRoute: string) {
 
 describe("Tokonomi Hub Web UI pages", () => {
   beforeEach(() => {
-    demoHubStore.reset();
+    hubFixture.reset();
     window.localStorage.clear();
   });
 
@@ -38,7 +72,7 @@ describe("Tokonomi Hub Web UI pages", () => {
     expect(await screen.findByText("Overall Subscription ROI")).toBeInTheDocument();
     expect(screen.getByText(/Unpriced models detected/i)).toBeInTheDocument();
     expect(screen.getByText(/claude-experimental-preview-202612/i)).toBeInTheDocument();
-    expect(screen.getByTestId("sse-indicator")).toHaveTextContent("Demo Stream");
+    expect(screen.getByTestId("sse-indicator")).toHaveTextContent(/Live SSE|Connecting|Stream Offline/);
     expect(screen.getByText("mbp-m4-max.local")).toBeInTheDocument();
 
     const user = userEvent.setup();
@@ -134,10 +168,8 @@ describe("Tokonomi Hub Web UI pages", () => {
     const urlInput = await screen.findByLabelText("hub.server.url");
     expect(urlInput).toHaveValue("https://hub.tokonomi.ts.net");
 
-    // Simulate external edit so next save triggers 409 Conflict.
-    await user.click(
-      screen.getByRole("button", { name: /Simulate External Edit/i }),
-    );
+    hubFixture.simulateExternalConfigEdit();
+    await user.type(urlInput, "/x");
     await user.click(screen.getByRole("button", { name: /Save config\.json/i }));
 
     expect(await screen.findByTestId("config-conflict-banner")).toBeInTheDocument();
@@ -148,10 +180,9 @@ describe("Tokonomi Hub Web UI pages", () => {
       expect(screen.queryByTestId("config-conflict-banner")).not.toBeInTheDocument();
     });
 
-    // Simulate broken external JSON and verify non-clobbering diagnostic banner.
-    await user.click(
-      screen.getByRole("button", { name: /Simulate Broken External JSON/i }),
-    );
+    cleanup();
+    hubFixture.simulateBrokenExternalJson();
+    renderAppAt("/settings");
     expect(await screen.findByTestId("broken-json-banner")).toBeInTheDocument();
 
     // Jump straight into Raw JSON tab.

@@ -227,13 +227,7 @@ function VirtualizedTranscript({
   );
 }
 
-export function TracesPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function TracesPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
@@ -252,12 +246,12 @@ export function TracesPage({
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
 
   const machinesQuery = useQuery({
-    queryKey: ["machines", demoMode],
+    queryKey: ["machines"],
     queryFn: () => hubApi.getMachines(),
   });
 
   const searchQuery = useQuery({
-    queryKey: ["traces-search", query, toolFilter, machineFilter, demoMode],
+    queryKey: ["traces-search", query, toolFilter, machineFilter],
     queryFn: () =>
       hubApi.searchTraces(query, {
         tool: toolFilter,
@@ -281,7 +275,6 @@ export function TracesPage({
       "trace-session",
       effectiveSelected?.machineId,
       effectiveSelected?.sessionId,
-      demoMode,
     ],
     queryFn: () =>
       hubApi.getTraceSession(
@@ -316,7 +309,6 @@ export function TracesPage({
         />
         <HubUnavailableBanner
           error={searchQuery.error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void searchQuery.refetch()}
         />
       </div>
