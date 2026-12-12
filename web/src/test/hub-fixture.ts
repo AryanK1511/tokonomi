@@ -7,7 +7,7 @@ import type {
   CreateJoinTokenResponse,
   DeleteTracesRequest,
   DeleteTracesResponse,
-  HubConfig,
+  TokonomiConfig,
   HubConfigResponse,
   MachineSummary,
   OverviewResponse,
@@ -32,32 +32,34 @@ import {
 
 const USD = (dollars: number): number => Math.round(dollars * NANODOLLARS_PER_USD);
 
-const INITIAL_CONFIG: HubConfig = {
-  server: {
-    url: "https://hub.tokonomi.ts.net",
-  },
+const INITIAL_CONFIG: TokonomiConfig = {
   subscriptions: [
     { provider: "anthropic", plan: "ultra" },
     { provider: "openai", plan: "pro_200" },
     { provider: "google", plan: "ai_pro" },
   ],
-  logging: {
-    traces: true,
-    tools: ["claude_code", "codex", "antigravity"],
-    exclude_projects: ["/Users/aryank/private/taxes"],
-    exclude_trace_projects: ["/Users/aryank/work/secrets-ops"],
-    redaction: {
-      enabled: true,
-      extra_patterns: ["sk-proj-[A-Za-z0-9_-]{20,}", "ghp_[A-Za-z0-9]{36}"],
+  hub: {
+    server: {
+      url: "https://hub.tokonomi.ts.net",
     },
-  },
-  machines: {
-    "mach-hetzner-03": {
-      hostname: "dev-hetzner-eu1",
-      logging: {
-        traces: false,
-        tools: ["claude_code", "codex"],
-        exclude_trace_projects: ["/srv/prod-deploy"],
+    logging: {
+      traces: true,
+      tools: ["claude_code", "codex", "antigravity"],
+      exclude_projects: ["/Users/aryank/private/taxes"],
+      exclude_trace_projects: ["/Users/aryank/work/secrets-ops"],
+      redaction: {
+        enabled: true,
+        extra_patterns: ["sk-proj-[A-Za-z0-9_-]{20,}", "ghp_[A-Za-z0-9]{36}"],
+      },
+    },
+    machines: {
+      "mach-hetzner-03": {
+        hostname: "dev-hetzner-eu1",
+        logging: {
+          traces: false,
+          tools: ["claude_code", "codex"],
+          exclude_trace_projects: ["/srv/prod-deploy"],
+        },
       },
     },
   },
@@ -533,7 +535,7 @@ LIMIT 50;`,
         role: "tool_call",
         tool_name: "write_file",
         language: "typescript",
-        content: `export async function saveHubConfig(config: HubConfig, etag: string): Promise<HubConfigResponse> {
+        content: `export async function saveHubConfig(config: TokonomiConfig, etag: string): Promise<HubConfigResponse> {
   const res = await fetch("/api/v1/config", {
     method: "PUT",
     headers: {
@@ -554,7 +556,7 @@ LIMIT 50;`,
         role: "assistant",
         model: "gemini-2.5-pro",
         content:
-          "Optimistic locking is active with `If-Match`. On `409 Conflict`, the UI preserves unsaved local edits and lets the operator reload remote `hub.json` or force-apply.",
+          "Optimistic locking is active with `If-Match`. On `409 Conflict`, the UI preserves unsaved local edits and lets the operator reload remote `config.json` or force-apply.",
         tokens: { input_tokens: 18_400, output_tokens: 2_610, thinking_tokens: 7_200 },
       },
     ],
@@ -565,7 +567,7 @@ class HubFixture {
   machines: MachineSummary[] = makeInitialMachines();
   sessions: SessionSummary[] = makeInitialSessions();
   transcripts: Record<string, TraceTurn[]> = makeTraceTranscripts();
-  config: HubConfig = structuredClone(INITIAL_CONFIG);
+  config: TokonomiConfig = structuredClone(INITIAL_CONFIG);
   rawJson: string = JSON.stringify(INITIAL_CONFIG, null, 2);
   configVersion = 1;
   parseError: string | null = null;
@@ -924,7 +926,7 @@ class HubFixture {
   createJoinToken(req: CreateJoinTokenRequest): CreateJoinTokenResponse {
     const rand = Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
     const join_token = `tkj_${rand}`;
-    const hubUrl = this.config.server.url || "https://hub.tokonomi.ts.net";
+    const hubUrl = this.config.hub.server.url || "https://hub.tokonomi.ts.net";
     const expires_at_us = (Date.now() + 15 * 60_000) * 1000;
     return {
       join_token,
@@ -953,7 +955,7 @@ class HubFixture {
   }
 
   updateConfig(
-    nextConfig: HubConfig,
+    nextConfig: TokonomiConfig,
     ifMatch: string,
   ): { ok: true; response: HubConfigResponse } | { ok: false; latest: HubConfigResponse } {
     const normalized = ifMatch.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
@@ -974,7 +976,7 @@ class HubFixture {
   }
 
   simulateBrokenExternalJson(): void {
-    this.rawJson = '{\n  "server": {\n    "url": "https://hub.tokonomi.ts.net",\n  // trailing comma & comment syntax error\n}';
+    this.rawJson = '{\n  "hub": {\n    "server": { "url": "https://hub.tokonomi.ts.net" },\n  // trailing comma & comment syntax error\n}';
     this.parseError = "JSON parse error at line 4, column 3: unexpected token '/'";
     this.configVersion += 1;
     this.configUpdatedAt = new Date().toISOString();

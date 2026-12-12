@@ -1,6 +1,6 @@
-# EARS Reference for `SPEC.md`
+# EARS Reference for `spec/*.md`
 
-Tokonomi uses **EARS** (*Easy Approach to Requirements Syntax*) for behavioral requirements in `SPEC.md` (and `spec/*.md`). Every `R-<AREA>-<N>` bullet is linted mechanically by `scripts/hooks/check-spec-links.sh`.
+Tokonomi uses **EARS** (*Easy Approach to Requirements Syntax*) for behavioral requirements in `spec/*.md`. Every `R-<AREA>-<N>` bullet is linted mechanically by `scripts/hooks/check-spec-links.sh`.
 
 ## Required Bullet Format
 

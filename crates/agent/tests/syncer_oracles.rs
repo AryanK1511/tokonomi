@@ -7,8 +7,10 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::Value;
 use tokonomi_agent::syncer::{BackoffState, EventSyncer, JitterRng, SyncOutcome};
+use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_store::store::LocalStore;
+use tokonomi_store::store::SourceCursor;
+use tokonomi_store::unified::TokonomiStore;
 
 struct FixedRng(u64);
 
@@ -32,9 +34,38 @@ fn event(tool: Tool, seq: u64) -> UsageEvent {
             input_tokens: 1 + seq,
             ..TokenCounts::default()
         },
-        project: Some("/raw/cwd".to_owned()),
+        project: Some("github.com/o/r".to_owned()),
         parent_session_id: None,
     }
+}
+
+fn store_with(events: &[UsageEvent]) -> Result<TokonomiStore, Box<dyn std::error::Error>> {
+    let mut store = TokonomiStore::open_in_memory()?;
+    store.commit_local_scan_batch(&SourceCursor::default(), events)?;
+    Ok(store)
+}
+
+fn add(store: &mut TokonomiStore, event: &UsageEvent) -> Result<(), Box<dyn std::error::Error>> {
+    store.commit_local_scan_batch(&SourceCursor::default(), std::slice::from_ref(event))?;
+    Ok(())
+}
+
+fn drain(
+    syncer: &mut EventSyncer,
+    store: &mut TokonomiStore,
+    hub: &mut tokonomi_agent::auth::HubClient,
+    now: Instant,
+    wall: Timestamp,
+) -> Result<SyncOutcome, Box<dyn std::error::Error>> {
+    Ok(syncer.drain_once(
+        store,
+        hub,
+        &CapturePolicy::default(),
+        &SyncPolicy::default(),
+        now,
+        wall,
+        &mut FixedRng(0),
+    )?)
 }
 
 fn ingested(body: &[u8]) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
@@ -46,19 +77,17 @@ fn ingested(body: &[u8]) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
 #[test]
 fn heartbeat_precedes_ingest_and_policyless_heartbeat_fails()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = LocalStore::open_in_memory()?;
-    store.upsert_event(&event(Tool::ClaudeCode, 1))?;
+    let mut store = store_with(&[event(Tool::ClaudeCode, 1)])?;
     let now = Instant::now();
 
     let bare = Recorder::new(vec![Ok((200, "{}"))]);
     let mut hub = client(&bare)?;
-    let outcome = EventSyncer::new().drain_once(
+    let outcome = drain(
+        &mut EventSyncer::new(),
         &mut store,
         &mut hub,
-        |_| None,
         now,
         Timestamp::UNIX_EPOCH,
-        &mut FixedRng(0),
     )?;
     assert!(matches!(outcome, SyncOutcome::RetryScheduled { .. }));
     let requests = bare.requests();
@@ -68,13 +97,12 @@ fn heartbeat_precedes_ingest_and_policyless_heartbeat_fails()
 
     let ok = Recorder::new(vec![Ok((200, POLICY_ALL)), Ok((200, "{}"))]);
     let mut hub = client(&ok)?;
-    EventSyncer::new().drain_once(
+    drain(
+        &mut EventSyncer::new(),
         &mut store,
         &mut hub,
-        |_| None,
         now,
         Timestamp::UNIX_EPOCH,
-        &mut FixedRng(0),
     )?;
     let urls: Vec<String> = ok.requests().into_iter().map(|r| r.url).collect();
     assert!(urls[0].ends_with("/api/v1/agent/heartbeat"));
@@ -86,24 +114,24 @@ fn heartbeat_precedes_ingest_and_policyless_heartbeat_fails()
 #[test]
 fn batches_are_bounded_ordered_tool_filtered_attributed_and_marked_on_200()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = LocalStore::open_in_memory()?;
-    for seq in (0..620).rev() {
-        store.upsert_event(&event(Tool::ClaudeCode, seq))?;
-    }
-    store.upsert_event(&event(Tool::Codex, 0))?;
+    let mut events: Vec<UsageEvent> = (0..620)
+        .rev()
+        .map(|seq| event(Tool::ClaudeCode, seq))
+        .collect();
+    events.push(event(Tool::Codex, 0));
+    let mut store = store_with(&events)?;
     let recorder = Recorder::new(vec![
         Ok((200, POLICY_CLAUDE_ONLY)),
         Ok((200, "{}")),
         Ok((503, "")),
     ]);
     let mut hub = client(&recorder)?;
-    let outcome = EventSyncer::new().drain_once(
+    let outcome = drain(
+        &mut EventSyncer::new(),
         &mut store,
         &mut hub,
-        |_| Some("github.com/o/r".to_owned()),
         Instant::now(),
         Timestamp::from_second(1_796_900_000)?,
-        &mut FixedRng(0),
     )?;
     assert!(matches!(outcome, SyncOutcome::RetryScheduled { .. }));
 
@@ -121,7 +149,7 @@ fn batches_are_bounded_ordered_tool_filtered_attributed_and_marked_on_200()
             .all(|e| e["tool"] == "claude_code" && e["project"] == "github.com/o/r")
     );
 
-    let unsent = store.fetch_unsent_batch(1_000)?;
+    let unsent = store.list_local_unsynced_events(1_000)?;
     assert_eq!(unsent.len(), 121);
     assert!(unsent.iter().any(|e| e.tool == Tool::Codex));
     Ok(())
@@ -130,8 +158,7 @@ fn batches_are_bounded_ordered_tool_filtered_attributed_and_marked_on_200()
 // Covers: R-AGNT-16
 #[test]
 fn failures_back_off_and_gate_until_delay_elapses() -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = LocalStore::open_in_memory()?;
-    store.upsert_event(&event(Tool::ClaudeCode, 1))?;
+    let mut store = store_with(&[event(Tool::ClaudeCode, 1)])?;
     let recorder = Recorder::new(vec![
         Ok((200, POLICY_ALL)),
         Err("connection refused"),
@@ -143,23 +170,23 @@ fn failures_back_off_and_gate_until_delay_elapses() -> Result<(), Box<dyn std::e
     let t0 = Instant::now();
     let wall = Timestamp::UNIX_EPOCH;
 
-    let first = syncer.drain_once(&mut store, &mut hub, |_| None, t0, wall, &mut FixedRng(0))?;
+    let first = drain(&mut syncer, &mut store, &mut hub, t0, wall)?;
     assert!(
         matches!(first, SyncOutcome::RetryScheduled { delay, .. } if delay == Duration::from_secs(1))
     );
-    let gated = syncer.drain_once(&mut store, &mut hub, |_| None, t0, wall, &mut FixedRng(0))?;
+    let gated = drain(&mut syncer, &mut store, &mut hub, t0, wall)?;
     assert!(matches!(gated, SyncOutcome::BackedOff { .. }));
     assert_eq!(recorder.requests().len(), 2);
 
     let t1 = t0 + Duration::from_secs(1);
-    let second = syncer.drain_once(&mut store, &mut hub, |_| None, t1, wall, &mut FixedRng(0))?;
+    let second = drain(&mut syncer, &mut store, &mut hub, t1, wall)?;
     assert!(
         matches!(second, SyncOutcome::RetryScheduled { delay, .. } if delay == Duration::from_millis(1_600))
     );
-    assert_eq!(store.fetch_unsent_batch(10)?.len(), 1);
+    assert_eq!(store.list_local_unsynced_events(10)?.len(), 1);
 
     let t2 = t1 + Duration::from_secs(2);
-    let ok = syncer.drain_once(&mut store, &mut hub, |_| None, t2, wall, &mut FixedRng(0))?;
+    let ok = drain(&mut syncer, &mut store, &mut hub, t2, wall)?;
     assert!(matches!(ok, SyncOutcome::Synced { .. }));
     assert_eq!(syncer.backoff_failures(), 0);
     Ok(())
@@ -185,26 +212,24 @@ proptest! {
 // Covers: R-AGNT-17
 #[test]
 fn revoked_machine_stops_all_requests_and_keeps_events() -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = LocalStore::open_in_memory()?;
-    store.upsert_event(&event(Tool::ClaudeCode, 1))?;
+    let mut store = store_with(&[event(Tool::ClaudeCode, 1)])?;
     let recorder = Recorder::new(vec![Ok((200, POLICY_ALL)), Ok((401, ""))]);
     let mut hub = client(&recorder)?;
     let mut syncer = EventSyncer::new();
     let now = Instant::now() + Duration::from_secs(3_600);
     for _ in 0..3 {
-        let outcome = syncer.drain_once(
+        let outcome = drain(
+            &mut syncer,
             &mut store,
             &mut hub,
-            |_| None,
             now,
             Timestamp::UNIX_EPOCH,
-            &mut FixedRng(0),
         )?;
         assert_eq!(outcome, SyncOutcome::Revoked);
     }
     assert_eq!(recorder.requests().len(), 2);
-    assert_eq!(store.fetch_unsent_batch(10)?.len(), 1);
-    store.upsert_event(&event(Tool::ClaudeCode, 2))?;
-    assert_eq!(store.fetch_unsent_batch(10)?.len(), 2);
+    assert_eq!(store.list_local_unsynced_events(10)?.len(), 1);
+    add(&mut store, &event(Tool::ClaudeCode, 2))?;
+    assert_eq!(store.list_local_unsynced_events(10)?.len(), 2);
     Ok(())
 }

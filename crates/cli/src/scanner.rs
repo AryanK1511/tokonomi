@@ -8,52 +8,15 @@ use tokonomi_core::parsers::claude::{
 use tokonomi_core::parsers::codex::{CodexCheckpoint, is_codex_archived_path, parse_codex_bytes};
 use tokonomi_store::antigravity_reader::read_antigravity_conversation_db;
 use tokonomi_store::error::StoreError;
-use tokonomi_store::store::{LocalStore, SourceCursor, effective_jsonl_cursor};
+use tokonomi_store::store::{SourceCursor, effective_jsonl_cursor};
 use tokonomi_store::unified::TokonomiStore;
 
 use crate::config::SourcesConfig;
 
-pub trait ScanStore {
-    fn source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError>;
-    fn commit_scan(
-        &mut self,
-        events: &[UsageEvent],
-        cursor: &SourceCursor,
-    ) -> Result<(), StoreError>;
-}
-
-impl ScanStore for LocalStore {
-    fn source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError> {
-        self.get_cursor(source_path)
-    }
-
-    fn commit_scan(
-        &mut self,
-        events: &[UsageEvent],
-        cursor: &SourceCursor,
-    ) -> Result<(), StoreError> {
-        self.commit_scan_batch(events, cursor)
-    }
-}
-
-impl ScanStore for TokonomiStore {
-    fn source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError> {
-        self.get_source_cursor(source_path)
-    }
-
-    fn commit_scan(
-        &mut self,
-        events: &[UsageEvent],
-        cursor: &SourceCursor,
-    ) -> Result<(), StoreError> {
-        self.commit_local_scan_batch(cursor, events).map(|_| ())
-    }
-}
-
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
-struct Scanner<'a, S: ScanStore> {
-    store: &'a mut S,
+struct Scanner<'a> {
+    store: &'a mut TokonomiStore,
     hook: EventHook<'a>,
 }
 
@@ -83,7 +46,7 @@ fn file_identity(_meta: &std::fs::Metadata) -> Option<String> {
     None
 }
 
-impl<S: ScanStore> Scanner<'_, S> {
+impl Scanner<'_> {
     fn commit(
         &mut self,
         mut events: Vec<UsageEvent>,
@@ -92,7 +55,9 @@ impl<S: ScanStore> Scanner<'_, S> {
         for event in &mut events {
             (self.hook)(event);
         }
-        self.store.commit_scan(&events, cursor)
+        self.store
+            .commit_local_scan_batch(cursor, &events)
+            .map(|_| ())
     }
 }
 
@@ -151,15 +116,12 @@ fn claude_context_for_path(path: &Path) -> ClaudeParseContext {
     }
 }
 
-fn scan_claude_file<S: ScanStore>(
-    sc: &mut Scanner<'_, S>,
-    path: &Path,
-) -> Result<ScanStats, StoreError> {
+fn scan_claude_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, StoreError> {
     let meta = std::fs::metadata(path)?;
     let size = meta.len();
     let file_id = file_identity(&meta);
     let source_path = path.to_string_lossy().into_owned();
-    let saved = sc.store.source_cursor(&source_path)?;
+    let saved = sc.store.get_source_cursor(&source_path)?;
     let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
 
     if saved.is_some()
@@ -187,10 +149,7 @@ fn scan_claude_file<S: ScanStore>(
     })
 }
 
-fn scan_codex_file<S: ScanStore>(
-    sc: &mut Scanner<'_, S>,
-    path: &Path,
-) -> Result<ScanStats, StoreError> {
+fn scan_codex_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, StoreError> {
     if is_codex_archived_path(path) {
         return Ok(ScanStats::default());
     }
@@ -199,7 +158,7 @@ fn scan_codex_file<S: ScanStore>(
     let size = meta.len();
     let file_id = file_identity(&meta);
     let source_path = path.to_string_lossy().into_owned();
-    let saved = sc.store.source_cursor(&source_path)?;
+    let saved = sc.store.get_source_cursor(&source_path)?;
     let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
 
     if saved.is_some()
@@ -254,10 +213,7 @@ fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn scan_antigravity_db<S: ScanStore>(
-    sc: &mut Scanner<'_, S>,
-    db_path: &Path,
-) -> Result<ScanStats, StoreError> {
+fn scan_antigravity_db(sc: &mut Scanner<'_>, db_path: &Path) -> Result<ScanStats, StoreError> {
     if db_path.file_name().and_then(|n| n.to_str()) == Some("conversation_summaries.db") {
         return Ok(ScanStats::default());
     }
@@ -265,7 +221,7 @@ fn scan_antigravity_db<S: ScanStore>(
     let meta = std::fs::metadata(db_path)?;
     let file_id = file_identity(&meta);
     let source_path = db_path.to_string_lossy().into_owned();
-    let saved = sc.store.source_cursor(&source_path)?;
+    let saved = sc.store.get_source_cursor(&source_path)?;
     let last_row_idx = saved.as_ref().and_then(|c| c.last_row_idx);
     let summaries = find_summaries_db(db_path);
 
@@ -301,15 +257,15 @@ fn scan_antigravity_db<S: ScanStore>(
     })
 }
 
-pub fn scan_sources<S: ScanStore>(
-    store: &mut S,
+pub fn scan_sources(
+    store: &mut TokonomiStore,
     sources: &SourcesConfig,
 ) -> Result<ScanStats, StoreError> {
     scan_sources_with(store, sources, &mut |_| {})
 }
 
-pub fn scan_sources_with<S: ScanStore>(
-    store: &mut S,
+pub fn scan_sources_with(
+    store: &mut TokonomiStore,
     sources: &SourcesConfig,
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
@@ -339,16 +295,16 @@ pub fn scan_sources_with<S: ScanStore>(
     Ok(totals)
 }
 
-pub fn scan_paths<S: ScanStore>(
-    store: &mut S,
+pub fn scan_paths(
+    store: &mut TokonomiStore,
     sources: &SourcesConfig,
     changed_paths: &[PathBuf],
 ) -> Result<ScanStats, StoreError> {
     scan_paths_with(store, sources, changed_paths, &mut |_| {})
 }
 
-pub fn scan_paths_with<S: ScanStore>(
-    store: &mut S,
+pub fn scan_paths_with(
+    store: &mut TokonomiStore,
     sources: &SourcesConfig,
     changed_paths: &[PathBuf],
     hook: EventHook<'_>,

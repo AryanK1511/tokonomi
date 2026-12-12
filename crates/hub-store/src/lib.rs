@@ -17,7 +17,7 @@ pub enum HubStoreError {
     Database(String),
     #[error("hub store migration error: {0}")]
     Migration(String),
-    #[error("hub.sqlite was written by a newer Tokonomi (migration {0}); upgrade Tokonomi")]
+    #[error("database was written by a newer Tokonomi (migration {0}); upgrade Tokonomi")]
     NewerSchema(String),
     #[error(transparent)]
     Blob(#[from] BlobError),

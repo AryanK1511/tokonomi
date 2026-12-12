@@ -4,9 +4,8 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use tempfile::TempDir;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
-use tokonomi_store::store::{
-    LocalStore, QueryFilter, SourceCursor, SubagentFilter, effective_jsonl_cursor,
-};
+use tokonomi_store::store::{QueryFilter, SourceCursor, SubagentFilter, effective_jsonl_cursor};
+use tokonomi_store::unified::TokonomiStore;
 
 fn make_event(
     tool: Tool,
@@ -34,11 +33,31 @@ fn make_event(
     })
 }
 
+fn upsert(
+    store: &mut TokonomiStore,
+    event: &UsageEvent,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    Ok(store.commit_local_scan_batch(&SourceCursor::default(), std::slice::from_ref(event))?)
+}
+
+fn count_events(store: &TokonomiStore) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(store.list_usage_events(None)?.len())
+}
+
+fn table_columns(
+    conn: &rusqlite::Connection,
+    table: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
+    let names = stmt.query_map([table], |r| r.get::<_, String>(0))?;
+    Ok(names.collect::<Result<_, _>>()?)
+}
+
 // Covers: R-ST-1 INV-6
 #[test]
 fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = LocalStore::open_in_memory()?;
+    let mut store = TokonomiStore::open_in_memory()?;
 
     let e1 = make_event(
         Tool::ClaudeCode,
@@ -54,20 +73,17 @@ fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
         },
     )?;
 
-    let out1 = store.upsert_event(&e1)?;
-    assert!(out1.inserted);
-    assert!(out1.tokens_increased);
+    assert_eq!(upsert(&mut store, &e1)?, 1);
 
-    let unsent = store.fetch_unsent_batch(10)?;
+    let unsent = store.list_local_unsynced_events(10)?;
     assert_eq!(unsent.len(), 1);
     assert_eq!(unsent[0].event_id, e1.event_id);
 
     let synced_at = Timestamp::from_second(1_765_000_100)
         .ok()
         .ok_or("invalid ts")?;
-    let marked = store.mark_synced(std::slice::from_ref(&e1.event_id), synced_at)?;
-    assert_eq!(marked, 1);
-    assert!(store.fetch_unsent_batch(10)?.is_empty());
+    store.mark_local_events_synced(std::slice::from_ref(&e1.event_id), synced_at)?;
+    assert!(store.list_local_unsynced_events(10)?.is_empty());
 
     let e_lower = make_event(
         Tool::ClaudeCode,
@@ -82,10 +98,8 @@ fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
             ..TokenCounts::default()
         },
     )?;
-    let out_lower = store.upsert_event(&e_lower)?;
-    assert!(!out_lower.inserted);
-    assert!(!out_lower.tokens_increased);
-    assert!(store.fetch_unsent_batch(10)?.is_empty());
+    assert_eq!(upsert(&mut store, &e_lower)?, 0);
+    assert!(store.list_local_unsynced_events(10)?.is_empty());
 
     let e_higher = make_event(
         Tool::ClaudeCode,
@@ -100,11 +114,9 @@ fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
             ..TokenCounts::default()
         },
     )?;
-    let out_higher = store.upsert_event(&e_higher)?;
-    assert!(!out_higher.inserted);
-    assert!(out_higher.tokens_increased);
+    assert_eq!(upsert(&mut store, &e_higher)?, 0);
 
-    let unsent_after = store.fetch_unsent_batch(10)?;
+    let unsent_after = store.list_local_unsynced_events(10)?;
     assert_eq!(unsent_after.len(), 1);
     assert_eq!(unsent_after[0].tokens.input_tokens, 100);
     assert_eq!(unsent_after[0].tokens.output_tokens, 120);
@@ -121,7 +133,7 @@ proptest! {
         in2 in 1u64..100_000,
         out2 in 1u64..100_000,
     ) {
-        let Ok(mut store) = LocalStore::open_in_memory() else {
+        let Ok(mut store) = TokonomiStore::open_in_memory() else {
             prop_assert!(false, "failed to open in-memory store");
             return Ok(());
         };
@@ -156,18 +168,14 @@ proptest! {
             return Ok(());
         };
 
-        let _ = store.upsert_event(&e1);
-        let _ = store.upsert_event(&e1);
-        let _ = store.upsert_event(&e2);
-        let _ = store.upsert_event(&e2);
+        for ev in [&e1, &e1, &e2, &e2] {
+            let _ = upsert(&mut store, ev);
+        }
 
-        let count = store.count_events().unwrap_or(999);
-        prop_assert_eq!(count, 1);
-
-        let grouped = store.query_grouped(&QueryFilter::default()).unwrap_or_default();
-        prop_assert_eq!(grouped.len(), 1);
-        prop_assert_eq!(grouped[0].tokens.input_tokens, in1.max(in2));
-        prop_assert_eq!(grouped[0].tokens.output_tokens, out1.max(out2));
+        let rows = store.query_local_events(&QueryFilter::default()).unwrap_or_default();
+        prop_assert_eq!(rows.len(), 1);
+        prop_assert_eq!(rows[0].tokens.input_tokens, in1.max(in2));
+        prop_assert_eq!(rows[0].tokens.output_tokens, out1.max(out2));
     }
 }
 
@@ -176,7 +184,7 @@ proptest! {
 fn commit_scan_batch_is_atomic_on_success_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let db_path = dir.path().join("tokonomi.sqlite");
-    let mut store = LocalStore::open(&db_path)?;
+    let mut store = TokonomiStore::open(&db_path)?;
 
     let e1 = make_event(
         Tool::ClaudeCode,
@@ -197,34 +205,19 @@ fn commit_scan_batch_is_atomic_on_success_and_rollback() -> Result<(), Box<dyn s
         last_row_idx: None,
         checkpoint_json: None,
     };
-    store.commit_scan_batch(&[e1], &initial_cursor)?;
-    assert_eq!(store.count_events()?, 1);
+    store.commit_local_scan_batch(&initial_cursor, &[e1])?;
+    assert_eq!(count_events(&store)?, 1);
     assert_eq!(
-        store.get_cursor("/logs/claude/a.jsonl")?,
+        store.get_source_cursor("/logs/claude/a.jsonl")?,
         Some(initial_cursor.clone())
     );
 
     let conn = rusqlite::Connection::open(&db_path)?;
-    let mut stmt = conn.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-    )?;
-    let tables: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<_, _>>()?;
-    let mut event_table = None;
-    for tbl in tables {
-        let cols = store.table_columns(&tbl)?;
-        if cols.iter().any(|c| c == "event_id") {
-            event_table = Some(tbl);
-            break;
-        }
-    }
-    let event_table = event_table.ok_or("no table with event_id column found")?;
-    conn.execute_batch(&format!(
-        "CREATE TRIGGER abort_poison BEFORE INSERT ON \"{event_table}\" \
+    conn.execute_batch(
+        "CREATE TRIGGER abort_poison BEFORE INSERT ON usage_events \
          WHEN NEW.event_id = 'poison-fault-id' \
-         BEGIN SELECT RAISE(ABORT, 'injected fault'); END;"
-    ))?;
+         BEGIN SELECT RAISE(ABORT, 'injected fault'); END;",
+    )?;
 
     let good_e2 = make_event(
         Tool::ClaudeCode,
@@ -256,12 +249,12 @@ fn commit_scan_batch_is_atomic_on_success_and_rollback() -> Result<(), Box<dyn s
         byte_offset: 512,
         ..initial_cursor.clone()
     };
-    let res = store.commit_scan_batch(&[good_e2, poison_e3], &next_cursor);
+    let res = store.commit_local_scan_batch(&next_cursor, &[good_e2, poison_e3]);
     assert!(res.is_err(), "expected fault trigger to abort batch");
 
-    assert_eq!(store.count_events()?, 1);
+    assert_eq!(count_events(&store)?, 1);
     assert_eq!(
-        store.get_cursor("/logs/claude/a.jsonl")?,
+        store.get_source_cursor("/logs/claude/a.jsonl")?,
         Some(initial_cursor)
     );
     Ok(())
@@ -298,7 +291,7 @@ fn store_uses_wal_busy_timeout_normal_sync_and_supports_concurrent_rw()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let db_path = dir.path().join("concurrent.sqlite");
-    let store = LocalStore::open(&db_path)?;
+    let store = TokonomiStore::open(&db_path)?;
 
     assert_eq!(store.journal_mode()?.to_ascii_lowercase(), "wal");
     assert!(store.busy_timeout_ms()? >= 5_000);
@@ -309,7 +302,7 @@ fn store_uses_wal_busy_timeout_normal_sync_and_supports_concurrent_rw()
     let reader_path = db_path;
 
     let writer = thread::spawn(move || -> Result<(), String> {
-        let mut s = LocalStore::open(&writer_path).map_err(|e| e.to_string())?;
+        let mut s = TokonomiStore::open(&writer_path).map_err(|e| e.to_string())?;
         for i in 0..50i64 {
             let ev = make_event(
                 Tool::ClaudeCode,
@@ -324,16 +317,17 @@ fn store_uses_wal_busy_timeout_normal_sync_and_supports_concurrent_rw()
                 },
             )
             .map_err(|e| e.to_string())?;
-            s.upsert_event(&ev).map_err(|e| e.to_string())?;
+            s.commit_local_scan_batch(&SourceCursor::default(), &[ev])
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     });
 
     let reader = thread::spawn(move || -> Result<(), String> {
-        let s = LocalStore::open(&reader_path).map_err(|e| e.to_string())?;
+        let s = TokonomiStore::open(&reader_path).map_err(|e| e.to_string())?;
         for _ in 0..50 {
             let _ = s
-                .query_grouped(&QueryFilter::default())
+                .query_local_events(&QueryFilter::default())
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -341,17 +335,16 @@ fn store_uses_wal_busy_timeout_normal_sync_and_supports_concurrent_rw()
 
     writer.join().map_err(|_| "writer thread panicked")??;
     reader.join().map_err(|_| "reader thread panicked")??;
-    assert_eq!(store.count_events()?, 50);
+    assert_eq!(count_events(&store)?, 50);
     Ok(())
 }
 
 // Covers: R-ST-5 INV-3 INV-5
 #[test]
-fn query_filters_daily_grouping_unsent_order_and_schema_privacy()
--> Result<(), Box<dyn std::error::Error>> {
+fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let db_path = dir.path().join("queries.sqlite");
-    let mut store = LocalStore::open(&db_path)?;
+    let mut store = TokonomiStore::open(&db_path)?;
 
     let conn = rusqlite::Connection::open(&db_path)?;
     let mut stmt = conn.prepare(
@@ -371,7 +364,7 @@ fn query_filters_daily_grouping_unsent_order_and_schema_privacy()
         "tool_args",
     ];
     for tbl in &tables {
-        for col in store.table_columns(tbl)? {
+        for col in table_columns(&conn, tbl)? {
             let lower = col.to_ascii_lowercase();
             assert!(
                 !forbidden_cols.iter().any(|f| lower.contains(f)),
@@ -421,17 +414,26 @@ fn query_filters_daily_grouping_unsent_order_and_schema_privacy()
     )?;
 
     for ev in [&e_day1_main, &e_day2_sub, &e_day2_codex] {
-        store.upsert_event(ev)?;
-        store.upsert_event(ev)?;
+        upsert(&mut store, ev)?;
+        upsert(&mut store, ev)?;
     }
-    assert_eq!(store.count_events()?, 3);
+    assert_eq!(count_events(&store)?, 3);
 
-    let batch = store.fetch_unsent_batch(2)?;
+    let batch = store.list_local_unsynced_events(2)?;
     assert_eq!(batch.len(), 2);
     assert_eq!(batch[0].event_id, e_day1_main.event_id);
     assert_eq!(batch[1].event_id, e_day2_sub.event_id);
 
-    let sub_only = store.query_grouped(&QueryFilter {
+    store.mark_local_events_synced(
+        std::slice::from_ref(&e_day1_main.event_id),
+        Timestamp::from_second(1_796_900_000)?,
+    )?;
+    let remaining = store.list_local_unsynced_events(10)?;
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining[0].event_id, e_day2_sub.event_id);
+    assert_eq!(remaining[1].event_id, e_day2_codex.event_id);
+
+    let sub_only = store.query_local_events(&QueryFilter {
         subagents: SubagentFilter::OnlySubagents,
         ..QueryFilter::default()
     })?;
@@ -442,14 +444,13 @@ fn query_filters_daily_grouping_unsent_order_and_schema_privacy()
     let day2_start = Timestamp::from_second(1_796_800_000)
         .ok()
         .ok_or("invalid ts")?;
-    let daily = store.query_daily(&QueryFilter {
+    let codex_day2 = store.query_local_events(&QueryFilter {
         since: Some(day2_start),
         tool: Some(Tool::Codex),
         ..QueryFilter::default()
     })?;
-    assert_eq!(daily.len(), 1);
-    assert_eq!(daily[0].day_utc, "2026-12-09");
-    assert_eq!(daily[0].tokens.input_tokens, 300);
+    assert_eq!(codex_day2.len(), 1);
+    assert_eq!(codex_day2[0].tokens.input_tokens, 300);
     Ok(())
 }
 
@@ -457,7 +458,7 @@ fn query_filters_daily_grouping_unsent_order_and_schema_privacy()
 #[test]
 fn query_events_filters_and_orders_deterministically_without_altering_tokens()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = LocalStore::open_in_memory()?;
+    let mut store = TokonomiStore::open_in_memory()?;
 
     let e_late = make_event(
         Tool::ClaudeCode,
@@ -513,17 +514,17 @@ fn query_events_filters_and_orders_deterministically_without_altering_tokens()
     )?;
 
     for ev in [&e_late, &e_early_b, &e_early_a, &e_codex] {
-        store.upsert_event(ev)?;
+        upsert(&mut store, ev)?;
     }
 
-    let all = store.query_events(&QueryFilter::default())?;
+    let all = store.query_local_events(&QueryFilter::default())?;
     assert_eq!(all.len(), 4);
     for pair in all.windows(2) {
         let ord = (pair[0].timestamp, &pair[0].event_id) <= (pair[1].timestamp, &pair[1].event_id);
         assert!(ord, "events must be ordered by (timestamp, event_id)");
     }
 
-    let claude_main = store.query_events(&QueryFilter {
+    let claude_main = store.query_local_events(&QueryFilter {
         tool: Some(Tool::ClaudeCode),
         model: Some("claude-sonnet-4-6".to_owned()),
         subagents: SubagentFilter::ExcludeSubagents,
@@ -544,7 +545,7 @@ proptest! {
         in_a in 1u64..500_000,
         in_b in 1u64..500_000,
     ) {
-        let mut store = LocalStore::open_in_memory()
+        let mut store = TokonomiStore::open_in_memory()
             .map_err(|e| TestCaseError::fail(e.to_string()))?;
         let ev_a = make_event(
             Tool::ClaudeCode,
@@ -571,11 +572,12 @@ proptest! {
             },
         ).map_err(|e| TestCaseError::fail(e.to_string()))?;
 
-        store.upsert_event(&ev_a).map_err(|e| TestCaseError::fail(e.to_string()))?;
-        store.upsert_event(&ev_b).map_err(|e| TestCaseError::fail(e.to_string()))?;
+        store
+            .commit_local_scan_batch(&SourceCursor::default(), &[ev_a.clone(), ev_b.clone()])
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
 
         let rows = store
-            .query_events(&QueryFilter::default())
+            .query_local_events(&QueryFilter::default())
             .map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert_eq!(rows.len(), 2);
         let mut expected = vec![ev_a, ev_b];

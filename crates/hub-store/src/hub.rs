@@ -5,11 +5,9 @@ use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
 
 use diesel::connection::SimpleConnection;
-use diesel::migration::{Migration, MigrationSource};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Nullable, Text};
 use diesel::sqlite::{Sqlite, SqliteConnection};
-use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use jiff::Timestamp;
 use serde_json::Value;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, merge_events, sha256_hex};
@@ -17,7 +15,10 @@ use tokonomi_core::trace::{
     TOOL_OUTPUT_INDEX_BYTES, TraceDocKind, blob_key, decode_chunk, extract_trace_docs,
 };
 
-use crate::schema::{hub_usage_events, machines, sessions, trace_chunks};
+use crate::schema::{machines, sessions, trace_chunks, usage_events};
+use tokonomi_store::error::StoreError;
+use tokonomi_store::unified::TokonomiStore;
+
 use crate::{
     ChunkBlobStore, ChunkUpload, DeletionReport, HubStoreError, HubUsageEvent, IndexReport,
     IngestOutcome, MachineRecord, NewMachine, PutChunkOutcome, SEARCH_LIMIT_CAP, SearchFilter,
@@ -27,10 +28,9 @@ use crate::{
 };
 
 const BUSY_TIMEOUT_MS: u64 = 5_000;
-const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 #[derive(Queryable, QueryableByName, Selectable)]
-#[diesel(table_name = hub_usage_events)]
+#[diesel(table_name = usage_events)]
 #[diesel(check_for_backend(Sqlite))]
 struct HubEventRow {
     machine_id: String,
@@ -137,12 +137,9 @@ struct HitRow {
 
 pub struct HubStore {
     conn: Mutex<SqliteConnection>,
-    usage_table: &'static str,
 }
 
-const LEGACY_USAGE_TABLE: &str = "hub_usage_events";
-const UNIFIED_USAGE_TABLE: &str = "usage_events";
-const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
+const USAGE_TABLE: &str = "usage_events";
 
 const EVENT_COLUMNS: &str = "machine_id, event_id, tool, model, session_id, is_subagent, \
     subagent_id, project, parent_session_id, timestamp_us, day_utc, input_tokens, output_tokens, \
@@ -489,27 +486,6 @@ fn extract_transcript_turns(tool: Tool, raw: &[u8], turns: &mut Vec<TranscriptTu
     }
 }
 
-fn migration_error(err: impl fmt::Display) -> HubStoreError {
-    HubStoreError::Migration(err.to_string())
-}
-
-fn migrate(conn: &mut SqliteConnection) -> Result<(), HubStoreError> {
-    conn.immediate_transaction(|conn| {
-        let known: Vec<String> = MigrationSource::<Sqlite>::migrations(&MIGRATIONS)
-            .map_err(migration_error)?
-            .iter()
-            .map(|m| m.name().version().to_string())
-            .collect();
-        let applied = conn.applied_migrations().map_err(migration_error)?;
-        if let Some(unknown) = applied.iter().find(|v| !known.contains(&v.to_string())) {
-            return Err(HubStoreError::NewerSchema(unknown.to_string()));
-        }
-        conn.run_pending_migrations(MIGRATIONS)
-            .map_err(migration_error)?;
-        Ok(())
-    })
-}
-
 const REFRESH_SESSION_SQL: &str = "
 INSERT INTO sessions (machine_id, tool, session_id, project, parent_session_id, is_subagent,
     first_event_us, last_event_us, event_count, input_tokens, output_tokens, thinking_tokens,
@@ -659,6 +635,10 @@ impl HubStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        TokonomiStore::open(path).map_err(|e| match e {
+            StoreError::NewerSchema(v) => HubStoreError::NewerSchema(v),
+            other => HubStoreError::Migration(other.to_string()),
+        })?;
         let url = path.to_str().ok_or_else(|| {
             HubStoreError::Database(format!("path is not valid UTF-8: {}", path.display()))
         })?;
@@ -667,36 +647,8 @@ impl HubStore {
             "PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;"
         ))?;
-        migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
-            usage_table: LEGACY_USAGE_TABLE,
-        })
-    }
-
-    /// Opens a unified `tokonomi.sqlite` whose schema was already migrated by `tokonomi-store`.
-    pub fn open_unified(path: &Path) -> Result<Self, HubStoreError> {
-        let url = path.to_str().ok_or_else(|| {
-            HubStoreError::Database(format!("path is not valid UTF-8: {}", path.display()))
-        })?;
-        let mut conn = SqliteConnection::establish(url)?;
-        conn.batch_execute(&format!(
-            "PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;"
-        ))?;
-        let applied = conn.applied_migrations().map_err(migration_error)?;
-        if !applied
-            .iter()
-            .any(|v| v.to_string() == UNIFIED_SCHEMA_VERSION)
-        {
-            return Err(HubStoreError::Migration(format!(
-                "{} is not a unified Tokonomi Store",
-                path.display()
-            )));
-        }
-        Ok(Self {
-            conn: Mutex::new(conn),
-            usage_table: UNIFIED_USAGE_TABLE,
         })
     }
 
@@ -705,7 +657,7 @@ impl HubStore {
     }
 
     fn refresh_session_sql(&self) -> String {
-        REFRESH_SESSION_SQL.replace("{usage}", self.usage_table)
+        REFRESH_SESSION_SQL.replace("{usage}", USAGE_TABLE)
     }
 
     fn load_event(
@@ -716,7 +668,7 @@ impl HubStore {
     ) -> Result<Option<HubEventRow>, HubStoreError> {
         Ok(diesel::sql_query(format!(
             "SELECT {EVENT_COLUMNS} FROM {} WHERE machine_id = ?1 AND event_id = ?2",
-            self.usage_table
+            USAGE_TABLE
         ))
         .bind::<Text, _>(machine_id)
         .bind::<Text, _>(event_id)
@@ -742,7 +694,7 @@ impl HubStore {
                 cache_read_tokens = excluded.cache_read_tokens,
                 cache_write_5m_tokens = excluded.cache_write_5m_tokens,
                 cache_write_1h_tokens = excluded.cache_write_1h_tokens",
-            self.usage_table
+            USAGE_TABLE
         ))
         .bind::<Text, _>(&row.machine_id)
         .bind::<Text, _>(&row.event_id)
@@ -855,7 +807,7 @@ impl HubStore {
     pub fn list_usage_events(&self, machine_id: &str) -> Result<Vec<UsageEvent>, HubStoreError> {
         let rows: Vec<HubEventRow> = diesel::sql_query(format!(
             "SELECT {EVENT_COLUMNS} FROM {} WHERE machine_id = ?1 ORDER BY timestamp_us, event_id",
-            self.usage_table
+            USAGE_TABLE
         ))
         .bind::<Text, _>(machine_id)
         .load(&mut *self.conn()?)?;
@@ -1271,7 +1223,7 @@ impl HubStore {
                 AND (?3 IS NULL OR tool = ?3) AND (?4 IS NULL OR machine_id = ?4)
                 AND (?5 IS NULL OR is_subagent = ?5)
              ORDER BY timestamp_us, machine_id, event_id",
-            self.usage_table
+            USAGE_TABLE
         ))
         .bind::<Nullable<BigInt>, _>(filter.since_us)
         .bind::<Nullable<BigInt>, _>(filter.until_us)
@@ -1409,7 +1361,7 @@ impl HubStore {
              WHERE machine_id = ?1 AND tool = ?2
                 AND session_id IN (SELECT value FROM json_each(?3))
              ORDER BY timestamp_us, event_id",
-            self.usage_table
+            USAGE_TABLE
         ))
         .bind::<Text, _>(machine_id)
         .bind::<Text, _>(&tool_str)
@@ -1490,7 +1442,7 @@ mod tests {
     #[test]
     fn debug_hides_connection() -> TestResult {
         let dir = tempfile::TempDir::new()?;
-        let hub = HubStore::open(&dir.path().join("hub.sqlite"))?;
+        let hub = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
         assert_eq!(format!("{hub:?}"), "HubStore { .. }");
         Ok(())
     }
@@ -1498,7 +1450,7 @@ mod tests {
     #[test]
     fn reopening_creates_parent_dirs_and_keeps_known_migrations() -> TestResult {
         let dir = tempfile::TempDir::new()?;
-        let db = dir.path().join("nested/hub/hub.sqlite");
+        let db = dir.path().join("nested/hub/tokonomi.sqlite");
         drop(HubStore::open(&db)?);
         let hub = HubStore::open(&db)?;
         hub.conn()?.batch_execute("PRAGMA synchronous = FULL;")?;

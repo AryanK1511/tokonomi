@@ -24,8 +24,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokonomi_core::config::{
-    CollectionPolicy, ConfigError, HubConfig, default_hub_config_json,
-    default_tokonomi_config_json, parse_hub_config, parse_tokonomi_config,
+    CollectionPolicy, ConfigError, HubConfig, default_tokonomi_config_json, parse_tokonomi_config,
 };
 use tokonomi_core::model::UsageEvent;
 use tokonomi_core::pricing::{PriceCatalog, bundled_price_catalog};
@@ -66,46 +65,24 @@ impl Clock for SystemClock {
 
 pub type AuditWriter = Arc<Mutex<dyn Write + Send>>;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum ConfigFormat {
-    Hub,
-    Tokonomi,
-}
-
 const AGENT_OWNED_CONFIG_KEYS: [&str; 5] = ["db_path", "sources", "watcher", "capture", "sync"];
 
-impl ConfigFormat {
-    fn default_text(self) -> String {
-        match self {
-            Self::Hub => default_hub_config_json(),
-            Self::Tokonomi => default_tokonomi_config_json(),
-        }
-    }
+fn parse_config(text: &str) -> Result<(HubConfig, Value), ConfigError> {
+    let config = parse_tokonomi_config(text)?.hub_config();
+    let value = serde_json::from_str(text)?;
+    Ok((config, value))
+}
 
-    fn parse(self, text: &str) -> Result<(HubConfig, Value), ConfigError> {
-        let config = match self {
-            Self::Hub => parse_hub_config(text)?,
-            Self::Tokonomi => parse_tokonomi_config(text)?.hub_config(),
-        };
-        let value = serde_json::from_str(text)?;
-        Ok((config, value))
-    }
-
-    fn machines_mut(self, root: &mut serde_json::Map<String, Value>) -> Option<&mut Value> {
-        let parent = match self {
-            Self::Hub => root,
-            Self::Tokonomi => root
-                .entry("hub")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()?,
-        };
-        Some(parent.entry("machines").or_insert_with(|| json!({})))
-    }
+fn machines_mut(root: &mut serde_json::Map<String, Value>) -> Option<&mut Value> {
+    let hub = root
+        .entry("hub")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()?;
+    Some(hub.entry("machines").or_insert_with(|| json!({})))
 }
 
 #[derive(Debug)]
 struct ConfigState {
-    format: ConfigFormat,
     path: Option<PathBuf>,
     active: HubConfig,
     active_value: Value,
@@ -167,10 +144,9 @@ fn reload_config(config: &Mutex<ConfigState>, events: &EventBroadcaster, clock: 
         if state.disk_digest.as_deref() == Some(digest.as_str()) {
             return;
         }
-        let format = state.format;
         let parsed = std::str::from_utf8(&bytes)
             .map_err(|e| e.to_string())
-            .and_then(|text| format.parse(text).map_err(|e| e.message));
+            .and_then(|text| parse_config(text).map_err(|e| e.message));
         match parsed {
             Ok((active, value)) => {
                 let changed = state.revision.as_deref() != Some(digest.as_str());
@@ -202,7 +178,7 @@ pub struct HubState {
     price_catalog: Arc<RwLock<PriceCatalog>>,
     pub(crate) events: EventBroadcaster,
     pub(crate) sse_ping_interval: Duration,
-    pub(crate) local_machine_id: Option<String>,
+    pub(crate) local_machine_id: String,
     data_version: Arc<Mutex<Option<i64>>>,
 }
 
@@ -292,26 +268,25 @@ fn poll_data_version(
 }
 
 impl HubState {
-    fn from_store(
-        store: HubStore,
-        data_dir: &Path,
+    pub fn open(
+        db_path: &Path,
         clock: Arc<dyn Clock>,
         audit: AuditWriter,
-        format: ConfigFormat,
-        local_machine_id: Option<String>,
     ) -> Result<Self, HubError> {
-        let (active, active_value) = format.parse(&format.default_text()).map_err(store_err)?;
-        let data_version = match local_machine_id {
-            Some(_) => Some(store.data_version().map_err(store_err)?),
-            None => None,
-        };
+        let store = HubStore::open(db_path).map_err(store_err)?;
+        let local_machine_id = TokonomiStore::open(db_path)
+            .and_then(|store| store.local_machine_id())
+            .map_err(store_err)?;
+        let data_dir = db_path.parent().unwrap_or(Path::new("."));
+        let (active, active_value) =
+            parse_config(&default_tokonomi_config_json()).map_err(store_err)?;
+        let data_version = store.data_version().map_err(store_err)?;
         Ok(Self {
             store: Arc::new(store),
             blobs: Arc::new(LocalFsBlobStore::new(data_dir)),
             clock,
             audit,
             config: Arc::new(Mutex::new(ConfigState {
-                format,
                 path: None,
                 active,
                 active_value,
@@ -323,45 +298,11 @@ impl HubState {
             events: EventBroadcaster::new(),
             sse_ping_interval: DEFAULT_SSE_PING_INTERVAL,
             local_machine_id,
-            data_version: Arc::new(Mutex::new(data_version)),
+            data_version: Arc::new(Mutex::new(Some(data_version))),
         })
     }
 
-    pub fn open(
-        db_path: &Path,
-        clock: Arc<dyn Clock>,
-        audit: AuditWriter,
-    ) -> Result<Self, HubError> {
-        let store = HubStore::open(db_path).map_err(store_err)?;
-        let data_dir = db_path.parent().unwrap_or(Path::new("."));
-        Self::from_store(store, data_dir, clock, audit, ConfigFormat::Hub, None)
-    }
-
-    pub fn open_unified(
-        db_path: &Path,
-        clock: Arc<dyn Clock>,
-        audit: AuditWriter,
-    ) -> Result<Self, HubError> {
-        let local_machine_id = TokonomiStore::open(db_path)
-            .and_then(|store| store.local_machine_id())
-            .map_err(store_err)?;
-        let store = HubStore::open_unified(db_path).map_err(store_err)?;
-        let data_dir = db_path.parent().unwrap_or(Path::new("."));
-        Self::from_store(
-            store,
-            data_dir,
-            clock,
-            audit,
-            ConfigFormat::Tokonomi,
-            Some(local_machine_id),
-        )
-    }
-
-    fn load_config_file(
-        self,
-        config_path: &Path,
-        format: ConfigFormat,
-    ) -> Result<Self, ConfigError> {
+    pub fn with_config(self, config_path: &Path) -> Result<Self, ConfigError> {
         let io_err = |e: std::io::Error| ConfigError {
             message: format!("{}: {e}", config_path.display()),
             line: None,
@@ -371,7 +312,8 @@ impl HubState {
             if let Some(parent) = config_path.parent() {
                 std::fs::create_dir_all(parent).map_err(io_err)?;
             }
-            create_no_clobber(config_path, format.default_text().as_bytes()).map_err(io_err)?;
+            create_no_clobber(config_path, default_tokonomi_config_json().as_bytes())
+                .map_err(io_err)?;
         }
         let bytes = std::fs::read(config_path).map_err(io_err)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| ConfigError {
@@ -379,21 +321,12 @@ impl HubState {
             line: None,
             column: None,
         })?;
-        let (active, value) = format.parse(text)?;
+        let (active, value) = parse_config(text)?;
         if let Ok(mut state) = self.config.lock() {
-            state.format = format;
             state.path = Some(config_path.to_path_buf());
             state.activate(active, value, hex_digest(&bytes));
         }
         Ok(self)
-    }
-
-    pub fn with_config(self, config_path: &Path) -> Result<Self, ConfigError> {
-        self.load_config_file(config_path, ConfigFormat::Hub)
-    }
-
-    pub fn with_tokonomi_config(self, config_path: &Path) -> Result<Self, ConfigError> {
-        self.load_config_file(config_path, ConfigFormat::Tokonomi)
     }
 
     pub fn watch_config(&self) {
@@ -418,10 +351,8 @@ impl HubState {
         self
     }
 
-    pub fn local_machine_id(&self) -> Result<String, HubError> {
-        self.local_machine_id.clone().ok_or_else(|| {
-            HubError::Store("hub was not opened on a unified Tokonomi Store".to_owned())
-        })
+    pub fn local_machine_id(&self) -> &str {
+        &self.local_machine_id
     }
 
     pub fn update_local_machine_seen(
@@ -432,24 +363,23 @@ impl HubState {
         agent_version: &str,
         now_us: i64,
     ) -> Result<(), HubError> {
-        let local_id = self.local_machine_id()?;
-        diesel::update(machines::table.find(&local_id))
+        let local_id = &self.local_machine_id;
+        diesel::update(machines::table.find(local_id))
             .set(machines::hostname.eq(hostname))
             .execute(&mut *self.conn()?)
             .map_err(store_err)?;
         self.store
-            .record_machine_seen(&local_id, now_us, Some(os), Some(arch), Some(agent_version))
+            .record_machine_seen(local_id, now_us, Some(os), Some(arch), Some(agent_version))
             .map_err(store_err)
     }
 
     pub fn poll_external_changes(&self) -> Result<bool, HubError> {
-        let local_id = self.local_machine_id()?;
         poll_data_version(
             &self.store,
             &self.data_version,
             &self.events,
             self.clock.as_ref(),
-            &local_id,
+            &self.local_machine_id,
         )
     }
 
@@ -497,17 +427,16 @@ impl HubState {
         if state.error.is_some() || state.active.machines.contains_key(machine_id) {
             return Ok(());
         }
-        let format = state.format;
         let mut value = state.active_value.clone();
         let Some(root) = value.as_object_mut() else {
             return Ok(());
         };
-        if let Some(map) = format.machines_mut(root).and_then(Value::as_object_mut) {
+        if let Some(map) = machines_mut(root).and_then(Value::as_object_mut) {
             map.insert(machine_id.to_owned(), json!({ "hostname": hostname }));
         }
         let mut text = serde_json::to_string_pretty(&value).map_err(store_err)?;
         text.push('\n');
-        let (active, value) = format.parse(&text).map_err(store_err)?;
+        let (active, value) = parse_config(&text).map_err(store_err)?;
         write_atomic(&path, text.as_bytes()).map_err(store_err)?;
         state.activate(active, value, hex_digest(text.as_bytes()));
         Ok(())
@@ -610,10 +539,13 @@ impl HubState {
         std::thread::spawn(move || {
             while let Some(store) = store.upgrade() {
                 let _ = store.index_pending(blobs.as_ref(), clock.now_us());
-                if let Some(local_id) = &local_machine_id {
-                    let _ =
-                        poll_data_version(&store, &data_version, &events, clock.as_ref(), local_id);
-                }
+                let _ = poll_data_version(
+                    &store,
+                    &data_version,
+                    &events,
+                    clock.as_ref(),
+                    &local_machine_id,
+                );
                 drop(store);
                 std::thread::sleep(interval);
             }
@@ -661,7 +593,7 @@ impl HubState {
         let arch = request.get("arch").and_then(Value::as_str);
         let agent_version = request.get("agent_version").and_then(Value::as_str);
         let claimed_local_id = request.get("local_machine_id").and_then(Value::as_str);
-        if claimed_local_id.is_some() && claimed_local_id == self.local_machine_id.as_deref() {
+        if claimed_local_id == Some(self.local_machine_id.as_str()) {
             self.audit("enroll", claimed_local_id, "self_enrollment_rejected");
             return Ok(EnrollOutcome::SelfEnrollment);
         }
@@ -755,7 +687,7 @@ impl HubState {
             return Ok(None);
         };
         let presented = digest(secret);
-        let row: Option<(String, Vec<u8>, Option<i64>)> = machines::table
+        let row: Option<(String, Option<Vec<u8>>, Option<i64>)> = machines::table
             .filter(machines::secret_hash.eq(&presented))
             .select((
                 machines::machine_id,
@@ -767,7 +699,12 @@ impl HubState {
             .map_err(store_err)?;
         match row {
             Some((machine_id, stored, revoked_at_us))
-                if bool::from(stored.as_slice().ct_eq(presented.as_slice())) =>
+                if bool::from(
+                    stored
+                        .as_deref()
+                        .unwrap_or_default()
+                        .ct_eq(presented.as_slice()),
+                ) =>
             {
                 if revoked_at_us.is_none() {
                     Ok(Some(machine_id))
@@ -1065,10 +1002,7 @@ async fn get_config_route(State(state): State<HubState>) -> Response {
     response
 }
 
-fn preserve_agent_owned_fields(format: ConfigFormat, text: &str, current: &Value) -> String {
-    if format != ConfigFormat::Tokonomi {
-        return text.to_owned();
-    }
+fn preserve_agent_owned_fields(text: &str, current: &Value) -> String {
     let (Ok(Value::Object(mut incoming)), Value::Object(current)) =
         (serde_json::from_str::<Value>(text), current)
     else {
@@ -1110,9 +1044,8 @@ async fn put_config_route(
         if config.error.is_some() || config.disk_digest.as_deref() != Some(if_match) {
             return StatusCode::CONFLICT.into_response();
         }
-        let format = config.format;
         let text = match std::str::from_utf8(&body) {
-            Ok(text) => preserve_agent_owned_fields(format, text, &config.active_value),
+            Ok(text) => preserve_agent_owned_fields(text, &config.active_value),
             Err(err) => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -1121,7 +1054,7 @@ async fn put_config_route(
                     .into_response();
             }
         };
-        let (active, value) = match format.parse(&text) {
+        let (active, value) = match parse_config(&text) {
             Ok(parsed) => parsed,
             Err(err) => {
                 return (
@@ -1269,7 +1202,7 @@ mod tests {
     fn debug_output_names_state_without_connection_details() {
         let dir = tempfile::TempDir::new().unwrap();
         let state = HubState::open(
-            &dir.path().join("hub.sqlite"),
+            &dir.path().join("tokonomi.sqlite"),
             Arc::new(SystemClock),
             audit(),
         )
@@ -1283,7 +1216,8 @@ mod tests {
     fn join_token_is_rejected_at_its_exact_expiry() {
         let dir = tempfile::TempDir::new().unwrap();
         let clock = Arc::new(ManualClock(AtomicI64::new(1_000)));
-        let state = HubState::open(&dir.path().join("hub.sqlite"), clock.clone(), audit()).unwrap();
+        let state =
+            HubState::open(&dir.path().join("tokonomi.sqlite"), clock.clone(), audit()).unwrap();
         let issued = state.create_join_token(None).unwrap();
         clock.0.store(issued.expires_at_us, Ordering::SeqCst);
         let body = json!({ "join_token": issued.join_token, "hostname": "laptop" }).to_string();
@@ -1298,14 +1232,14 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = taken.local_addr().unwrap().to_string();
-        let config_path = dir.path().join("hub.json");
+        let config_path = dir.path().join("config.json");
         std::fs::write(
             &config_path,
-            json!({ "server": { "url": format!("http://{addr}") } }).to_string(),
+            json!({ "hub": { "server": { "url": format!("http://{addr}") } } }).to_string(),
         )
         .unwrap();
         let state = HubState::open(
-            &dir.path().join("hub.sqlite"),
+            &dir.path().join("tokonomi.sqlite"),
             Arc::new(SystemClock),
             audit(),
         )

@@ -36,17 +36,19 @@ impl Hub {
     fn new(logging: Value) -> Result<Self, Box<dyn Error>> {
         let dir = TempDir::new()?;
         let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
-        let config = dir.path().join("hub.json");
+        let config = dir.path().join("config.json");
         let mut cfg: Value =
-            serde_json::from_str(&tokonomi_core::config::default_hub_config_json())?;
-        if let (Some(target), Some(patch)) = (cfg["logging"].as_object_mut(), logging.as_object()) {
+            serde_json::from_str(&tokonomi_core::config::default_tokonomi_config_json())?;
+        if let (Some(target), Some(patch)) =
+            (cfg["hub"]["logging"].as_object_mut(), logging.as_object())
+        {
             for (k, v) in patch {
                 target.insert(k.clone(), v.clone());
             }
         }
         std::fs::write(&config, cfg.to_string())?;
         let state = HubState::open(
-            &dir.path().join("hub.sqlite"),
+            &dir.path().join("tokonomi.sqlite"),
             Arc::new(FixedClock(AtomicI64::new(1_800_000_000_000_000))),
             audit,
         )?
@@ -260,7 +262,13 @@ async fn hub_state_lists_machines_reindexes_and_deletes_traces() -> TestResult {
     let hub = Hub::new(json!({}))?;
     let secret = hub.enroll().await?;
     hub.upload(&secret, &[], CLAUDE_TRACE).await?;
-    let machines = hub.state.list_machines()?;
+    let local = hub.state.local_machine_id().to_owned();
+    let machines: Vec<_> = hub
+        .state
+        .list_machines()?
+        .into_iter()
+        .filter(|m| m.machine_id != local)
+        .collect();
     assert_eq!(machines.len(), 1);
     assert_eq!(machines[0].hostname, "box");
     assert_eq!(machines[0].revoked_at_us, None);

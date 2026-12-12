@@ -366,8 +366,8 @@ fn agent_run_exits_cleanly_with_summary_on_sigterm() -> Result<(), Box<dyn std::
 fn hub_install_service_cli_passes_config_and_db_to_installer()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
-    let cfg = dir.path().join("hub.json");
-    let db = dir.path().join("hub.sqlite");
+    let cfg = dir.path().join("config.json");
+    let db = dir.path().join("tokonomi.sqlite");
     let installer = RecordingInstaller::default();
     let args = vec![
         "install-service".to_owned(),

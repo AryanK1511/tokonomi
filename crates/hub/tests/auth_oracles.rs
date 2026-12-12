@@ -44,7 +44,11 @@ impl Harness {
         let clock = Arc::new(ManualClock(AtomicI64::new(T0)));
         let audit = Arc::new(Mutex::new(Vec::new()));
         let audit_writer: AuditWriter = audit.clone();
-        let state = HubState::open(&dir.path().join("hub.sqlite"), clock.clone(), audit_writer)?;
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            clock.clone(),
+            audit_writer,
+        )?;
         Ok(Self {
             dir,
             clock,
@@ -54,7 +58,7 @@ impl Harness {
     }
 
     fn db_path(&self) -> PathBuf {
-        self.dir.path().join("hub.sqlite")
+        self.dir.path().join("tokonomi.sqlite")
     }
 
     fn advance(&self, us: i64) {

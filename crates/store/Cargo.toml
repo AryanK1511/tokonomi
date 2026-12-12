@@ -8,8 +8,6 @@ repository.workspace = true
 
 [dependencies]
 jiff.workspace = true
-diesel.workspace = true
-diesel_migrations.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

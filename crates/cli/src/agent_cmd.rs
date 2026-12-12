@@ -10,7 +10,7 @@ use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
 use tokonomi_agent::service::{ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_agent::syncer::{EventSyncer, SyncOutcome, SystemJitterRng};
 use tokonomi_agent::trace_capturer::TraceCapturer;
-use tokonomi_agent::trace_shipper::{extract_jsonl_source_metadata, session_id_for};
+use tokonomi_agent::trace_source::{extract_jsonl_source_metadata, session_id_for};
 use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
@@ -230,7 +230,7 @@ impl AgentRunContext {
             return;
         };
         let config = self.config.active();
-        let outcome = self.syncer.drain_unified_once(
+        let outcome = self.syncer.drain_once(
             &mut self.store,
             client,
             &config.capture,

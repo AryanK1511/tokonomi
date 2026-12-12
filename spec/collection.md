@@ -1,20 +1,20 @@
-# Tokonomi Specification — Local Collection, Queue, Pricing & CLI
+# Tokonomi Specification — Collection: Parsers, Local Scan, Pricing & `tokonomi local`
 
-> Scope: Vertical Slice 1 (Local Pipeline). Covers `tokonomi-core` (domain model, deterministic event IDs, Claude Code / Codex / Antigravity parsers, deduplication, exact integer pricing & ROI), `tokonomi-store` (sync-ready local SQLite queue, atomic incremental cursors, read-only Antigravity DB reader), and `tokonomi-cli` (filesystem watcher with debounce/periodic/wake rescan, local config, and `tokonomi local` CLI).
+> Scope: turning local tool logs into priced **Usage Events**. Covers the domain model, deterministic event IDs, the Claude Code / Codex / Antigravity parsers, deduplication, exact integer pricing and ROI, scan commits and cursors in the **Tokonomi Store**, the scan watcher, and the `tokonomi local` and `tokonomi pricing update` commands.
 >
-> Deferred to later specs: Hub HTTP sender (`POST /ingest` & backoff), Hub server, SSE dashboard, and opt-in encrypted archive.
+> The database layout lives in `spec/store.md`, the config file in `spec/config.md`, and the long-running **Agent** in `spec/agent.md`.
 
 ## Crate Boundaries
 
 - **`crates/core` (`tokonomi-core`)**: Pure, sans-IO domain types, SHA-256 deterministic event IDs, incremental JSONL parsers (Claude Code, Codex), Antigravity `gen_metadata`/`steps` protobuf parser, monotonic event merger, and integer nanodollar pricing/ROI engine.
-- **`crates/store` (`tokonomi-store`)**: Local SQLite event queue (`synced_at` ready for future Hub sync), atomic cursor/checkpoint store, query aggregations, and read-only Antigravity SQLite conversation reader.
-- **`crates/cli` (`tokonomi-cli`, binary `tokonomi`)**: OS filesystem watcher with debounce, periodic/wake rescan loop, JSON configuration loader, and `tokonomi local` / `tokonomi agent` commands.
+- **`crates/store` (`tokonomi-store`)**: **Usage Event** upserts, atomic cursor/checkpoint commits, query aggregations over the **Tokonomi Store**, and the read-only Antigravity SQLite conversation reader.
+- **`crates/cli` (`tokonomi-cli`, binary `tokonomi`)**: OS filesystem watcher with debounce, periodic/wake rescan loop, and the `tokonomi local` and `tokonomi pricing update` commands.
 
 ## Explicit Non-Goals
 
 - Never proxy or intercept API requests between coding tools and model providers.
 - Never require OAuth, provider API keys, or external network access for local collection or `tokonomi local`.
-- Never store prompt text, assistant completions, tool inputs, or source code in `UsageEvent` or `usage_events`; redacted **Trace Chunks** are stored only in the **Trace Archive** and the **Tokonomi Store** FTS5 index (see `spec/local-first-traces.md`).
+- Never store prompt text, assistant completions, tool inputs, or source code in `UsageEvent` or `usage_events`; redacted **Trace Chunks** are stored only in the **Trace Archive** and the **Tokonomi Store** FTS5 index (see `spec/store.md`).
 - Never backfill legacy compressed archives or Codex `archived_sessions`.
 
 ---
@@ -89,13 +89,13 @@ Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-ho
 
 ---
 
-## Local SQLite Queue & Cursor Store (`ST`)
+## Scan Commits & Cursors (`ST`)
 
-- `R-ST-1` [golden, proptest]: When upserting a `UsageEvent` into the local SQLite queue, the store shall insert new `event_id` rows with `synced_at = NULL`, and on conflict with an existing `event_id` shall update each token bucket to `MAX(existing, incoming)`, update `timestamp` to `MAX(existing, incoming)`, and reset `synced_at = NULL` whenever any token bucket increases (preserving `synced_at` when no token bucket increases).
+- `R-ST-1` [golden, proptest]: When upserting a `UsageEvent` into the **Tokonomi Store**, the store shall insert new `event_id` rows with `synced_at = NULL`, and on conflict with an existing `event_id` shall update each token bucket to `MAX(existing, incoming)`, update `timestamp` to `MAX(existing, incoming)`, and reset `synced_at = NULL` whenever any token bucket increases (preserving `synced_at` when no token bucket increases).
 - `R-ST-2` [golden, proptest]: When committing a source scan batch, the store shall persist all parsed `UsageEvent` upserts and the updated source cursor (`source_path`, `file_id`, `byte_offset`, `last_row_idx`, opaque checkpoint JSON) in one atomic SQLite transaction so a failure mid-batch commits neither partial events nor an advanced cursor.
 - `R-ST-3` [golden, negative]: If a tracked JSONL file shrinks below its saved `byte_offset` or its file identity changes due to rotation or replacement, then the scanner shall reset that file's cursor to offset `0` with empty checkpoint state and re-parse from byte `0`.
-- `R-ST-4` [golden]: The store shall open the local SQLite database in WAL mode with `busy_timeout >= 5000` ms and `synchronous = NORMAL` so concurrent readers (`tokonomi local`) and writers (the watcher) operate without returning `SQLITE_BUSY` under contention.
-- `R-ST-5` [golden, proptest]: When querying the local queue with optional filters (`since`, `until`, `tool`, `model`, `subagent_filter`), the store shall return exact aggregated raw token counts grouped by `(tool, model, is_subagent)` or UTC day, and shall expose unsent batches (`synced_at IS NULL` ordered by `(timestamp, event_id)`) plus `mark_synced` for the future Hub sender.
+- `R-ST-4` [golden]: The store shall open the **Tokonomi Store** in WAL mode with `busy_timeout >= 5000` ms and `synchronous = NORMAL` so concurrent readers (`tokonomi local`) and writers (the watcher) operate without returning `SQLITE_BUSY` under contention.
+- `R-ST-5` [golden, proptest]: When listing the **Local Machine**'s **Unsynced Events**, the store shall return only rows with `synced_at IS NULL` ordered by `(timestamp, event_id)` up to the requested limit, and when marking events synced it shall set `synced_at` only on the named rows so the remaining **Unsynced Events** keep their order.
 - `R-ST-6` [golden, proptest]: When querying **Usage Events** for per-event tiered pricing with optional filters (`since`, `until`, `tool`, `model`, `subagent_filter`), the store shall return all matching **Usage Event** records ordered deterministically by `(timestamp, event_id)` without altering stored token counts.
 
 ---
@@ -110,9 +110,9 @@ Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-ho
 
 ## Local CLI & Configuration (`CLI`)
 
-- `R-CLI-1` [golden]: When invoked as `tokonomi local`, the CLI shall scan configured local log directories into the SQLite queue (unless `--no-scan` is passed), refresh the **Cached Catalog** if it is missing or older than `24 hours`, query matching **Usage Events**, apply the active **Price Catalog** and plan configuration, and print a deterministic summary with per-tool tokens, API-equivalent cost, plan price, ROI, and unpriced model warnings.
+- `R-CLI-1` [golden]: When invoked as `tokonomi local`, the CLI shall scan configured local log directories into the **Tokonomi Store** (unless `--no-scan` is passed), refresh the **Cached Catalog** if it is missing or older than `24 hours`, query matching **Usage Events**, apply the active **Price Catalog** and plan configuration, and print a deterministic summary with per-tool tokens, API-equivalent cost, plan price, ROI, and unpriced model warnings.
 - `R-CLI-2` [golden]: Where `--json` is passed to `tokonomi local`, the CLI shall output deterministic JSON containing raw token totals, exact integer `cost_nanodollars`, formatted USD strings, `roi_bps`, breakdowns for the requested `--by` grouping (`tool`, `model`, `subagent`, or `day`), and `unpriced_models`.
-- `R-CLI-3` [golden]: Where filter flags (`--since`, `--until`, `--month`, `--tool`, `--subagents-only`, `--exclude-subagents`) are passed to `tokonomi local`, the CLI shall restrict the local queue query to matching UTC timestamps, tools, and subagent flags.
-- `R-CLI-4` [golden, negative]: If the default config file (`~/.config/tokonomi/config.json`) does not exist, then the CLI shall create it with the **Initial Config** as specified in `spec/config-init.md` (`R-INIT-7` to `R-INIT-13`) and continue with its contents; if an explicit `--config <path>` file is missing, or any config file contains invalid JSON or an unknown key, then the CLI shall exit with a non-zero status code and write a descriptive error to `stderr`.
+- `R-CLI-3` [golden]: Where filter flags (`--since`, `--until`, `--month`, `--tool`, `--subagents-only`, `--exclude-subagents`) are passed to `tokonomi local`, the CLI shall restrict the **Tokonomi Store** query to matching UTC timestamps, tools, and subagent flags.
+- `R-CLI-4` [golden, negative]: If the default config file (`~/.config/tokonomi/config.json`) does not exist, then the CLI shall create it with the **Initial Config** as specified in `spec/config.md` (`R-INIT-7` to `R-INIT-13`) and continue with its contents; if an explicit `--config <path>` file is missing, or any config file contains invalid JSON or an unknown key, then the CLI shall exit with a non-zero status code and write a descriptive error to `stderr`.
 - `R-CLI-5` [golden, negative]: While refreshing the **Cached Catalog** for `tokonomi local`, the CLI shall send each upstream source's stored HTTP `ETag` via `If-None-Match` with a `3 second` timeout, reset the source's freshness timestamp on `304 Not Modified`, validate and atomically replace each source's cache file independently on `200 OK`, and if any source is unreachable, times out, returns invalid data, or has a corrupted cache file on disk, then the CLI shall fall back to the remaining valid **Cached Catalog** or **Bundled Catalog** without failing `tokonomi local`.
 - `R-CLI-6` [golden, negative]: When invoked as `tokonomi pricing update`, the CLI shall bypass the `24 hour` TTL and fetch LiteLLM and `models.dev` with a `3 second` timeout per source, atomically updating each source that returns a valid catalog or `304 Not Modified`; if both upstream sources fail to return valid data, then the CLI shall preserve any existing **Cached Catalog**, exit with a non-zero status code, and write an error to `stderr` instructing the user to connect to the internet and re-run `tokonomi pricing update`.

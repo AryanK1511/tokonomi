@@ -1,6 +1,6 @@
 ---
 name: define-spec
-description: Author and refine EARS requirements in SPEC.md and write failing test oracles in crates/*/tests/. Use when explicitly invoked to specify a feature, update requirements, or create test oracles without writing production implementation.
+description: Author and refine EARS requirements in spec/*.md and write failing test oracles in crates/*/tests/. Use when explicitly invoked to specify a feature, update requirements, or create test oracles without writing production implementation.
 disable-model-invocation: true
 ---
 
@@ -9,13 +9,13 @@ disable-model-invocation: true
 Define behavior and locked test oracles before any production code is written.
 
 ## Hard Boundaries
-- **Allowed edits:** `SPEC.md`, `GLOSSARY.md`, `docs/adr/`, `crates/*/tests/` (tests and redacted golden fixtures), and minimal public type/function stubs (`todo!()`) in `crates/*/src/` required for tests to compile.
+- **Allowed edits:** `spec/`, `GLOSSARY.md`, `docs/adr/`, `crates/*/tests/` (tests and redacted golden fixtures), and minimal public type/function stubs (`todo!()`) in `crates/*/src/` required for tests to compile.
 - **Forbidden:** Do **not** implement production logic inside `crates/*/src/`.
 
 ## Workflow
 
-1. **Ground, then grill (no `SPEC.md` edits yet):**
-   - **Ground first.** Read `docs/context.md`, `GLOSSARY.md`, `docs/adr/`, `SPEC.md`, and the public API and tests of the crates the feature touches.
+1. **Ground, then grill (no `spec/` edits yet):**
+   - **Ground first.** Read `docs/context.md`, `GLOSSARY.md`, `docs/adr/`, the relevant `spec/*.md` files, and the public API and tests of the crates the feature touches.
    - **Grill relentlessly.** Interview the user about every aspect of the feature until you reach a shared understanding. Map it as a design tree and walk down each branch, resolving dependencies between decisions one by one: never ask a question whose answer depends on a decision that is still open.
    - **One question at a time.** Ask a single question, then stop and wait for the answer before asking the next. Each answer can reshape the next question.
    - **Always recommend.** Format each question as `❓ **Q<n>** - **<title>**: <body>`, then `➡️ <recommended answer>` on its own line. Word each question so "yes" accepts the recommendation.
@@ -24,10 +24,11 @@ Define behavior and locked test oracles before any production code is written.
    - **Domain language.** Follow [domain.md](domain.md) throughout the session.
    - **Done** when no open questions remain and the user confirms shared understanding.
 
-2. **Draft `SPEC.md`:**
+2. **Edit the subsystem spec in `spec/`:**
+   - Each file in `spec/` covers one subsystem (`collection`, `store`, `config`, `agent`, `hub`, `web`). Put new rules in the file that owns the behavior and edit existing rules in place. Never add a file that amends another file; delete any sentence the change makes untrue.
    - Add or refine EARS requirements (`R-<AREA>-<N>`) and universal invariants (`INV-<N>`), using `GLOSSARY.md` terms for every domain noun.
    - Use the 5 EARS patterns (`The`, `When`, `While`, `Where`, `If ... then`, always with `shall`) and tag every rule with `[golden|proptest|differential|negative|lint]`. If unsure about EARS syntax, forbidden weasel words, or formatting, read [ears.md](ears.md).
-   - Do not duplicate Rust structs in `SPEC.md`; bind rules to public boundaries only.
+   - Do not duplicate Rust structs in `spec/`; bind rules to public boundaries only.
    - Present the diff to the user and wait for approval before writing tests.
 
 3. **Write failing oracles (`crates/*/tests/`):**

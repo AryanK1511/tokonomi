@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use tokonomi_cli::config::{SourcesConfig, WatcherConfig};
 use tokonomi_cli::scanner::scan_sources;
 use tokonomi_cli::watcher::{Debouncer, RescanReason, RescanTracker, plan_watch_directories};
-use tokonomi_store::store::LocalStore;
+use tokonomi_store::unified::TokonomiStore;
 
 // Covers: R-WT-1
 #[test]
@@ -127,9 +127,9 @@ fn watcher_plan_tolerates_missing_dirs_and_picks_them_up_later()
     assert_eq!(plan2.watched.len(), 2);
     assert_eq!(plan2.missing.len(), 1);
 
-    let mut store = LocalStore::open_in_memory()?;
+    let mut store = TokonomiStore::open_in_memory()?;
     let stats = scan_sources(&mut store, &sources)?;
     assert_eq!(stats.events_upserted, 1);
-    assert_eq!(store.count_events()?, 1);
+    assert_eq!(store.list_usage_events(None)?.len(), 1);
     Ok(())
 }

@@ -14,20 +14,6 @@ const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 const NANOS_PER_USD: u64 = 1_000_000_000;
 const ALL_TOOLS: [Tool; 3] = [Tool::ClaudeCode, Tool::Codex, Tool::Antigravity];
 
-const DEFAULT_HUB_CONFIG_JSON: &str = r#"{
-  "server": { "url": "http://127.0.0.1:7742" },
-  "subscriptions": [],
-  "logging": {
-    "traces": true,
-    "tools": ["claude_code", "codex", "antigravity"],
-    "exclude_projects": [],
-    "exclude_trace_projects": [],
-    "redaction": { "enabled": true, "extra_patterns": [] }
-  },
-  "machines": {}
-}
-"#;
-
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 #[error("{message}")]
 pub struct ConfigError {
@@ -193,19 +179,6 @@ impl Default for RawServer {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawHubConfig {
-    #[serde(default)]
-    server: RawServer,
-    #[serde(default)]
-    subscriptions: Vec<Subscription>,
-    #[serde(default)]
-    logging: CollectionPolicy,
-    #[serde(default)]
-    machines: BTreeMap<String, MachineEntry>,
-}
-
 struct ServerUrl<'a> {
     https: bool,
     host: &'a str,
@@ -322,27 +295,6 @@ pub fn resolve_plan_prices(subscriptions: &[Subscription]) -> PlanPrices {
         }
     }
     prices
-}
-
-pub fn default_hub_config_json() -> String {
-    DEFAULT_HUB_CONFIG_JSON.to_owned()
-}
-
-pub fn parse_hub_config(text: &str) -> Result<HubConfig, ConfigError> {
-    let raw: RawHubConfig = serde_json::from_str(text)?;
-    parse_server_url(&raw.server.url).map_err(ConfigError::invalid)?;
-    check_patterns(&raw.logging.redaction.extra_patterns)?;
-    for entry in raw.machines.values() {
-        if let Some(patterns) = &entry.logging.redaction.extra_patterns {
-            check_patterns(patterns)?;
-        }
-    }
-    Ok(HubConfig {
-        server_url: raw.server.url,
-        subscriptions: raw.subscriptions,
-        logging: raw.logging,
-        machines: raw.machines,
-    })
 }
 
 impl HubConfig {
@@ -686,37 +638,6 @@ pub fn default_tokonomi_config_json() -> String {
     DEFAULT_TOKONOMI_CONFIG_JSON.to_owned()
 }
 
-const REMOVED_KEYS: [(&str, &str, &str); 4] = [
-    (
-        "sources",
-        "claude_projects_dir",
-        "sources.claude_code.projects_dirs",
-    ),
-    (
-        "sources",
-        "codex_sessions_dir",
-        "sources.codex.sessions_dirs",
-    ),
-    (
-        "sources",
-        "antigravity_dirs",
-        "sources.antigravity.conversations_dirs",
-    ),
-    ("capture", "tools", "sources.<tool>.enabled"),
-];
-
-fn check_removed_keys(input: &str) -> Result<(), ConfigError> {
-    let value: serde_json::Value = serde_json::from_str(input)?;
-    for (section, key, replacement) in REMOVED_KEYS {
-        if value.get(section).and_then(|s| s.get(key)).is_some() {
-            return Err(ConfigError::invalid(format!(
-                "{section}.{key}: moved to {replacement}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 impl SourcesSection {
     pub fn enabled_tools(&self) -> Vec<Tool> {
         [
@@ -731,7 +652,6 @@ impl SourcesSection {
 }
 
 pub fn parse_tokonomi_config(input: &str) -> Result<TokonomiConfig, ConfigError> {
-    check_removed_keys(input)?;
     let mut raw: RawTokonomiConfig = serde_json::from_str(input)?;
     raw.capture.tools = raw.sources.enabled_tools();
     parse_server_url(&raw.hub.server.url)
