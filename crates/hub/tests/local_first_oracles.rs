@@ -138,12 +138,11 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     let config_path = dir.path().join("config.json");
     let initial = r#"{
       "db_path": "/tmp/custom.sqlite",
-      "sources": { "claude_projects_dir": "/tmp/claude" },
+      "sources": { "claude_code": { "projects_dirs": ["/tmp/claude"] } },
       "watcher": { "debounce_ms": 450, "rescan_interval_secs": 300, "wake_jump_threshold_secs": 30 },
       "subscriptions": [],
       "capture": {
         "traces": true,
-        "tools": ["claude_code", "codex", "antigravity"],
         "exclude_projects": ["github.com/local/keep-me"],
         "exclude_trace_projects": [],
         "redaction": { "enabled": true, "extra_patterns": [] },

@@ -6,7 +6,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use tempfile::TempDir;
 use tokonomi_cli::cli::run_cli_with_fetcher;
-use tokonomi_cli::config::{ConfigError, LocalConfig, load_config};
+use tokonomi_cli::config::{ConfigError, load_config};
 use tokonomi_cli::pricing_cache::{
     CatalogEndpoints, CatalogFetcher, FETCH_TIMEOUT, FetchOutcome, load_active_catalog,
     refresh_cached_catalog,
@@ -164,9 +164,9 @@ fn write_config(root: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::E
     let body = serde_json::json!({
         "db_path": root.join("tokonomi.sqlite"),
         "sources": {
-            "claude_projects_dir": root.join("claude"),
-            "codex_sessions_dir": root.join("codex"),
-            "antigravity_dirs": []
+            "claude_code": { "projects_dirs": [root.join("claude")] },
+            "codex": { "sessions_dirs": [root.join("codex")] },
+            "antigravity": { "conversations_dirs": [] }
         },
         "subscriptions": [
             { "provider": "anthropic", "plan": "ultra" },
@@ -345,9 +345,6 @@ fn config_loading_defaults_and_explicit_missing_invalid_or_unknown_key_json_erro
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let missing_default = dir.path().join("does-not-exist.json");
-
-    let cfg = load_config(None, &missing_default)?;
-    assert_eq!(cfg, LocalConfig::default());
 
     let missing_explicit = dir.path().join("explicit-missing.json");
     let err = load_config(Some(&missing_explicit), &missing_default);

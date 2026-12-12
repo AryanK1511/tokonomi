@@ -7,6 +7,26 @@
 - [rustup](https://rustup.rs/) manages Rust and Cargo. This repo's [toolchain file](rust-toolchain.toml) selects stable Rust and includes rustfmt and Clippy.
 - [Cargo Nextest](https://nexte.st/docs/installation/pre-built-binaries/) is the test runner used by the verification script. With Homebrew, install it using `brew install cargo-nextest`.
 - Node.js and pnpm 12.28.0 are used for the web UI.
+- Install `just` with `brew install just` to use the development shortcuts.
+
+### Development shortcuts
+
+Run `just` from the repo root to list the recipes.
+
+| Command | What it does |
+| --- | --- |
+| `just local --by model` | Scan your local tool logs and report usage by model. |
+| `just agent --once` | Run one collection pass. Omit `--once` to keep watching. |
+| `just dashboard` | Start the API over your local data. |
+| `just hub-scratch` | Start an empty Hub. Its temporary database and config are removed when it stops. |
+| `just web-install` then `just web-dev` | Install web dependencies and start Vite in a second terminal. |
+| `just build-dashboard` | Build the web UI and package it into the Rust build. |
+| `just test`, `just web-test`, `just verify` | Run the Rust tests, web tests, or Rust verification gate. |
+| `just migrate` | Apply the app's local-store migrations without scanning tool logs. |
+
+To start fresh, stop the agent and Hub, then run `just reset`. It shows the default Tokonomi data, config, and cache directories and asks before deleting them. For databases or configs saved at custom paths, handle those files separately. Run `just local --no-scan` to check the empty database before a normal scan re-imports your logs.
+
+For creating or inspecting migration SQL, see [Working with Diesel](docs/diesel.md).
 
 ### Build and run the CLI
 

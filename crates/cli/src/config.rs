@@ -5,9 +5,7 @@ use tokonomi_core::config::{
     ConfigError as TokonomiConfigError, TokonomiConfig, parse_tokonomi_config,
 };
 
-pub use tokonomi_agent::config::{
-    SourcesConfig, WatcherConfig, filter_sources_by_tools, resolve_effective_sources,
-};
+pub use tokonomi_agent::config::{SourcesConfig, WatcherConfig, resolve_sources};
 
 pub type LocalConfig = TokonomiConfig;
 
@@ -37,6 +35,15 @@ pub fn load_config(
 }
 
 pub(crate) use tokonomi_agent::config::home_dir;
+
+pub fn resolve_hub_db_path(
+    explicit: Option<&Path>,
+    config_db_path: Option<&Path>,
+    home: &Path,
+) -> PathBuf {
+    let _ = (explicit, config_db_path, home);
+    todo!("R-INIT-15")
+}
 
 pub(crate) fn default_config_path() -> PathBuf {
     home_dir()

@@ -196,9 +196,9 @@ fn agent_run_once_enforces_exclude_projects_and_exclude_trace_projects()
         serde_json::json!({
             "db_path": dir.path().join("tokonomi.sqlite"),
             "sources": {
-                "claude_projects_dir": dir.path().join("claude"),
-                "codex_sessions_dir": dir.path().join("codex-empty"),
-                "antigravity_dirs": []
+                "claude_code": { "projects_dirs": [dir.path().join("claude")] },
+                "codex": { "sessions_dirs": [dir.path().join("codex-empty")] },
+                "antigravity": { "conversations_dirs": [] }
             }
         })
         .to_string(),
@@ -296,9 +296,9 @@ fn agent_run_exits_cleanly_with_summary_on_sigterm() -> Result<(), Box<dyn std::
         serde_json::json!({
             "db_path": db_path,
             "sources": {
-                "claude_projects_dir": claude,
-                "codex_sessions_dir": dir.path().join("codex-missing"),
-                "antigravity_dirs": []
+                "claude_code": { "projects_dirs": [claude] },
+                "codex": { "sessions_dirs": [dir.path().join("codex-missing")] },
+                "antigravity": { "conversations_dirs": [] }
             }
         })
         .to_string(),

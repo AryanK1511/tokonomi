@@ -92,6 +92,10 @@ _Avoid_: API key, agent token
 The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, subscriptions, **Capture Policy**, **Sync Policy**, and optional **Hub** server and fleet logging overrides, editable by people, AI tools, and the web UI.
 _Avoid_: Hub Config, hub.json, local config, hub.toml
 
+**Initial Config**:
+The **Tokonomi Config** the CLI writes when none exists: the defaults, with absolute `db_path` and source folders, plus subscriptions inferred from local Claude Code and Codex files.
+_Avoid_: Bootstrap config, generated config, seed config
+
 **Revision**:
 The lowercase hex SHA-256 digest of the **Tokonomi Config** file bytes, used as its `ETag`.
 _Avoid_: Version, etag value
@@ -101,7 +105,7 @@ The compiled-in collection of provider subscription plans and their monthly pric
 _Avoid_: Plan table, subscription list
 
 **Capture Policy**:
-The local logging rules in **Tokonomi Config** (`capture`) that govern what the **Agent** saves into the local **Tokonomi Store** and **Trace Archive** while offline or unenrolled: traces toggle, enabled tools, **Project** exclusions, redaction settings, and optional trace retention window.
+The local logging rules in **Tokonomi Config** (`capture`) that govern what the **Agent** saves into the local **Tokonomi Store** and **Trace Archive** while offline or unenrolled: traces toggle, **Project** exclusions, redaction settings, and optional trace retention window. Which Tools are captured at all is set per Tool in `sources`.
 _Avoid_: Local logging config, offline filter
 
 **Sync Policy**:

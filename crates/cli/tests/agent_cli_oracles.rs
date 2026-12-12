@@ -101,9 +101,9 @@ impl Fixture {
             serde_json::json!({
                 "db_path": dir.path().join("tokonomi.sqlite"),
                 "sources": {
-                    "claude_projects_dir": dir.path().join("claude"),
-                    "codex_sessions_dir": dir.path().join("codex"),
-                    "antigravity_dirs": [dir.path().join("antigravity_missing")]
+                    "claude_code": { "projects_dirs": [dir.path().join("claude")] },
+                    "codex": { "sessions_dirs": [dir.path().join("codex")] },
+                    "antigravity": { "conversations_dirs": [dir.path().join("antigravity_missing")] }
                 }
             })
             .to_string(),

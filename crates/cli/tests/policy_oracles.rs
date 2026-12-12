@@ -155,9 +155,9 @@ fn agent_scans_policy_excluded_tools_locally_but_never_uploads_them() -> TestRes
         json!({
             "db_path": db,
             "sources": {
-                "claude_projects_dir": dir.path().join("claude"),
-                "codex_sessions_dir": dir.path().join("codex"),
-                "antigravity_dirs": []
+                "claude_code": { "projects_dirs": [dir.path().join("claude")] },
+                "codex": { "sessions_dirs": [dir.path().join("codex")] },
+                "antigravity": { "conversations_dirs": [] }
             }
         })
         .to_string(),

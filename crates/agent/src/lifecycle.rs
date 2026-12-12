@@ -55,8 +55,8 @@ mod tests {
         let watched = dir.path().join("claude");
         std::fs::create_dir_all(&watched)?;
         let sources = SourcesConfig {
-            claude_projects_dir: Some(watched.clone()),
-            codex_sessions_dir: Some(dir.path().join("missing")),
+            claude_projects_dirs: vec![watched.clone()],
+            codex_sessions_dirs: vec![dir.path().join("missing")],
             antigravity_dirs: Vec::new(),
         };
         let db = dir.path().join("missing.sqlite");

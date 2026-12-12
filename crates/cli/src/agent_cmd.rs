@@ -23,8 +23,8 @@ use tokonomi_store::unified::TokonomiStore;
 
 use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
-    LocalConfig, SourcesConfig, default_config_path, default_db_path, filter_sources_by_tools,
-    home_dir, load_config, resolve_effective_sources,
+    LocalConfig, SourcesConfig, default_config_path, default_db_path, home_dir, load_config,
+    resolve_sources,
 };
 use crate::scanner::{ScanStats, collect_files_with_ext, scan_paths_with, scan_sources_with};
 use crate::watcher::plan_watch_directories;
@@ -66,30 +66,28 @@ fn parse_agent_args(command: &str, args: &[String], flags: &[&str]) -> Result<Ag
 struct AgentEnv {
     config: LocalConfig,
     config_path: PathBuf,
-    explicit_config: bool,
     sources: SourcesConfig,
     db_path: PathBuf,
     credentials_path: PathBuf,
 }
 
-pub(crate) fn agent_sources(config: &LocalConfig, explicit_config: bool) -> SourcesConfig {
-    resolve_effective_sources(
+pub(crate) fn agent_sources(config: &LocalConfig) -> SourcesConfig {
+    resolve_sources(
         &config.sources,
-        !explicit_config && config.sources == SourcesConfig::default(),
+        &home_dir().unwrap_or_else(|| PathBuf::from(".")),
     )
 }
 
 fn load_env(args: &AgentArgs) -> Result<AgentEnv, CliError> {
     let config = load_config(args.config_path.as_deref(), &default_config_path())?;
     Ok(AgentEnv {
-        sources: agent_sources(&config, args.config_path.is_some()),
+        sources: agent_sources(&config),
         db_path: config.db_path.clone().unwrap_or_else(default_db_path),
         credentials_path: args
             .credentials_path
             .clone()
             .unwrap_or_else(default_credentials_path),
         config_path: args.config_path.clone().unwrap_or_else(default_config_path),
-        explicit_config: args.config_path.is_some(),
         config,
     })
 }
@@ -172,7 +170,6 @@ struct AgentRunContext {
     store: TokonomiStore,
     blobs: LocalFsBlobStore,
     config: LiveConfigLoader,
-    explicit_config: bool,
     sources: SourcesConfig,
     client: Option<HubClient>,
     syncer: EventSyncer,
@@ -200,7 +197,6 @@ impl AgentRunContext {
             blobs: LocalFsBlobStore::new(env.db_path.parent().unwrap_or(Path::new("."))),
             store,
             config,
-            explicit_config: env.explicit_config,
             sources: env.sources.clone(),
             client,
             syncer: EventSyncer::new(),
@@ -217,7 +213,7 @@ impl AgentRunContext {
     fn reload_config(&mut self) {
         match self.config.reload_if_changed() {
             ConfigReloadOutcome::Reloaded { .. } => {
-                self.sources = agent_sources(self.config.active(), self.explicit_config);
+                self.sources = agent_sources(self.config.active());
             }
             ConfigReloadOutcome::RejectedKeptPrevious { error } => {
                 eprintln!(
@@ -268,7 +264,7 @@ impl AgentRunContext {
     }
 
     fn scan_sources(&self) -> SourcesConfig {
-        filter_sources_by_tools(&self.sources, &self.config.active().capture.tools)
+        self.sources.clone()
     }
 
     fn capture_traces(&mut self, sources: &SourcesConfig) {
@@ -278,8 +274,8 @@ impl AgentRunContext {
         }
         let now = Timestamp::now();
         for (tool, dir) in [
-            (Tool::ClaudeCode, &sources.claude_projects_dir),
-            (Tool::Codex, &sources.codex_sessions_dir),
+            (Tool::ClaudeCode, &sources.claude_projects_dirs),
+            (Tool::Codex, &sources.codex_sessions_dirs),
         ] {
             for path in dir.iter().flat_map(|d| collect_files_with_ext(d, "jsonl")) {
                 if is_codex_archived_path(&path) {
@@ -563,7 +559,6 @@ mod tests {
         let env = AgentEnv {
             config: LocalConfig::default(),
             config_path: dir.join("missing-config.json"),
-            explicit_config: true,
             sources,
             db_path: dir.join("db/tokonomi.sqlite"),
             credentials_path: dir.join("credentials.json"),
@@ -584,36 +579,6 @@ mod tests {
         assert!(!parse_agent_args("run", &[], &all)?.once);
         assert!(parse_agent_args("run", &args, &["--once"]).is_err());
         Ok(())
-    }
-
-    #[test]
-    fn agent_sources_default_antigravity_only_for_implicit_default_config() {
-        let default_cfg = LocalConfig::default();
-        assert_eq!(
-            agent_sources(&default_cfg, false),
-            resolve_effective_sources(&SourcesConfig::default(), true)
-        );
-        assert_eq!(
-            agent_sources(&default_cfg, true),
-            resolve_effective_sources(&SourcesConfig::default(), false)
-        );
-        let custom = LocalConfig {
-            sources: SourcesConfig {
-                claude_projects_dir: Some(PathBuf::from("/c")),
-                ..SourcesConfig::default()
-            },
-            ..LocalConfig::default()
-        };
-        assert_eq!(
-            agent_sources(&custom, false),
-            resolve_effective_sources(&custom.sources, false)
-        );
-        if home_dir().is_some() {
-            assert_ne!(
-                agent_sources(&default_cfg, false),
-                agent_sources(&default_cfg, true)
-            );
-        }
     }
 
     #[test]
@@ -660,7 +625,7 @@ mod tests {
             ),
         )?;
         let sources = SourcesConfig {
-            claude_projects_dir: Some(dir.path().join("claude")),
+            claude_projects_dirs: vec![dir.path().join("claude")],
             ..SourcesConfig::default()
         };
         let mut ctx = context(dir.path(), sources, accept_all_client()?)?;
@@ -723,8 +688,8 @@ mod tests {
         drop(conn);
 
         let sources = SourcesConfig {
-            claude_projects_dir: None,
-            codex_sessions_dir: Some(codex_dir),
+            claude_projects_dirs: Vec::new(),
+            codex_sessions_dirs: vec![codex_dir],
             antigravity_dirs: vec![ag_dir],
         };
         let mut ctx = context(

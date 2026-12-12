@@ -429,12 +429,59 @@ impl CollectionPolicy {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct SourcesSection {
-    pub claude_projects_dir: Option<PathBuf>,
-    pub codex_sessions_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub antigravity_dirs: Vec<PathBuf>,
+    pub claude_code: ClaudeCodeSource,
+    pub codex: CodexSource,
+    pub antigravity: AntigravitySource,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ClaudeCodeSource {
+    pub enabled: bool,
+    pub projects_dirs: Option<Vec<PathBuf>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CodexSource {
+    pub enabled: bool,
+    pub sessions_dirs: Option<Vec<PathBuf>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AntigravitySource {
+    pub enabled: bool,
+    pub conversations_dirs: Option<Vec<PathBuf>>,
+}
+
+impl Default for ClaudeCodeSource {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            projects_dirs: None,
+        }
+    }
+}
+
+impl Default for CodexSource {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sessions_dirs: None,
+        }
+    }
+}
+
+impl Default for AntigravitySource {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            conversations_dirs: None,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -459,6 +506,7 @@ impl Default for WatcherSection {
 #[serde(deny_unknown_fields, default)]
 pub struct CapturePolicy {
     pub traces: bool,
+    #[serde(skip)]
     pub tools: Vec<Tool>,
     pub exclude_projects: Vec<String>,
     pub exclude_trace_projects: Vec<String>,
@@ -581,7 +629,6 @@ const DEFAULT_TOKONOMI_CONFIG_JSON: &str = r#"{
   "subscriptions": [],
   "capture": {
     "traces": true,
-    "tools": ["claude_code", "codex", "antigravity"],
     "exclude_projects": [],
     "exclude_trace_projects": [],
     "redaction": { "enabled": true, "extra_patterns": [] },

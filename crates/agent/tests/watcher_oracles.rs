@@ -99,8 +99,8 @@ fn live_notify_watcher_detects_real_file_changes_debounces_and_shuts_down_cleanl
     std::fs::create_dir_all(&claude_dir)?;
 
     let sources = SourcesConfig {
-        claude_projects_dir: Some(claude_dir.clone()),
-        codex_sessions_dir: None,
+        claude_projects_dirs: vec![claude_dir.clone()],
+        codex_sessions_dirs: Vec::new(),
         antigravity_dirs: Vec::new(),
     };
     let cfg = WatcherConfig {
@@ -162,8 +162,8 @@ fn live_watcher_handles_debounce_periodic_wake_jump_missing_dir_recovery_and_shu
     std::fs::create_dir_all(&existing_claude)?;
 
     let sources = SourcesConfig {
-        claude_projects_dir: Some(existing_claude.clone()),
-        codex_sessions_dir: Some(missing_codex.clone()),
+        claude_projects_dirs: vec![existing_claude.clone()],
+        codex_sessions_dirs: vec![missing_codex.clone()],
         antigravity_dirs: Vec::new(),
     };
     let cfg = WatcherConfig::default();

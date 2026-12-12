@@ -23,10 +23,7 @@ use crate::agent_auth::{
     AgentAuthError, CurlHubTransport, EnrollOptions, HubTransport, default_credentials_path,
     enroll_with_local_machine_id,
 };
-use crate::config::{
-    ConfigError, SourcesConfig, default_config_path, default_db_path, load_config,
-    resolve_effective_sources,
-};
+use crate::config::{ConfigError, default_config_path, default_db_path, load_config};
 use crate::pricing_cache::{
     CatalogEndpoints, CatalogFetcher, CurlCatalogFetcher, PricingCacheError,
     default_pricing_cache_dir, load_active_catalog, refresh_cached_catalog,
@@ -481,9 +478,7 @@ fn run_local(
     let mut store = TokonomiStore::open(&db_path)?;
 
     if !parsed.no_scan {
-        let use_default_ag =
-            parsed.config_path.is_none() && config.sources == SourcesConfig::default();
-        let sources = resolve_effective_sources(&config.sources, use_default_ag);
+        let sources = crate::agent_cmd::agent_sources(&config);
         let _ = crate::agent_cmd::scan_into_store(&mut store, &sources)?;
     }
 
@@ -675,7 +670,7 @@ pub fn run_agent_with(
     let config = load_config(config_path.as_deref(), &default_cfg)?;
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
     let mut store = TokonomiStore::open(&db_path)?;
-    let sources = crate::agent_cmd::agent_sources(&config, config_path.is_some());
+    let sources = crate::agent_cmd::agent_sources(&config);
     let plan = plan_watch_directories(&sources);
     let stats = crate::agent_cmd::scan_into_store(&mut store, &sources)?;
     Ok(format!(
@@ -912,8 +907,8 @@ mod tests {
             &cfg,
             serde_json::json!({
                 "db_path": dir.path().join("t.sqlite"),
-                "sources": { "claude_projects_dir": dir.path().join("missing"),
-                    "codex_sessions_dir": dir.path().join("missing"), "antigravity_dirs": [] }
+                "sources": { "claude_code": { "projects_dirs": [dir.path().join("missing")] },
+                    "codex": { "sessions_dirs": [dir.path().join("missing")] }, "antigravity": { "conversations_dirs": [] } }
             })
             .to_string(),
         )
