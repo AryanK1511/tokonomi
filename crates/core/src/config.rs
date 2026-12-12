@@ -686,8 +686,54 @@ pub fn default_tokonomi_config_json() -> String {
     DEFAULT_TOKONOMI_CONFIG_JSON.to_owned()
 }
 
+const REMOVED_KEYS: [(&str, &str, &str); 4] = [
+    (
+        "sources",
+        "claude_projects_dir",
+        "sources.claude_code.projects_dirs",
+    ),
+    (
+        "sources",
+        "codex_sessions_dir",
+        "sources.codex.sessions_dirs",
+    ),
+    (
+        "sources",
+        "antigravity_dirs",
+        "sources.antigravity.conversations_dirs",
+    ),
+    ("capture", "tools", "sources.<tool>.enabled"),
+];
+
+fn check_removed_keys(input: &str) -> Result<(), ConfigError> {
+    let value: serde_json::Value = serde_json::from_str(input)?;
+    for (section, key, replacement) in REMOVED_KEYS {
+        if value.get(section).and_then(|s| s.get(key)).is_some() {
+            return Err(ConfigError::invalid(format!(
+                "{section}.{key}: moved to {replacement}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl SourcesSection {
+    pub fn enabled_tools(&self) -> Vec<Tool> {
+        [
+            (Tool::ClaudeCode, self.claude_code.enabled),
+            (Tool::Codex, self.codex.enabled),
+            (Tool::Antigravity, self.antigravity.enabled),
+        ]
+        .into_iter()
+        .filter_map(|(tool, enabled)| enabled.then_some(tool))
+        .collect()
+    }
+}
+
 pub fn parse_tokonomi_config(input: &str) -> Result<TokonomiConfig, ConfigError> {
-    let raw: RawTokonomiConfig = serde_json::from_str(input)?;
+    check_removed_keys(input)?;
+    let mut raw: RawTokonomiConfig = serde_json::from_str(input)?;
+    raw.capture.tools = raw.sources.enabled_tools();
     parse_server_url(&raw.hub.server.url)
         .map_err(|e| ConfigError::invalid(format!("hub.server.url: {e}")))?;
     if raw.capture.trace_retention_days == Some(0) {

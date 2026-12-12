@@ -28,7 +28,10 @@ pub fn load_config(
             return Err(ConfigError::MissingExplicitFile(path.to_path_buf()));
         }
         Some(path) => path,
-        None if !default_path.exists() => return Ok(LocalConfig::default()),
+        None if !default_path.exists() => {
+            let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+            return Ok(tokonomi_agent::init::build_initial_config(&home));
+        }
         None => default_path,
     };
     Ok(parse_tokonomi_config(&std::fs::read_to_string(path)?)?)
@@ -41,8 +44,20 @@ pub fn resolve_hub_db_path(
     config_db_path: Option<&Path>,
     home: &Path,
 ) -> PathBuf {
-    let _ = (explicit, config_db_path, home);
-    todo!("R-INIT-15")
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    let share = home.join(".local").join("share").join("tokonomi");
+    let legacy = share.join("hub.sqlite");
+    if legacy.exists() {
+        return legacy;
+    }
+    config_db_path.map_or_else(|| share.join("tokonomi.sqlite"), Path::to_path_buf)
+}
+
+pub(crate) fn configured_db_path(explicit_config: Option<&Path>) -> Option<PathBuf> {
+    let path = explicit_config.map_or_else(default_config_path, Path::to_path_buf);
+    load_config(Some(&path), &path).ok()?.db_path
 }
 
 pub(crate) fn default_config_path() -> PathBuf {
