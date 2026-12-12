@@ -8,7 +8,7 @@ use tokonomi_agent::service::{
 use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
 use crate::cli::{CliError, next_value};
-use crate::config::{default_config_path, default_db_path, home_dir};
+use crate::config::{configured_db_path, default_config_path, home_dir, resolve_hub_db_path};
 use tokonomi_store::unified::peek_local_machine_id;
 
 fn default_hub_db_path() -> PathBuf {
@@ -70,7 +70,14 @@ fn resolve_hub_args(args: &[String]) -> Result<HubArgs, CliError> {
         Some(db) if is_unified_store(&db) => (db, StoreMode::Unified),
         Some(db) => (db, StoreMode::Legacy),
         None if default_hub_db_path().exists() => (default_hub_db_path(), StoreMode::Legacy),
-        None => (default_db_path(), StoreMode::Unified),
+        None => (
+            resolve_hub_db_path(
+                None,
+                configured_db_path(config.as_deref()).as_deref(),
+                &home_dir().unwrap_or_else(|| PathBuf::from(".")),
+            ),
+            StoreMode::Unified,
+        ),
     };
     let config = config.unwrap_or_else(|| match mode {
         StoreMode::Legacy => default_hub_config_path(),
@@ -108,7 +115,13 @@ pub(crate) fn run_dashboard(args: &[String]) -> Result<String, CliError> {
             rest.join(" ")
         )));
     }
-    let db = db.unwrap_or_else(default_db_path);
+    let db = db.unwrap_or_else(|| {
+        resolve_hub_db_path(
+            None,
+            configured_db_path(config.as_deref()).as_deref(),
+            &home_dir().unwrap_or_else(|| PathBuf::from(".")),
+        )
+    });
     let config = config.unwrap_or_else(default_config_path);
     let hub = load_config(
         open_hub(&db, StoreMode::Unified)?,

@@ -743,6 +743,14 @@ where
         ));
     };
 
+    let rest = &strings[2..];
+    match subcommand {
+        "local" | "agent" => ensure_default_config(rest, false)?,
+        "dashboard" => ensure_default_config(rest, true)?,
+        "hub" if rest.first().is_some_and(|a| a == "serve") => ensure_default_config(rest, true)?,
+        _ => {}
+    }
+
     match subcommand {
         "local" => run_local(&strings[2..], cache_dir, fetcher, now),
         "agent" => run_agent(&strings[2..]),
@@ -759,6 +767,35 @@ where
             "unknown subcommand `{other}` (expected `local`, `agent`, `pricing`, or `hub`)"
         ))),
     }
+}
+
+fn ensure_default_config(args: &[String], fatal: bool) -> Result<(), CliError> {
+    if args.iter().any(|a| a == "--config") {
+        return Ok(());
+    }
+    let path = default_config_path();
+    if path.exists() {
+        return Ok(());
+    }
+    let home = crate::config::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let contents = tokonomi_agent::init::initial_config_json(&home);
+    match tokonomi_agent::init::create_config_no_clobber(&path, &contents) {
+        Ok(tokonomi_agent::init::CreateOutcome::Created) => {
+            eprintln!("tokonomi: created config at {}", path.display());
+        }
+        Ok(tokonomi_agent::init::CreateOutcome::AlreadyExists) => {}
+        Err(e) if fatal => {
+            return Err(CliError::Args(format!(
+                "could not create config at {}: {e}",
+                path.display()
+            )));
+        }
+        Err(e) => eprintln!(
+            "tokonomi: could not create config at {}: {e}",
+            path.display()
+        ),
+    }
+    Ok(())
 }
 
 pub fn run_cli<I, T>(args: I) -> Result<String, CliError>

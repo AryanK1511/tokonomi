@@ -139,6 +139,19 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+fn create_no_clobber(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".init-{}", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, bytes)?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn reload_config(config: &Mutex<ConfigState>, events: &EventBroadcaster, clock: &dyn Clock) {
     let activated_digest = {
         let Ok(mut state) = config.lock() else {
@@ -358,7 +371,7 @@ impl HubState {
             if let Some(parent) = config_path.parent() {
                 std::fs::create_dir_all(parent).map_err(io_err)?;
             }
-            write_atomic(config_path, format.default_text().as_bytes()).map_err(io_err)?;
+            create_no_clobber(config_path, format.default_text().as_bytes()).map_err(io_err)?;
         }
         let bytes = std::fs::read(config_path).map_err(io_err)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| ConfigError {
