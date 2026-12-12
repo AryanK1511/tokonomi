@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { isDemoMode } from "./client";
 import type { HubStreamEvent } from "./types";
 
-export type StreamStatus = "connected" | "connecting" | "offline" | "demo";
+export type StreamStatus = "connected" | "connecting" | "offline";
 
 export interface HubStreamState {
   status: StreamStatus;
@@ -11,31 +10,15 @@ export interface HubStreamState {
   lastEventType: HubStreamEvent["type"] | null;
 }
 
-export function useHubStream(demoEnabled: boolean): HubStreamState {
+export function useHubStream(): HubStreamState {
   const queryClient = useQueryClient();
-  const [state, setState] = useState<HubStreamState>(() => ({
-    status: demoEnabled ? "demo" : "connecting",
-    lastEventAt: demoEnabled ? new Date().toISOString() : null,
-    lastEventType: demoEnabled ? "ping" : null,
-  }));
+  const [state, setState] = useState<HubStreamState>({
+    status: "connecting",
+    lastEventAt: null,
+    lastEventType: null,
+  });
 
   useEffect(() => {
-    if (demoEnabled || isDemoMode()) {
-      setState({
-        status: "demo",
-        lastEventAt: new Date().toISOString(),
-        lastEventType: "ping",
-      });
-      const interval = window.setInterval(() => {
-        setState({
-          status: "demo",
-          lastEventAt: new Date().toISOString(),
-          lastEventType: "machine_heartbeat",
-        });
-      }, 15_000);
-      return () => window.clearInterval(interval);
-    }
-
     if (typeof window === "undefined" || typeof window.EventSource === "undefined") {
       setState((prev) => ({ ...prev, status: "offline" }));
       return;
@@ -103,7 +86,7 @@ export function useHubStream(demoEnabled: boolean): HubStreamState {
     return () => {
       source.close();
     };
-  }, [demoEnabled, queryClient]);
+  }, [queryClient]);
 
   return state;
 }

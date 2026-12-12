@@ -14,7 +14,6 @@ import type {
   TraceSearchResponse,
   TraceSessionResponse,
 } from "./types";
-import { demoHubStore } from "./demo-data";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -35,37 +34,6 @@ export class ConfigConflictError extends HttpError {
     super(409, message, latest);
     this.name = "ConfigConflictError";
     this.latest = latest;
-  }
-}
-
-const DEMO_STORAGE_KEY = "tokonomi-demo-mode";
-
-let demoModeOverride: boolean | null = null;
-
-export function isDemoMode(): boolean {
-  if (demoModeOverride !== null) {
-    return demoModeOverride;
-  }
-  if (typeof window !== "undefined") {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("demo") === "1") return true;
-    if (params.get("demo") === "0") return false;
-    if (typeof window.localStorage?.getItem === "function") {
-      const stored = window.localStorage.getItem(DEMO_STORAGE_KEY);
-      if (stored === "true") return true;
-      if (stored === "false") return false;
-    }
-  }
-  return false;
-}
-
-export function setDemoMode(enabled: boolean): void {
-  demoModeOverride = enabled;
-  if (
-    typeof window !== "undefined" &&
-    typeof window.localStorage?.setItem === "function"
-  ) {
-    window.localStorage.setItem(DEMO_STORAGE_KEY, String(enabled));
   }
 }
 
@@ -116,9 +84,6 @@ function normalizeConfigResponse(
 
 export const hubApi = {
   async getOverview(range = "30d"): Promise<OverviewResponse> {
-    if (isDemoMode()) {
-      return demoHubStore.getOverview(range);
-    }
     const qs = new URLSearchParams({ range });
     return fetchJson<OverviewResponse>(`/api/v1/overview?${qs.toString()}`);
   },
@@ -128,9 +93,6 @@ export const hubApi = {
     range = "30d",
     filters?: { tool?: string; machine_id?: string },
   ): Promise<AttributionResponse> {
-    if (isDemoMode()) {
-      return demoHubStore.getAttribution(groupBy, range);
-    }
     const qs = new URLSearchParams({ by: groupBy, range });
     if (filters?.tool && filters.tool !== "all") qs.set("tool", filters.tool);
     if (filters?.machine_id && filters.machine_id !== "all") {
@@ -144,10 +106,6 @@ export const hubApi = {
     machine_id?: string;
     q?: string;
   }): Promise<SessionsResponse> {
-    if (isDemoMode()) {
-      const sessions = demoHubStore.getSessions(filters);
-      return { sessions, total: sessions.length };
-    }
     const qs = new URLSearchParams();
     if (filters?.tool && filters.tool !== "all") qs.set("tool", filters.tool);
     if (filters?.machine_id && filters.machine_id !== "all") {
@@ -162,13 +120,6 @@ export const hubApi = {
     machineId: string,
     sessionId: string,
   ): Promise<SessionDetailResponse> {
-    if (isDemoMode()) {
-      const detail = demoHubStore.getSessionDetail(machineId, sessionId);
-      if (!detail) {
-        throw new HttpError(404, "Session not found");
-      }
-      return detail;
-    }
     return fetchJson<SessionDetailResponse>(
       `/api/v1/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}`,
     );
@@ -183,9 +134,6 @@ export const hubApi = {
       session_id?: string;
     },
   ): Promise<TraceSearchResponse> {
-    if (isDemoMode()) {
-      return demoHubStore.searchTraces(query, filters);
-    }
     const qs = new URLSearchParams({ q: query });
     if (filters?.tool && filters.tool !== "all") qs.set("tool", filters.tool);
     if (filters?.machine_id && filters.machine_id !== "all") {
@@ -200,22 +148,12 @@ export const hubApi = {
     machineId: string,
     sessionId: string,
   ): Promise<TraceSessionResponse> {
-    if (isDemoMode()) {
-      const trace = demoHubStore.getTraceSession(machineId, sessionId);
-      if (!trace) {
-        throw new HttpError(404, "Trace transcript not found");
-      }
-      return trace;
-    }
     return fetchJson<TraceSessionResponse>(
       `/api/v1/traces/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}`,
     );
   },
 
   async deleteTraces(req: DeleteTracesRequest): Promise<DeleteTracesResponse> {
-    if (isDemoMode()) {
-      return demoHubStore.deleteTraces(req);
-    }
     return fetchJson<DeleteTracesResponse>("/api/v1/traces", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
@@ -224,9 +162,6 @@ export const hubApi = {
   },
 
   async getMachines(): Promise<MachineSummary[]> {
-    if (isDemoMode()) {
-      return [...demoHubStore.machines];
-    }
     const data = await fetchJson<{ machines: MachineSummary[] } | MachineSummary[]>(
       "/api/v1/machines",
     );
@@ -236,9 +171,6 @@ export const hubApi = {
   async createJoinToken(
     req: CreateJoinTokenRequest,
   ): Promise<CreateJoinTokenResponse> {
-    if (isDemoMode()) {
-      return demoHubStore.createJoinToken(req);
-    }
     const body = req.machine_id ? { machine_id: req.machine_id } : {};
     return fetchJson<CreateJoinTokenResponse>("/api/v1/join-tokens", {
       method: "POST",
@@ -248,19 +180,12 @@ export const hubApi = {
   },
 
   async revokeMachine(machineId: string): Promise<void> {
-    if (isDemoMode()) {
-      demoHubStore.revokeMachine(machineId);
-      return;
-    }
     await fetchJson<void>(`/api/v1/machines/${encodeURIComponent(machineId)}`, {
       method: "DELETE",
     });
   },
 
   async getConfig(): Promise<HubConfigResponse> {
-    if (isDemoMode()) {
-      return demoHubStore.getConfig();
-    }
     const response = await fetch("/api/v1/config", {
       headers: { Accept: "application/json" },
     });
@@ -282,17 +207,6 @@ export const hubApi = {
     config: HubConfig,
     ifMatch: string,
   ): Promise<HubConfigResponse> {
-    if (isDemoMode()) {
-      const result = demoHubStore.updateConfig(config, ifMatch);
-      if (!result.ok) {
-        throw new ConfigConflictError(
-          "hub.json was modified externally (ETag mismatch)",
-          result.latest,
-        );
-      }
-      return result.response;
-    }
-
     const response = await fetch("/api/v1/config", {
       method: "PUT",
       headers: {

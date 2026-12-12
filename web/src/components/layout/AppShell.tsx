@@ -7,7 +7,6 @@ import {
   Moon,
   Radio,
   Settings,
-  Sparkles,
   Sun,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -28,13 +27,9 @@ const NAV_ITEMS = [
 
 export function AppShell({
   stream,
-  demoMode,
-  onToggleDemoMode,
   children,
 }: {
   stream: HubStreamState;
-  demoMode: boolean;
-  onToggleDemoMode: () => void;
   children: ReactNode;
 }) {
   const { theme, toggleTheme } = useTheme();
@@ -54,11 +49,6 @@ export function AppShell({
       dot: "bg-rose-500",
       label: "Stream Offline",
       text: "text-rose-400",
-    },
-    demo: {
-      dot: "bg-indigo-400 animate-pulse",
-      label: "Demo Stream",
-      text: "text-indigo-400",
     },
   }[stream.status];
 
@@ -119,21 +109,6 @@ export function AppShell({
           )}
 
           <div className="flex items-center gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={onToggleDemoMode}
-              className={cn(
-                "flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer",
-                demoMode
-                  ? "border-indigo-500/35 bg-indigo-500/12 text-indigo-400"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              )}
-              title="Toggle built-in demo dataset"
-            >
-              <Sparkles className="h-3 w-3" />
-              {demoMode ? "Demo On" : "Live Hub"}
-            </button>
-
             <button
               type="button"
               onClick={toggleTheme}
