@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigConflictError, hubApi, setDemoMode } from "@/api/client";
-import { demoHubStore } from "@/api/demo-data";
+import { ConfigConflictError, hubApi } from "@/api/client";
+import { hubFixture } from "./hub-fixture";
 
 describe("hubApi HTTP contract", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    setDemoMode(false);
-    demoHubStore.reset();
+    hubFixture.reset();
   });
 
   afterEach(() => {
@@ -16,7 +15,7 @@ describe("hubApi HTTP contract", () => {
   });
 
   it("loads GET /api/v1/config with ETag and saves PUT /api/v1/config with If-Match", async () => {
-    const sample = demoHubStore.getConfig();
+    const sample = hubFixture.getConfig();
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -68,7 +67,7 @@ describe("hubApi HTTP contract", () => {
   });
 
   it("surfaces 409 ConfigConflictError on stale If-Match", async () => {
-    const remoteLatest = demoHubStore.getConfig();
+    const remoteLatest = hubFixture.getConfig();
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(null, { status: 409 }),
     );

@@ -27,13 +27,7 @@ import {
   formatUsdFromNanodollars,
 } from "@/lib/format";
 
-export function MachinesPage({
-  demoMode,
-  onEnableDemo,
-}: {
-  demoMode: boolean;
-  onEnableDemo: () => void;
-}) {
+export function MachinesPage() {
   const queryClient = useQueryClient();
   const [joinModalOpen, setJoinModalOpen] = useState(false);
   const [joinResult, setJoinResult] = useState<CreateJoinTokenResponse | null>(null);
@@ -42,7 +36,7 @@ export function MachinesPage({
   const [copiedField, setCopiedField] = useState<"command" | "token" | null>(null);
 
   const machinesQuery = useQuery({
-    queryKey: ["machines", demoMode],
+    queryKey: ["machines"],
     queryFn: () => hubApi.getMachines(),
   });
 
@@ -81,7 +75,6 @@ export function MachinesPage({
         />
         <HubUnavailableBanner
           error={machinesQuery.error as Error}
-          onEnableDemo={onEnableDemo}
           onRetry={() => void machinesQuery.refetch()}
         />
       </div>
