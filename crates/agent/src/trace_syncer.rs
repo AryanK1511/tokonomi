@@ -126,13 +126,15 @@ impl TraceSyncer {
             outcome.stopped = true;
             return Ok(outcome);
         }
-        let Some(remote) = client.policy() else {
+        let current_filter = |client: &HubClient| {
+            client
+                .policy()
+                .map(|p| resolve_effective_sync_filter(capture, sync, p))
+                .filter(|filter| filter.sync_traces)
+        };
+        let Some(mut filter) = current_filter(client) else {
             return Ok(outcome);
         };
-        let filter = resolve_effective_sync_filter(capture, sync, remote);
-        if !filter.sync_traces {
-            return Ok(outcome);
-        }
         let mut offset = 0usize;
         loop {
             let pending = store.list_local_unsynced_chunks(offset + SYNC_BATCH)?;
@@ -171,6 +173,10 @@ impl TraceSyncer {
                             now_wall.as_microsecond(),
                         )?;
                         outcome.chunks_uploaded += 1;
+                        let Some(updated) = current_filter(client) else {
+                            return Ok(outcome);
+                        };
+                        filter = updated;
                     }
                     Err(AgentAuthError::ReEnrollRequired) => {
                         outcome.stopped = true;
@@ -180,5 +186,93 @@ impl TraceSyncer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{AgentEndpoint, Credentials, HubResponse, HubTransport};
+    use crate::trace_capturer::TraceCapturer;
+    use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
+
+    struct TighteningHub;
+
+    impl HubTransport for TighteningHub {
+        fn post(&self, _: &str, _: Option<&str>, _: &str) -> Result<HubResponse, String> {
+            Ok(HubResponse {
+                status: 200,
+                body: r#"{"collection_policy":{}}"#.into(),
+            })
+        }
+
+        fn post_bytes(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            headers: &[(&str, String)],
+            body: &[u8],
+        ) -> Result<HubResponse, String> {
+            let raw = decode_chunk(body).map_err(|e| e.to_string())?;
+            let session = headers
+                .iter()
+                .find(|(key, _)| *key == "X-Tokonomi-Session-Id")
+                .ok_or("missing session")?;
+            let expected = if session.1 == "first" {
+                "ticket42"
+            } else {
+                "[REDACTED]"
+            };
+            assert_eq!(raw, format!("{expected}\n").as_bytes());
+            assert!(headers.contains(&("X-Tokonomi-Sha256", sha256_hex(body))));
+            Ok(HubResponse { status: 200, body: r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#.into() })
+        }
+    }
+
+    #[test]
+    fn refreshes_exclusions_and_redaction_between_trace_uploads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open_in_memory()?;
+        let capture = CapturePolicy::default();
+        let mut capturer = TraceCapturer::new();
+        let mut now = Timestamp::now();
+        for project in ["first", "private", "last"] {
+            now += jiff::SignedDuration::from_hours(1);
+            let path = dir.path().join(format!("{project}.jsonl"));
+            std::fs::write(&path, "ticket42\n")?;
+            capturer.capture_jsonl_file(
+                &mut store,
+                &blobs,
+                &capture,
+                Tool::ClaudeCode,
+                &path,
+                Some(project),
+                now,
+            )?;
+        }
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".into(),
+            machine_id: "m".into(),
+            machine_secret: "tks_1".into(),
+        };
+        let mut client = HubClient::new(creds, Box::new(TighteningHub), false)?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        let out = TraceSyncer::new(Instant::now()).drain_once(
+            &mut store,
+            &blobs,
+            &mut client,
+            &capture,
+            &SyncPolicy::default(),
+            false,
+            now,
+            &mut |_| {},
+        )?;
+        assert_eq!(out.chunks_uploaded, 2);
+        let pending = store.list_local_unsynced_chunks(3)?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].session_id, "private");
+        Ok(())
     }
 }
