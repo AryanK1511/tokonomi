@@ -223,6 +223,44 @@ impl TokonomiStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn acknowledge_local_events(
+        &mut self,
+        sent: &[UsageEvent],
+        synced_at: Timestamp,
+    ) -> Result<u64, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut update = tx.prepare(
+            "UPDATE usage_events SET synced_at = ?3
+             WHERE machine_id = ?1 AND event_id = ?2 AND synced_at IS NULL
+               AND input_tokens = ?4 AND output_tokens = ?5 AND thinking_tokens = ?6
+               AND cache_read_tokens = ?7 AND cache_write_5m_tokens = ?8
+               AND cache_write_1h_tokens = ?9",
+        )?;
+        let mut acknowledged = 0;
+        for event in sent {
+            let t = &event.tokens;
+            if update.execute(params![
+                self.local_machine_id,
+                event.event_id,
+                synced_at.as_second(),
+                to_i64(t.input_tokens),
+                to_i64(t.output_tokens),
+                to_i64(t.thinking_tokens),
+                to_i64(t.cache_read_tokens),
+                to_i64(t.cache_write_5m_tokens),
+                to_i64(t.cache_write_1h_tokens),
+            ])? == 1
+            {
+                acknowledged += 1;
+            }
+        }
+        drop(update);
+        tx.commit()?;
+        Ok(acknowledged)
+    }
+
     pub fn mark_local_events_synced(
         &mut self,
         event_ids: &[String],
@@ -238,6 +276,51 @@ impl TokonomiStore {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokonomi_core::model::TokenCounts;
+
+    // Covers: R-ST-1, R-ST-5
+    #[test]
+    fn acknowledgements_count_only_unchanged_unsynced_events() -> Result<(), StoreError> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let sent = ["a", "b", "changed", "synced"].map(|id| UsageEvent {
+            event_id: id.to_owned(),
+            tool: Tool::Codex,
+            model: "model".to_owned(),
+            session_id: "session".to_owned(),
+            is_subagent: false,
+            subagent_id: None,
+            timestamp: Timestamp::UNIX_EPOCH,
+            tokens: TokenCounts::default(),
+            project: None,
+            parent_session_id: None,
+        });
+        let cursor = SourceCursor::default();
+        store.commit_local_scan_batch(&cursor, &sent)?;
+        let mut changed = sent[2].clone();
+        changed.tokens.output_tokens = 5;
+        store.commit_local_scan_batch(&cursor, std::slice::from_ref(&changed))?;
+        store.mark_local_events_synced(
+            std::slice::from_ref(&sent[3].event_id),
+            Timestamp::UNIX_EPOCH,
+        )?;
+
+        for expected in [2, 0] {
+            assert_eq!(
+                store.acknowledge_local_events(&sent, Timestamp::UNIX_EPOCH)?,
+                expected
+            );
+            assert_eq!(
+                store.list_local_unsynced_events(sent.len())?,
+                std::slice::from_ref(&changed)
+            );
+        }
         Ok(())
     }
 }
