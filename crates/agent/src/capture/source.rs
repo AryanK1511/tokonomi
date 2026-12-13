@@ -115,15 +115,14 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
                 }
             }
             Tool::Codex => {
-                if val.get("type").and_then(Value::as_str) == Some("session_meta") {
-                    if let Some(payload) = val.get("payload") {
-                        meta.session_id = non_empty_json_str(payload.get("id"))
-                            .or_else(|| non_empty_json_str(payload.get("session_id")));
-                        meta.parent_session_id =
-                            non_empty_json_str(payload.get("parent_thread_id"));
-                        meta.cwd = non_empty_json_str(payload.get("cwd"));
-                        break;
-                    }
+                if val.get("type").and_then(Value::as_str) == Some("session_meta")
+                    && let Some(payload) = val.get("payload")
+                {
+                    meta.session_id = non_empty_json_str(payload.get("id"))
+                        .or_else(|| non_empty_json_str(payload.get("session_id")));
+                    meta.parent_session_id = non_empty_json_str(payload.get("parent_thread_id"));
+                    meta.cwd = non_empty_json_str(payload.get("cwd"));
+                    break;
                 }
             }
             Tool::Antigravity => break,

@@ -163,17 +163,17 @@ impl ShutdownSignal {
         }
         let init = SIGNAL_HANDLER_INIT.get_or_init(|| {
             ctrlc::set_handler(|| {
-                if let Some(targets) = SIGNAL_TARGETS.get() {
-                    if let Ok(mut list) = targets.lock() {
-                        list.retain(|weak| {
-                            if let Some(flag) = weak.upgrade() {
-                                flag.store(true, Ordering::SeqCst);
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                    }
+                if let Some(targets) = SIGNAL_TARGETS.get()
+                    && let Ok(mut list) = targets.lock()
+                {
+                    list.retain(|weak| {
+                        if let Some(flag) = weak.upgrade() {
+                            flag.store(true, Ordering::SeqCst);
+                            true
+                        } else {
+                            false
+                        }
+                    });
                 }
             })
             .map_err(|err| err.to_string())
@@ -244,16 +244,16 @@ impl FsWatchBackend for NotifyWatchBackend {
     fn recv_paths(&mut self, timeout: Duration) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         let first = self.rx.recv_timeout(timeout);
-        if let Ok(Ok(event)) = first {
-            if is_relevant_event(&event.kind) {
-                paths.extend(event.paths);
-            }
+        if let Ok(Ok(event)) = first
+            && is_relevant_event(&event.kind)
+        {
+            paths.extend(event.paths);
         }
         while let Ok(res) = self.rx.try_recv() {
-            if let Ok(event) = res {
-                if is_relevant_event(&event.kind) {
-                    paths.extend(event.paths);
-                }
+            if let Ok(event) = res
+                && is_relevant_event(&event.kind)
+            {
+                paths.extend(event.paths);
             }
         }
         paths

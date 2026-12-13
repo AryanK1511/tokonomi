@@ -86,12 +86,12 @@ impl EventSyncer {
         if client.is_stopped() {
             return Ok(SyncOutcome::Revoked);
         }
-        if let Some(retry_at) = self.next_retry_at {
-            if now_mono < retry_at {
-                return Ok(SyncOutcome::BackedOff {
-                    retry_after: retry_at.saturating_duration_since(now_mono),
-                });
-            }
+        if let Some(retry_at) = self.next_retry_at
+            && now_mono < retry_at
+        {
+            return Ok(SyncOutcome::BackedOff {
+                retry_after: retry_at.saturating_duration_since(now_mono),
+            });
         }
 
         let mut batches_sent = 0u64;

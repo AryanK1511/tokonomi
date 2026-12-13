@@ -102,19 +102,18 @@ pub fn parse_git_origin_url(config_text: &str) -> Option<String> {
             };
             continue;
         }
-        if in_origin_section {
-            if let Some((key, val)) = line.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("url") {
-                    let cleaned = strip_ini_inline_comment(val);
-                    let unquoted = cleaned
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(cleaned)
-                        .trim();
-                    if !unquoted.is_empty() {
-                        return Some(unquoted.to_owned());
-                    }
-                }
+        if in_origin_section
+            && let Some((key, val)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("url")
+        {
+            let cleaned = strip_ini_inline_comment(val);
+            let unquoted = cleaned
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(cleaned)
+                .trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_owned());
             }
         }
     }
@@ -168,10 +167,10 @@ fn read_origin_from_git_entry(repo_dir: &Path, dot_git: &Path) -> Option<String>
             repo_dir.join(gitdir_raw)
         };
 
-        if let Ok(cfg) = fs::read_to_string(gitdir.join("config")) {
-            if let Some(norm) = parse_git_origin_url(&cfg).and_then(|u| normalize_remote_url(&u)) {
-                return Some(norm);
-            }
+        if let Ok(cfg) = fs::read_to_string(gitdir.join("config"))
+            && let Some(norm) = parse_git_origin_url(&cfg).and_then(|u| normalize_remote_url(&u))
+        {
+            return Some(norm);
         }
 
         if let Ok(common_raw) = fs::read_to_string(gitdir.join("commondir")) {
@@ -270,11 +269,11 @@ impl SessionProjectTracker {
             return Some(project);
         }
 
-        if let Some(parent) = parent_session_id {
-            if let Some(parent_project) = self.session_projects.get(parent).cloned() {
-                self.record_session_project(session_id, parent_project.clone());
-                return Some(parent_project);
-            }
+        if let Some(parent) = parent_session_id
+            && let Some(parent_project) = self.session_projects.get(parent).cloned()
+        {
+            self.record_session_project(session_id, parent_project.clone());
+            return Some(parent_project);
         }
 
         self.session_projects.get(session_id).cloned()

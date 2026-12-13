@@ -42,10 +42,10 @@ fn strip_trailing_date(s: &str) -> &str {
 
 fn strip_effort_suffix(s: &str) -> Option<&str> {
     for suffix in ["-latest", "-medium", "-high", "-low", "-h", "-l", "-m"] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
-            if !stripped.is_empty() {
-                return Some(stripped);
-            }
+        if let Some(stripped) = s.strip_suffix(suffix)
+            && !stripped.is_empty()
+        {
+            return Some(stripped);
         }
     }
     None
