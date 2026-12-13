@@ -11,7 +11,9 @@ pub use chunking::{
     split_jsonl_chunks,
 };
 pub use compression::{EncodedChunk, compress_redacted_chunk, decode_chunk, encode_chunk};
-pub use extraction::{TOOL_OUTPUT_INDEX_BYTES, TraceDoc, TraceDocKind, extract_trace_docs};
+pub use extraction::{
+    TOOL_OUTPUT_INDEX_BYTES, TraceDoc, TraceDocKind, extract_trace_docs, visit_trace_blocks,
+};
 pub use redaction::redact_trace_secrets;
 pub use upload::{BACKFILL_BYTES_PER_SEC, blob_key, compute_source_hash, throttle_delay_us};
 

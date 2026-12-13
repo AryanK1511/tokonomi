@@ -135,6 +135,10 @@ describe("Tokonomi Hub Web UI pages", () => {
       expect(marks.length).toBeGreaterThan(0);
     });
 
+    await waitFor(() => {
+      expect(screen.getByText("#2").closest('[aria-current="true"]')).toBeTruthy();
+    });
+
     await user.click(screen.getByRole("button", { name: /Delete Trace/i }));
     expect(
       await screen.findByText(/Usage statistics, token totals, API-equivalent costs/i),
