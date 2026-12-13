@@ -192,7 +192,13 @@ impl EventSyncer {
                     let reason = format!("hub responded HTTP {}", resp.status);
                     return Ok(self.schedule_retry(now_mono, rng, reason));
                 }
-                Err(err) => return Ok(self.schedule_retry(now_mono, rng, err.to_string())),
+                Err(_) => {
+                    return Ok(self.schedule_retry(
+                        now_mono,
+                        rng,
+                        "hub transport failed, check connectivity".to_owned(),
+                    ));
+                }
             }
         }
 
@@ -453,6 +459,23 @@ mod tests {
                 last_synced_at_secs: Some(42),
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn retry_warning_omits_transport_details() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut hub, _) = client(&[])?;
+        let outcome = EventSyncer::new().drain_once(
+            &mut TokonomiStore::open_in_memory()?,
+            &mut hub,
+            &CapturePolicy::default(),
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::UNIX_EPOCH,
+            &mut ZeroRng,
+        )?;
+        assert!(matches!(outcome, SyncOutcome::RetryScheduled { reason, .. }
+            if reason.contains("transport") && !reason.contains("offline")));
         Ok(())
     }
 }

@@ -176,7 +176,16 @@ impl TraceSyncer {
                         outcome.stopped = true;
                         return Ok(outcome);
                     }
-                    Ok(_) | Err(_) => return Ok(outcome),
+                    failure => {
+                        let reason = match failure {
+                            Ok(resp) => format!("hub responded HTTP {}", resp.status),
+                            Err(_) => "hub transport failed, check connectivity".to_owned(),
+                        };
+                        outcome.warnings.push(format!(
+                            "trace upload failed, chunk remains queued: {reason}"
+                        ));
+                        return Ok(outcome);
+                    }
                 }
             }
         }
