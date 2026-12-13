@@ -231,7 +231,14 @@ impl TraceCapturer {
         let captured = u64::try_from(rows.len()).unwrap_or(u64::MAX);
         next.next_seq = cursor.next_seq + captured;
         store
-            .commit_trace_capture(source.saved.as_ref(), &cursor, &next, blobs, &rows)
+            .commit_trace_capture(
+                source.saved.as_ref(),
+                &cursor,
+                &next,
+                blobs,
+                &policy.redaction,
+                &rows,
+            )
             .map_err(|err| match err {
                 StoreError::Blob(err) => TraceCaptureError::Blob(err),
                 other => TraceCaptureError::Store(other),
@@ -274,11 +281,12 @@ mod tests {
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open(&db)?;
         let machine = store.local_machine_id()?;
-        let capture = |store: &mut TokonomiStore| {
+        let mut policy = CapturePolicy::default();
+        let capture = |store: &mut TokonomiStore, policy: &CapturePolicy| {
             TraceCapturer::new().capture_jsonl_file(
                 store,
                 &blobs,
-                &CapturePolicy::default(),
+                policy,
                 Tool::ClaudeCode,
                 &path,
                 None,
@@ -286,7 +294,7 @@ mod tests {
             )
         };
         fs::write(&path, "1\n")?;
-        capture(&mut store)?;
+        capture(&mut store, &policy)?;
         let saved = store
             .get_trace_cursor(&path.to_string_lossy())?
             .ok_or("cursor")?;
@@ -298,7 +306,7 @@ mod tests {
             BEGIN SELECT RAISE(ABORT, 'crash'); END;",
         )?;
         fs::write(&path, "1\n2\n")?;
-        assert!(capture(&mut store).is_err());
+        assert!(capture(&mut store, &policy).is_err());
         assert_eq!(decode_chunk(&blobs.get(&key(1))?.ok_or("tail")?)?, b"2\n");
         assert_eq!(
             store.get_trace_cursor(&saved.source_path)?.as_ref(),
@@ -307,18 +315,25 @@ mod tests {
         conn.execute_batch("DROP TRIGGER fail_insert")?;
         drop(store);
         let mut store = TokonomiStore::open(&db)?;
+        policy.redaction.extra_patterns.push("2".into());
         fs::write(&path, "1\n2\n3\n")?;
-        assert_eq!(capture(&mut store)?.chunks_captured, 1);
-        assert_eq!(capture(&mut store)?.chunks_captured, 0);
+        assert_eq!(capture(&mut store, &policy)?.chunks_captured, 1);
+        assert_eq!(capture(&mut store, &policy)?.chunks_captured, 0);
         assert!(
             store
-                .commit_trace_capture(Some(&saved), &saved, &saved, &blobs, &[])
+                .commit_trace_capture(Some(&saved), &saved, &saved, &blobs, &policy.redaction, &[])
                 .is_err()
         );
         let end = store.get_trace_cursor(&saved.source_path)?.ok_or("end")?;
         assert_eq!((end.byte_offset, end.next_seq), (6, 2));
         assert_eq!(end.source_hash, saved.source_hash);
-        assert_eq!(store.list_trace_chunks(None)?.len(), 2);
+        let rows = store.list_trace_chunks(None)?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].capture_pattern_hashes.as_deref(), Some(""));
+        assert_eq!(
+            rows[1].capture_pattern_hashes,
+            Some(tokonomi_core::model::sha256_hex(b"2"))
+        );
         assert!(matches!(
             blobs.put(&key(0), b"conflict"),
             Err(BlobError::AlreadyExists(_))
@@ -326,7 +341,7 @@ mod tests {
         assert_eq!(blobs.get(&key(0))?, Some(first));
         assert_eq!(
             decode_chunk(&blobs.get(&key(1))?.ok_or("retry")?)?,
-            b"2\n3\n"
+            b"[REDACTED]\n3\n"
         );
         Ok(())
     }
