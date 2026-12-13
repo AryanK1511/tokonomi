@@ -111,12 +111,12 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Option<String>, String), Stri
 
         let mut block_etag = None;
         for line in lines {
-            if let Some((name, val)) = line.split_once(':') {
-                if name.trim().eq_ignore_ascii_case("etag") {
-                    let trimmed = val.trim();
-                    if !trimmed.is_empty() {
-                        block_etag = Some(trimmed.to_owned());
-                    }
+            if let Some((name, val)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("etag")
+            {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    block_etag = Some(trimmed.to_owned());
                 }
             }
         }
@@ -229,12 +229,11 @@ where
     F: Fn(&str, Timestamp) -> Result<PriceCatalog, CatalogParseError>,
 {
     let existing = read_cached_source(path);
-    if !force {
-        if let Some(ref cached) = existing {
-            if is_fresh(cached, now) {
-                return Ok((false, false));
-            }
-        }
+    if !force
+        && let Some(ref cached) = existing
+        && is_fresh(cached, now)
+    {
+        return Ok((false, false));
     }
 
     let etag = existing.as_ref().and_then(|c| c.etag.as_deref());

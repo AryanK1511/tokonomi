@@ -11,18 +11,16 @@ fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
         .parent()
         .and_then(Path::parent)
         .map(|p| p.join("conversation_summaries.db"))
+        && candidate.is_file()
     {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+        return Some(candidate);
     }
     if let Some(candidate) = db_path
         .parent()
         .map(|p| p.join("conversation_summaries.db"))
+        && candidate.is_file()
     {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+        return Some(candidate);
     }
     None
 }

@@ -199,13 +199,13 @@ fn decode_kv_entry(blob: &[u8]) -> Result<Option<(String, String)>, ParseWarning
     let mut val: Option<String> = None;
     while pos < blob.len() {
         let (field_num, value) = read_field(blob, &mut pos)?;
-        if let WireValue::Bytes(b) = value {
-            if let Ok(s) = std::str::from_utf8(b) {
-                match field_num {
-                    1 => key = Some(s.to_owned()),
-                    2 => val = Some(s.to_owned()),
-                    _ => {}
-                }
+        if let WireValue::Bytes(b) = value
+            && let Ok(s) = std::str::from_utf8(b)
+        {
+            match field_num {
+                1 => key = Some(s.to_owned()),
+                2 => val = Some(s.to_owned()),
+                _ => {}
             }
         }
     }
@@ -221,10 +221,10 @@ pub fn parse_gen_metadata_blob(
     let mut inner_blob: Option<&[u8]> = None;
     while pos < gen_metadata_blob.len() {
         let (field_num, value) = read_field(gen_metadata_blob, &mut pos)?;
-        if field_num == 1 {
-            if let WireValue::Bytes(b) = value {
-                inner_blob = Some(b);
-            }
+        if field_num == 1
+            && let WireValue::Bytes(b) = value
+        {
+            inner_blob = Some(b);
         }
     }
 
@@ -244,10 +244,10 @@ pub fn parse_gen_metadata_blob(
             (3, WireValue::Varint(v)) => model_enum_num = Some(v),
             (4, WireValue::Bytes(b)) => usage = Some(decode_usage(b)?),
             (19, WireValue::Bytes(b)) => {
-                if let Ok(s) = std::str::from_utf8(b) {
-                    if !s.is_empty() {
-                        model_str = Some(s.to_owned());
-                    }
+                if let Ok(s) = std::str::from_utf8(b)
+                    && !s.is_empty()
+                {
+                    model_str = Some(s.to_owned());
                 }
             }
             (20, WireValue::Bytes(b)) => {

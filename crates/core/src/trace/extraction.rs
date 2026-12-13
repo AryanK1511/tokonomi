@@ -139,10 +139,10 @@ pub fn extract_trace_docs(tool: Tool, jsonl: &[u8]) -> Vec<TraceDoc> {
             Tool::ClaudeCode => claude_docs(&line, timestamp_us(&line), &mut docs),
             Tool::Codex => codex_docs(&line, timestamp_us(&line), &mut docs),
             Tool::Antigravity => {
-                if line.get("table").and_then(Value::as_str) == Some("steps") {
-                    if let Some(fields) = line.get("fields") {
-                        collect_strings(fields, &mut docs);
-                    }
+                if line.get("table").and_then(Value::as_str) == Some("steps")
+                    && let Some(fields) = line.get("fields")
+                {
+                    collect_strings(fields, &mut docs);
                 }
             }
         }

@@ -163,13 +163,13 @@ pub fn read_antigravity_conversation_db(
             for step_idx in step_indices {
                 let step_blob: Option<Vec<u8>> =
                     stmt.query_row(params![step_idx], |r| r.get(0)).optional()?;
-                if let Some(step_blob) = step_blob {
-                    if let Some(ts) = decode_step_timestamp(&step_blob) {
-                        resolved_timestamp = Some(match resolved_timestamp {
-                            Some(cur) => cur.max(ts),
-                            None => ts,
-                        });
-                    }
+                if let Some(step_blob) = step_blob
+                    && let Some(ts) = decode_step_timestamp(&step_blob)
+                {
+                    resolved_timestamp = Some(match resolved_timestamp {
+                        Some(cur) => cur.max(ts),
+                        None => ts,
+                    });
                 }
             }
         }
