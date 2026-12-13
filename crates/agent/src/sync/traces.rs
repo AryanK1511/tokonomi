@@ -126,15 +126,13 @@ impl TraceSyncer {
             outcome.stopped = true;
             return Ok(outcome);
         }
-        let current_filter = |client: &HubClient| {
-            client
-                .policy()
-                .map(|p| resolve_effective_sync_filter(capture, sync, p))
-                .filter(|filter| filter.sync_traces)
-        };
-        let Some(mut filter) = current_filter(client) else {
+        let Some(remote) = client.policy() else {
             return Ok(outcome);
         };
+        let mut filter = resolve_effective_sync_filter(capture, sync, remote);
+        if !filter.sync_traces {
+            return Ok(outcome);
+        }
         let mut offset = 0usize;
         loop {
             let pending = store.list_local_unsynced_chunks(offset + SYNC_BATCH)?;
@@ -166,6 +164,15 @@ impl TraceSyncer {
                 ];
                 match client.post_trace_chunk(&headers, &body) {
                     Ok(resp) if resp.status == 200 => {
+                        let Some(remote) = client.policy().filter(|p| p.traces) else {
+                            return Ok(outcome);
+                        };
+                        filter = resolve_effective_sync_filter(capture, sync, remote);
+                        // Trace headers omit the project, so project exclusions apply only before sending.
+                        if !remote.allows_tool(chunk.tool) {
+                            offset += 1;
+                            continue;
+                        }
                         store.mark_local_chunk_synced(
                             chunk.tool,
                             &chunk.source_hash,
@@ -173,10 +180,6 @@ impl TraceSyncer {
                             now_wall.as_microsecond(),
                         )?;
                         outcome.chunks_uploaded += 1;
-                        let Some(updated) = current_filter(client) else {
-                            return Ok(outcome);
-                        };
-                        filter = updated;
                     }
                     Err(AgentAuthError::ReEnrollRequired) => {
                         outcome.stopped = true;
@@ -205,7 +208,7 @@ mod tests {
     use crate::capture::capturer::TraceCapturer;
     use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
 
-    struct TighteningHub;
+    struct TighteningHub(&'static str);
 
     impl HubTransport for TighteningHub {
         fn post(&self, _: &str, _: Option<&str>, _: &str) -> Result<HubResponse, String> {
@@ -234,8 +237,68 @@ mod tests {
             };
             assert_eq!(raw, format!("{expected}\n").as_bytes());
             assert!(headers.contains(&("X-Tokonomi-Sha256", sha256_hex(body))));
-            Ok(HubResponse { status: 200, body: r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#.into() })
+            Ok(HubResponse {
+                status: 200,
+                body: self.0.into(),
+            })
         }
+    }
+
+    // Covers: R-LFT-16, R-HUB-1
+    #[test]
+    fn rejected_trace_retries_after_widening() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let capture = CapturePolicy::default();
+        let now = Timestamp::now() + jiff::SignedDuration::from_hours(1);
+        let path = dir.path().join("first.jsonl");
+        std::fs::write(&path, "ticket42\n")?;
+        for restricted in [
+            r#"{"collection_policy":{"traces":false}}"#,
+            r#"{"collection_policy":{"tools":["codex"]}}"#,
+        ] {
+            let mut store = TokonomiStore::open_in_memory()?;
+            TraceCapturer::new().capture_jsonl_file(
+                &mut store,
+                &blobs,
+                &capture,
+                Tool::ClaudeCode,
+                &path,
+                Some("first"),
+                now,
+            )?;
+            for (response, uploaded) in [
+                (restricted, 0),
+                (
+                    r#"{"collection_policy":{"exclude_trace_projects":["first"]}}"#,
+                    1,
+                ),
+            ] {
+                let creds = Credentials {
+                    hub_url: "https://hub.example.com".into(),
+                    machine_id: "m".into(),
+                    machine_secret: "tks_1".into(),
+                };
+                let mut client = HubClient::new(creds, Box::new(TighteningHub(response)), false)?;
+                client.post(AgentEndpoint::Heartbeat, "{}")?;
+                let out = TraceSyncer::new(Instant::now()).drain_once(
+                    &mut store,
+                    &blobs,
+                    &mut client,
+                    &capture,
+                    &SyncPolicy::default(),
+                    false,
+                    now,
+                    &mut |_| {},
+                )?;
+                assert_eq!(out.chunks_uploaded, uploaded);
+                assert_eq!(
+                    store.list_local_unsynced_chunks(1)?.is_empty(),
+                    uploaded == 1
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -266,7 +329,13 @@ mod tests {
             machine_id: "m".into(),
             machine_secret: "tks_1".into(),
         };
-        let mut client = HubClient::new(creds, Box::new(TighteningHub), false)?;
+        let mut client = HubClient::new(
+            creds,
+            Box::new(TighteningHub(
+                r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#,
+            )),
+            false,
+        )?;
         client.post(AgentEndpoint::Heartbeat, "{}")?;
         let out = TraceSyncer::new(Instant::now()).drain_once(
             &mut store,
