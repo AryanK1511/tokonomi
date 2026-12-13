@@ -19,7 +19,7 @@ export const hubKeys = {
     "session-detail",
   ),
   traceSearch: resource<{ query: string } & TraceFilters>("trace-search"),
-  traceSession: resource<{ machineId?: string; sessionId?: string }>(
+  traceSession: resource<{ machineId?: string; sessionId?: string; tool?: string }>(
     "trace-session",
   ),
   machines: resource<never>("machines"),

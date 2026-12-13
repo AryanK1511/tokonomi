@@ -153,6 +153,7 @@ function VirtualizedTranscript({
           return (
             <div key={turn.turn_index} data-index={vItem.index}>
               <Collapsible.Root
+                aria-current={isHighlighted ? "true" : undefined}
                 open={isOpen}
                 onOpenChange={() => toggleTurn(turn.turn_index)}
                 className={cn(
@@ -220,6 +221,7 @@ export function TracesPage() {
   const [selected, setSelected] = useState<{
     machineId: string;
     sessionId: string;
+    tool?: string;
     turnIndex: number | null;
   } | null>(() => {
     const m = searchParams.get("machine");
@@ -243,6 +245,7 @@ export function TracesPage() {
     return {
       machineId: first.machine_id,
       sessionId: first.session_id,
+      tool: first.tool,
       turnIndex: first.turn_index,
     };
   }, [selected, searchQuery.data]);
@@ -381,6 +384,7 @@ export function TracesPage() {
                 const isSelected =
                   effectiveSelected?.machineId === hit.machine_id &&
                   effectiveSelected?.sessionId === hit.session_id &&
+                  effectiveSelected?.tool === hit.tool &&
                   effectiveSelected?.turnIndex === hit.turn_index;
                 return (
                   <button
@@ -390,6 +394,7 @@ export function TracesPage() {
                       setSelected({
                         machineId: hit.machine_id,
                         sessionId: hit.session_id,
+                        tool: hit.tool,
                         turnIndex: hit.turn_index,
                       })
                     }

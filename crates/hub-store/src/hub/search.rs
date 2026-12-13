@@ -7,8 +7,13 @@ use crate::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
 const SEARCH_SQL: &str = "
 SELECT trace_fts.machine_id AS machine_id, trace_fts.tool AS tool, trace_fts.session_id AS session_id,
     trace_fts.source_hash AS source_hash, trace_fts.seq AS seq, trace_fts.kind AS kind, trace_fts.timestamp_us AS timestamp_us,
+    trace_fts.doc_ordinal AS doc_ordinal, coalesce(m.hostname, trace_fts.machine_id) AS hostname,
+    s.project, s.first_event_us,
+    coalesce(s.input_tokens + s.output_tokens + s.thinking_tokens + s.cache_read_tokens +
+        s.cache_write_5m_tokens + s.cache_write_1h_tokens, 0) AS token_count,
     snippet(trace_fts, 0, '', '', '...', 32) AS snippet
 FROM trace_fts
+LEFT JOIN machines m ON m.machine_id = trace_fts.machine_id
 LEFT JOIN sessions s
     ON s.machine_id = trace_fts.machine_id AND s.tool = trace_fts.tool AND s.session_id = trace_fts.session_id
 WHERE trace_fts MATCH ?1
@@ -23,6 +28,16 @@ LIMIT ?8";
 
 #[derive(QueryableByName)]
 struct HitRow {
+    #[diesel(sql_type = BigInt)]
+    doc_ordinal: i64,
+    #[diesel(sql_type = Text)]
+    hostname: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    project: Option<String>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    first_event_us: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    token_count: i64,
     #[diesel(sql_type = Text)]
     machine_id: String,
     #[diesel(sql_type = Text)]
@@ -74,6 +89,12 @@ impl HubStore {
         rows.into_iter()
             .map(|r| {
                 Ok(TraceHit {
+                    doc_ordinal: usize::try_from(r.doc_ordinal)
+                        .map_err(|e| HubStoreError::Database(e.to_string()))?,
+                    hostname: r.hostname,
+                    project: r.project,
+                    first_event_us: r.first_event_us,
+                    token_count: to_u64(r.token_count),
                     tool: parse_tool(&r.tool)?,
                     kind: serde_json::from_value(serde_json::Value::String(r.kind))
                         .map_err(|e| HubStoreError::Database(e.to_string()))?,

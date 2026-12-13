@@ -135,6 +135,11 @@ pub struct SearchFilter {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TraceHit {
+    pub doc_ordinal: usize,
+    pub hostname: String,
+    pub project: Option<String>,
+    pub first_event_us: Option<i64>,
+    pub token_count: u64,
     pub machine_id: String,
     pub tool: Tool,
     pub session_id: String,

@@ -32,9 +32,10 @@ export function searchTraces(
 export function getTraceSession(
   machineId: string,
   sessionId: string,
+  tool?: string,
 ): Promise<TraceSessionResponse> {
   return hubFetch(
-    `/traces/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}`,
+    `/traces/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}${tool ? `?tool=${encodeURIComponent(tool)}` : ""}`,
   );
 }
 
@@ -50,14 +51,15 @@ export function useTraceSearchQuery(query: string, filters: TraceFilters) {
 }
 
 export function useTraceSessionQuery(
-  target: { machineId: string; sessionId: string } | null,
+  target: { machineId: string; sessionId: string; tool?: string } | null,
 ) {
   return useQuery({
     queryKey: hubKeys.traceSession({
       machineId: target?.machineId,
       sessionId: target?.sessionId,
+      tool: target?.tool,
     }),
-    queryFn: () => getTraceSession(target!.machineId, target!.sessionId),
+    queryFn: () => getTraceSession(target!.machineId, target!.sessionId, target!.tool),
     enabled: Boolean(target),
   });
 }
