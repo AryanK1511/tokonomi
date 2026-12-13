@@ -15,7 +15,7 @@ export const hubKeys = {
     "attribution",
   ),
   sessions: resource<SessionFilters>("sessions"),
-  sessionDetail: resource<{ machineId: string; sessionId: string }>(
+  sessionDetail: resource<{ machineId: string; sessionId: string; tool?: string }>(
     "session-detail",
   ),
   traceSearch: resource<{ query: string } & TraceFilters>("trace-search"),

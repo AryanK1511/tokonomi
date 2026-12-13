@@ -25,9 +25,10 @@ export function getSessions(filters: SessionFilters = {}): Promise<SessionsRespo
 export function getSessionDetail(
   machineId: string,
   sessionId: string,
+  tool?: string,
 ): Promise<SessionDetailResponse> {
   return hubFetch(
-    `/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}`,
+    `/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}${tool ? `?tool=${encodeURIComponent(tool)}` : ""}`,
   );
 }
 
@@ -38,10 +39,10 @@ export function useSessionsQuery(filters: SessionFilters) {
   });
 }
 
-export function useSessionDetailQuery(machineId: string, sessionId: string) {
+export function useSessionDetailQuery(machineId: string, sessionId: string, tool?: string) {
   return useQuery({
-    queryKey: hubKeys.sessionDetail({ machineId, sessionId }),
-    queryFn: () => getSessionDetail(machineId, sessionId),
+    queryKey: hubKeys.sessionDetail({ machineId, sessionId, tool }),
+    queryFn: () => getSessionDetail(machineId, sessionId, tool),
     enabled: Boolean(machineId && sessionId),
   });
 }

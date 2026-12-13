@@ -11,7 +11,7 @@ import {
   User,
   Wrench,
 } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMachinesQuery } from "@/api/hub/machines";
 import {
@@ -218,18 +218,11 @@ export function TracesPage() {
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
   const [toolFilter, setToolFilter] = useState("all");
   const [machineFilter, setMachineFilter] = useState("all");
-  const [selected, setSelected] = useState<{
-    machineId: string;
-    sessionId: string;
-    tool?: string;
-    turnIndex: number | null;
-  } | null>(() => {
-    const m = searchParams.get("machine");
-    const s = searchParams.get("session");
-    return m && s ? { machineId: m, sessionId: s, turnIndex: null } : null;
-  });
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
+
+  function clearSelection() {
+    if (machineId && sessionId) setSearchParams({}, { replace: true });
+  }
 
   const machinesQuery = useMachinesQuery();
 
@@ -238,24 +231,38 @@ export function TracesPage() {
     machine_id: machineFilter,
   });
 
-  const effectiveSelected = useMemo(() => {
-    if (selected) return selected;
-    const first = searchQuery.data?.hits[0];
-    if (!first) return null;
-    return {
-      machineId: first.machine_id,
-      sessionId: first.session_id,
-      tool: first.tool,
-      turnIndex: first.turn_index,
-    };
-  }, [selected, searchQuery.data]);
+  const machineId = searchParams.get("machine");
+  const sessionId = searchParams.get("session");
+  const first = searchQuery.data?.hits[0];
+  const effectiveSelected = machineId && sessionId
+    ? {
+        machineId,
+        sessionId,
+        tool: searchParams.get("tool") || undefined,
+        turnIndex: searchParams.has("turn") ? Number(searchParams.get("turn")) : null,
+      }
+    : first && {
+        machineId: first.machine_id,
+        sessionId: first.session_id,
+        tool: first.tool,
+        turnIndex: first.turn_index,
+      };
 
-  const transcriptQuery = useTraceSessionQuery(effectiveSelected);
+  const transcriptQuery = useTraceSessionQuery(effectiveSelected ?? null);
+  const transcript = transcriptQuery.data;
+  const [target, setTarget] = useState<typeof transcript>();
+  const canDelete = transcript?.tool && !transcriptQuery.error &&
+    transcript.machine_id === effectiveSelected?.machineId &&
+    transcript.session_id === effectiveSelected.sessionId &&
+    (!effectiveSelected.tool || transcript.tool === effectiveSelected.tool);
+
+  useEffect(() => {
+    setTarget(undefined);
+  }, [transcript]);
 
   const deleteMutation = useDeleteTracesMutation({
     onSuccess: (res) => {
-      setDeleteDialogOpen(false);
-      setSelected(null);
+      setTarget(undefined);
       setSearchParams({});
       setDeleteNotice(
         `Deleted ${res.deleted_chunks} trace chunks across ${res.deleted_sessions} session(s). Usage events & subscription ROI were preserved.`,
@@ -307,7 +314,7 @@ export function TracesPage() {
           <Input
             aria-label="Search traces"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { clearSelection(); setQuery(e.target.value); }}
             placeholder="Instant FTS5 search across prompts, replies, tool calls (e.g. ETag, FTS5, resolve_asset)…"
             className="h-9 pl-9 font-mono text-xs"
           />
@@ -316,7 +323,7 @@ export function TracesPage() {
         <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5">
           <button
             type="button"
-            onClick={() => setToolFilter("all")}
+            onClick={() => { clearSelection(); setToolFilter("all"); }}
             className={cn(
               "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
               toolFilter === "all"
@@ -330,7 +337,7 @@ export function TracesPage() {
             <button
               key={tool}
               type="button"
-              onClick={() => setToolFilter(tool)}
+              onClick={() => { clearSelection(); setToolFilter(tool); }}
               className={cn(
                 "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
                 toolFilter === tool
@@ -346,7 +353,7 @@ export function TracesPage() {
         <select
           aria-label="Filter traces by machine"
           value={machineFilter}
-          onChange={(e) => setMachineFilter(e.target.value)}
+          onChange={(e) => { clearSelection(); setMachineFilter(e.target.value); }}
           className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 font-mono text-xs text-[var(--text-primary)]"
         >
           <option value="all">All Machines</option>
@@ -384,18 +391,18 @@ export function TracesPage() {
                 const isSelected =
                   effectiveSelected?.machineId === hit.machine_id &&
                   effectiveSelected?.sessionId === hit.session_id &&
-                  effectiveSelected?.tool === hit.tool &&
+                  effectiveSelected.tool === hit.tool &&
                   effectiveSelected?.turnIndex === hit.turn_index;
                 return (
                   <button
                     key={hit.hit_id}
                     type="button"
                     onClick={() =>
-                      setSelected({
-                        machineId: hit.machine_id,
-                        sessionId: hit.session_id,
+                      setSearchParams({
+                        machine: hit.machine_id,
+                        session: hit.session_id,
                         tool: hit.tool,
-                        turnIndex: hit.turn_index,
+                        turn: String(hit.turn_index),
                       })
                     }
                     className={cn(
@@ -454,11 +461,11 @@ export function TracesPage() {
               </div>
             )}
 
-            {effectiveSelected && transcriptQuery.data && (
+            {canDelete && (
               <Button
                 variant="danger"
                 size="sm"
-                onClick={() => setDeleteDialogOpen(true)}
+                onClick={() => setTarget(transcript)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Delete Trace
@@ -490,8 +497,8 @@ export function TracesPage() {
       </div>
 
       <Modal
-        open={deleteDialogOpen}
-        onOpenChange={setDeleteDialogOpen}
+        open={Boolean(canDelete && target === transcript)}
+        onOpenChange={(open) => { if (!open) setTarget(undefined); }}
         title="Delete Trace Transcript?"
         description="This permanently removes archived trace chunks and FTS5 index rows for this session."
       >
@@ -501,24 +508,25 @@ export function TracesPage() {
             <strong>never</strong> deleted by trace removal.
           </div>
 
-          {effectiveSelected && (
+          {target && (
             <div className="font-mono text-[11px] text-[var(--text-secondary)]">
-              Target: {effectiveSelected.machineId} / {effectiveSelected.sessionId}
+              Target: {target.machine_id} / {target.tool} / {target.session_id}
             </div>
           )}
 
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setDeleteDialogOpen(false)}>
+            <Button variant="secondary" onClick={() => setTarget(undefined)}>
               Cancel
             </Button>
             <Button
               variant="danger"
               disabled={deleteMutation.isPending}
               onClick={() => {
-                if (!effectiveSelected) return;
+                if (!canDelete || !target || target !== transcript) return;
                 deleteMutation.mutate({
-                  machine_id: effectiveSelected.machineId,
-                  session_id: effectiveSelected.sessionId,
+                  machine_id: target.machine_id,
+                  tool: target.tool,
+                  session_id: target.session_id,
                 });
               }}
             >

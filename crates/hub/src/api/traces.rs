@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use axum::Json;
@@ -6,7 +7,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::Tool;
-use tokonomi_hub_store::{SEARCH_LIMIT_CAP, SearchFilter, TraceDeletion, TranscriptTurnKind};
+use tokonomi_hub_store::{
+    SEARCH_LIMIT_CAP, SearchFilter, SessionRollup, TraceDeletion, TranscriptTurnKind,
+};
 use ts_rs::TS;
 
 use super::sessions::OptionalToolQuery;
@@ -118,10 +121,36 @@ pub(crate) async fn trace_search_route(
             Ok(h) => h,
             Err(err) => return error_response(&store_err(err)),
         };
+    let hostnames: BTreeMap<String, String> = match state.store.list_machine_records() {
+        Ok(recs) => recs
+            .into_iter()
+            .map(|r| (r.machine_id, r.hostname))
+            .collect(),
+        Err(err) => return error_response(&store_err(err)),
+    };
+    let sessions_map: BTreeMap<(String, Tool, String), SessionRollup> =
+        match state.store.list_sessions(None) {
+            Ok(list) => list
+                .into_iter()
+                .map(|s| ((s.machine_id.clone(), s.tool, s.session_id.clone()), s))
+                .collect(),
+            Err(err) => return error_response(&store_err(err)),
+        };
+
     let dto_hits: Vec<TraceSearchHitDto> = hits
         .into_iter()
         .map(|(hit, turn_index, model)| {
-            let ts = hit.timestamp_us.or(hit.first_event_us).map(format_ts_us);
+            let host = hostnames
+                .get(&hit.machine_id)
+                .cloned()
+                .unwrap_or_else(|| hit.machine_id.clone());
+            let sess =
+                sessions_map.get(&(hit.machine_id.clone(), hit.tool, hit.session_id.clone()));
+            let project = sess.and_then(|s| s.project.clone());
+            let ts = hit
+                .timestamp_us
+                .or_else(|| sess.map(|s| s.first_event_us))
+                .map(format_ts_us);
             TraceSearchHitDto {
                 hit_id: format!(
                     "{}::{}::{}::{}::{}",
@@ -132,10 +161,10 @@ pub(crate) async fn trace_search_route(
                     hit.doc_ordinal
                 ),
                 machine_id: hit.machine_id,
-                machine_hostname: hit.hostname,
+                machine_hostname: host,
                 session_id: hit.session_id,
                 tool: hit.tool,
-                project: hit.project,
+                project,
                 model: model.unwrap_or_default(),
                 source_hash: hit.source_hash,
                 seq: hit.seq,
@@ -143,7 +172,7 @@ pub(crate) async fn trace_search_route(
                 turn_index,
                 role: doc_kind_to_role(hit.kind),
                 snippet: hit.snippet,
-                token_count: hit.token_count,
+                token_count: sess.map_or(0, |s| s.tokens.total()),
             }
         })
         .collect();
