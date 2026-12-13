@@ -1,0 +1,204 @@
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::json;
+use tokonomi_core::config::CollectionPolicy;
+use tokonomi_core::model::UsageEvent;
+use tokonomi_hub_store::ChunkUpload;
+
+use crate::api::{format_ts_us, is_project_excluded};
+use crate::auth::authenticated;
+use crate::sse::HubStreamEvent;
+use crate::{HubError, HubState, error_response, store_err};
+
+impl HubState {
+    fn store_events(&self, machine_id: &str, events: &[UsageEvent]) -> Result<(), HubError> {
+        self.store
+            .ingest_events(machine_id, events)
+            .map(|_| ())
+            .map_err(store_err)
+    }
+}
+
+fn policy_response(policy: &CollectionPolicy) -> Response {
+    (StatusCode::OK, Json(json!({ "collection_policy": policy }))).into_response()
+}
+
+#[derive(Default, Deserialize)]
+struct HeartbeatRequest {
+    os: Option<String>,
+    arch: Option<String>,
+    agent_version: Option<String>,
+}
+
+pub(super) async fn heartbeat_route(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let machine_id = match authenticated(&state, &headers) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        HeartbeatRequest::default()
+    } else {
+        match serde_json::from_slice::<HeartbeatRequest>(&body) {
+            Ok(req) => req,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let now = state.clock.now_us();
+    if let Err(err) = state.store.record_machine_seen(
+        &machine_id,
+        now,
+        req.os.as_deref(),
+        req.arch.as_deref(),
+        req.agent_version.as_deref(),
+    ) {
+        return error_response(&store_err(err));
+    }
+    state.events.send(HubStreamEvent::machine_heartbeat(
+        format_ts_us(now),
+        machine_id.clone(),
+    ));
+    policy_response(&state.collection_policy(&machine_id))
+}
+
+#[derive(Deserialize)]
+struct IngestRequest {
+    #[serde(default)]
+    events: Vec<UsageEvent>,
+}
+
+pub(super) async fn ingest_route(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let machine_id = match authenticated(&state, &headers) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let request: IngestRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let now = state.clock.now_us();
+    if let Err(err) = state
+        .store
+        .record_machine_seen(&machine_id, now, None, None, None)
+    {
+        return error_response(&store_err(err));
+    }
+    let policy = state.collection_policy(&machine_id);
+    let allowed: Vec<UsageEvent> = request
+        .events
+        .into_iter()
+        .filter(|e| {
+            policy.allows_tool(e.tool)
+                && !is_project_excluded(e.project.as_deref(), &policy.exclude_projects)
+        })
+        .collect();
+    match state.store_events(&machine_id, &allowed) {
+        Ok(()) => {
+            if !allowed.is_empty() {
+                state.events.send(HubStreamEvent::usage_updated(
+                    format_ts_us(now),
+                    machine_id,
+                    u64::try_from(allowed.len()).unwrap_or(u64::MAX),
+                ));
+            }
+            policy_response(&policy)
+        }
+        Err(err) => error_response(&err),
+    }
+}
+
+const TRACE_PARSER_VERSION: i64 = 1;
+
+fn chunk_upload(machine_id: &str, headers: &HeaderMap, body: Bytes) -> Option<ChunkUpload> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let sha256 = header("x-tokonomi-sha256")?;
+    let source_hash = header("x-tokonomi-source-hash")?;
+    let is_hex64 = |v: &str| {
+        v.len() == 64
+            && v.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    if !is_hex64(sha256) || !is_hex64(source_hash) {
+        return None;
+    }
+    Some(ChunkUpload {
+        machine_id: machine_id.to_owned(),
+        tool: header("x-tokonomi-tool")?.parse().ok()?,
+        session_id: header("x-tokonomi-session-id")?.to_owned(),
+        source_hash: source_hash.to_owned(),
+        seq: header("x-tokonomi-seq")?.parse().ok()?,
+        sha256: sha256.to_owned(),
+        parser_version: TRACE_PARSER_VERSION,
+        compressed: body.to_vec(),
+    })
+}
+
+pub(super) async fn trace_chunks_route(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let machine_id = match authenticated(&state, &headers) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let now = state.clock.now_us();
+    if let Err(err) = state
+        .store
+        .record_machine_seen(&machine_id, now, None, None, None)
+    {
+        return error_response(&store_err(err));
+    }
+    let policy = state.collection_policy(&machine_id);
+    if !policy.traces {
+        return policy_response(&policy);
+    }
+    let Some(upload) = chunk_upload(&machine_id, &headers, body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing or malformed trace chunk headers" })),
+        )
+            .into_response();
+    };
+    if !policy.allows_tool(upload.tool) {
+        return policy_response(&policy);
+    }
+    match state.store.put_trace_chunk(state.blobs.as_ref(), &upload) {
+        Ok(outcome) if outcome.http_status() == 200 => policy_response(&policy),
+        Ok(outcome) => (
+            StatusCode::from_u16(outcome.http_status()).unwrap_or(StatusCode::BAD_REQUEST),
+            Json(json!({ "error": format!("{outcome:?}") })),
+        )
+            .into_response(),
+        Err(err) => error_response(&store_err(err)),
+    }
+}
