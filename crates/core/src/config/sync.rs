@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::Tool;
+use crate::model::{Tool, sha256_hex};
 
 use super::policy::{ALL_TOOLS, CollectionPolicy, RedactionPolicy, matches_any_pattern};
 
@@ -62,7 +62,6 @@ pub struct EffectiveSyncFilter {
     pub exclude_projects: Vec<String>,
     pub exclude_trace_projects: Vec<String>,
     pub remote_redaction: RedactionPolicy,
-    pub needs_re_redaction: bool,
 }
 
 impl EffectiveSyncFilter {
@@ -81,13 +80,26 @@ impl EffectiveSyncFilter {
     }
 }
 
-fn redaction_is_stricter(remote: &RedactionPolicy, local: &RedactionPolicy) -> bool {
-    remote.enabled
-        && (!local.enabled
-            || remote
-                .extra_patterns
+impl RedactionPolicy {
+    pub fn capture_pattern_hashes(&self) -> Option<String> {
+        self.enabled.then(|| {
+            self.extra_patterns
                 .iter()
-                .any(|p| !local.extra_patterns.contains(p)))
+                .map(|p| sha256_hex(p.as_bytes()))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    }
+
+    pub fn requires_redaction(&self, captured: Option<&str>) -> bool {
+        self.enabled
+            && captured.is_none_or(|hashes| {
+                self.extra_patterns.iter().any(|pattern| {
+                    let hash = sha256_hex(pattern.as_bytes());
+                    !hashes.split(',').any(|stored| stored == hash)
+                })
+            })
+    }
 }
 
 pub fn resolve_effective_sync_filter(
@@ -116,6 +128,5 @@ pub fn resolve_effective_sync_filter(
             &remote.exclude_trace_projects,
         ),
         remote_redaction: remote.redaction.clone(),
-        needs_re_redaction: redaction_is_stricter(&remote.redaction, &capture.redaction),
     }
 }

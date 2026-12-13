@@ -5,7 +5,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use super::machines::ensure_local_machine;
-use super::schema::{MIGRATIONS_TABLE_SQL, UNIFIED_SCHEMA_SQL, UNIFIED_SCHEMA_VERSION};
+use super::schema::{
+    CAPTURE_REDACTION_VERSION, MIGRATIONS_TABLE_SQL, UNIFIED_SCHEMA_SQL, UNIFIED_SCHEMA_VERSION,
+};
 use crate::error::StoreError;
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
@@ -40,7 +42,9 @@ fn migrate(conn: &mut Connection) -> Result<String, StoreError> {
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        if let Some(newer) = applied.iter().find(|v| v.as_str() > UNIFIED_SCHEMA_VERSION) {
+        if let Some(newer) = applied.iter().find(|v| {
+            v.as_str() != CAPTURE_REDACTION_VERSION && v.as_str() > UNIFIED_SCHEMA_VERSION
+        }) {
             return Err(StoreError::NewerSchema(newer.clone()));
         }
         if let Some(older) = applied.iter().find(|v| v.as_str() < UNIFIED_SCHEMA_VERSION) {
@@ -51,6 +55,13 @@ fn migrate(conn: &mut Connection) -> Result<String, StoreError> {
             tx.execute(
                 "INSERT INTO __diesel_schema_migrations (version) VALUES (?1)",
                 [UNIFIED_SCHEMA_VERSION],
+            )?;
+        }
+        if !applied.iter().any(|v| v == CAPTURE_REDACTION_VERSION) {
+            tx.execute_batch("ALTER TABLE trace_chunks ADD COLUMN capture_pattern_hashes TEXT")?;
+            tx.execute(
+                "INSERT INTO __diesel_schema_migrations (version) VALUES (?1)",
+                [CAPTURE_REDACTION_VERSION],
             )?;
         }
         let local_id = ensure_local_machine(&tx)?;
@@ -160,6 +171,35 @@ mod tests {
 
     fn now_us() -> i64 {
         jiff::Timestamp::now().as_microsecond()
+    }
+
+    // Covers: R-LFT-1, R-LFT-17
+    #[test]
+    fn migrates_existing_chunks_once_without_assuming_redaction() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy.db");
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(MIGRATIONS_TABLE_SQL)?;
+        conn.execute_batch(UNIFIED_SCHEMA_SQL)?;
+        conn.execute(
+            "INSERT INTO __diesel_schema_migrations (version) VALUES (?1)",
+            [UNIFIED_SCHEMA_VERSION],
+        )?;
+        let id = ensure_local_machine(&conn)?;
+        conn.execute("INSERT INTO trace_chunks
+            (machine_id, tool, session_id, source_hash, seq, sha256, blob_key, compressed_bytes, parser_version)
+            VALUES (?1, ?2, 'session', 'source', 0, 'hash', 'key', 42, 1)",
+            [&id, tokonomi_core::model::Tool::ClaudeCode.as_str()])?;
+        drop(conn);
+        for _ in 0..2 {
+            let store = TokonomiStore::open(&path)?;
+            let chunks = store.list_local_unsynced_chunks(1)?;
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks[0].machine_id, id);
+            assert_eq!(chunks[0].capture_pattern_hashes, None);
+            assert!(tokonomi_core::config::RedactionPolicy::default().requires_redaction(None));
+        }
+        Ok(())
     }
 
     #[test]
