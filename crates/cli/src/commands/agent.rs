@@ -261,6 +261,19 @@ impl AgentRunContext {
         }
     }
 
+    fn handle_watch_event(&mut self, reason: RescanReason) -> bool {
+        let refreshed = self.reload_config(&reason);
+        let pass = if refreshed && matches!(reason, RescanReason::FsEvents(_)) {
+            RescanReason::Periodic
+        } else {
+            reason
+        };
+        if let Err(err) = self.handle_reason(&pass) {
+            eprintln!("warning: scan pass failed: {err}");
+        }
+        refreshed
+    }
+
     fn handle_reason(&mut self, reason: &RescanReason) -> Result<u64, CliError> {
         if self.client.as_ref().is_some_and(|c| c.policy().is_none()) {
             self.sync_events();
@@ -331,15 +344,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         .map_err(|e| CliError::Args(e.to_string()))?;
     let report = watcher
         .run_with_reload(&shutdown, |reason| {
-            let refreshed = ctx.reload_config(&reason);
-            let pass = if refreshed && matches!(reason, RescanReason::FsEvents(_)) {
-                RescanReason::Periodic
-            } else {
-                reason
-            };
-            if let Err(err) = ctx.handle_reason(&pass) {
-                eprintln!("warning: scan pass failed: {err}");
-            }
+            let refreshed = ctx.handle_watch_event(reason);
             refreshed.then(|| (ctx.sources.clone(), ctx.config.active().watcher))
         })
         .map_err(|e| CliError::Args(e.to_string()))?;
@@ -630,8 +635,17 @@ mod tests {
         assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&a));
         assert!(!ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
 
+        std::fs::create_dir(&b)?;
+        let log = b.join("session.jsonl");
+        std::fs::write(&log, "{}\n")?;
+        std::fs::File::open(&log)?.set_modified(std::time::UNIX_EPOCH)?;
         write(&b)?;
-        assert!(ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
+        assert!(ctx.handle_watch_event(RescanReason::FsEvents(vec![config_path.clone()])));
+        assert!(
+            ctx.store
+                .get_trace_cursor(&log.to_string_lossy())?
+                .is_some_and(|cursor| cursor.next_seq == 1)
+        );
         assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
 
         std::fs::write(&config_path, "{ not json")?;
@@ -711,10 +725,10 @@ mod tests {
             std::fs::File::open(path)?.set_modified(std::time::UNIX_EPOCH)?;
         }
         assert_eq!(ctx.handle_reason(&RescanReason::FsEvents(Vec::new()))?, 0);
-        ctx.handle_reason(&RescanReason::FsEvents(vec![
+        assert!(!ctx.handle_watch_event(RescanReason::FsEvents(vec![
             changed.clone(),
-            changed.clone(),
-        ]))?;
+            changed.clone()
+        ])));
         assert!(
             ctx.store
                 .get_trace_cursor(&changed.to_string_lossy())?

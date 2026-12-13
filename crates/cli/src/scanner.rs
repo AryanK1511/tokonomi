@@ -303,6 +303,7 @@ mod tests {
         };
         let mut resumed = TokonomiStore::open_in_memory()?;
         let mut full = TokonomiStore::open_in_memory()?;
+        let mut incremental = TokonomiStore::open_in_memory()?;
         for (tool, prefix, record) in [
             (
                 "claude",
@@ -322,12 +323,25 @@ mod tests {
             write!(file, "{prefix}\n{record}")?;
             assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 0);
             writeln!(file)?;
+            let mut seen = Vec::new();
+            let stats = scan_paths_with(
+                &mut incremental,
+                &sources,
+                std::slice::from_ref(&path),
+                &mut |event| seen.push(event.tool),
+            )?;
+            assert_eq!(stats.events_upserted, 1);
+            assert_eq!(seen.len(), 1);
             let (_, tail) = read_jsonl_tail(&resumed, &path)?.unwrap();
             assert_eq!(tail, format!("{record}\n").as_bytes());
             assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 1);
             assert_eq!(scan_sources(&mut resumed, &sources)?.files_scanned, 0);
         }
         assert_eq!(scan_sources(&mut full, &sources)?.events_upserted, 2);
+        assert_eq!(
+            incremental.list_local_unsynced_events(10)?,
+            full.list_local_unsynced_events(10)?
+        );
         assert_eq!(
             resumed.list_local_unsynced_events(10)?,
             full.list_local_unsynced_events(10)?
