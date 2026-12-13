@@ -1,0 +1,150 @@
+use std::fmt;
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use tokonomi_core::config::default_tokonomi_config_json;
+use tokonomi_core::pricing::{PriceCatalog, bundled_price_catalog};
+use tokonomi_hub_store::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
+use tokonomi_store::unified::TokonomiStore;
+
+use crate::config::{ConfigState, parse_config};
+use crate::sse::{DEFAULT_SSE_PING_INTERVAL, EventBroadcaster};
+use crate::{AuditWriter, Clock, HubError, store_err};
+
+#[derive(Clone)]
+pub struct HubState {
+    pub(crate) store: Arc<HubStore>,
+    pub(crate) blobs: Arc<dyn ChunkBlobStore>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(super) audit: AuditWriter,
+    pub(super) config: Arc<Mutex<ConfigState>>,
+    price_catalog: Arc<RwLock<PriceCatalog>>,
+    pub(crate) events: EventBroadcaster,
+    pub(crate) sse_ping_interval: Duration,
+    pub(crate) local_machine_id: String,
+    pub(super) data_version: Arc<Mutex<Option<i64>>>,
+}
+
+impl fmt::Debug for HubState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HubState")
+            .field("clock", &self.clock)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HubState {
+    pub fn open(
+        db_path: &Path,
+        clock: Arc<dyn Clock>,
+        audit: AuditWriter,
+    ) -> Result<Self, HubError> {
+        let store = HubStore::open(db_path).map_err(store_err)?;
+        let local_machine_id = TokonomiStore::open(db_path)
+            .and_then(|store| store.local_machine_id())
+            .map_err(store_err)?;
+        let data_dir = db_path.parent().unwrap_or(Path::new("."));
+        let (active, active_value) =
+            parse_config(&default_tokonomi_config_json()).map_err(store_err)?;
+        let data_version = store.data_version().map_err(store_err)?;
+        Ok(Self {
+            store: Arc::new(store),
+            blobs: Arc::new(LocalFsBlobStore::new(data_dir)),
+            clock,
+            audit,
+            config: Arc::new(Mutex::new(ConfigState {
+                path: None,
+                active,
+                active_value,
+                revision: None,
+                disk_digest: None,
+                error: None,
+            })),
+            price_catalog: Arc::new(RwLock::new(bundled_price_catalog())),
+            events: EventBroadcaster::new(),
+            sse_ping_interval: DEFAULT_SSE_PING_INTERVAL,
+            local_machine_id,
+            data_version: Arc::new(Mutex::new(Some(data_version))),
+        })
+    }
+
+    pub fn with_price_catalog(self, catalog: PriceCatalog) -> Self {
+        self.set_price_catalog(catalog);
+        self
+    }
+
+    pub fn local_machine_id(&self) -> &str {
+        &self.local_machine_id
+    }
+
+    pub fn update_local_machine_seen(
+        &self,
+        hostname: &str,
+        os: &str,
+        arch: &str,
+        agent_version: &str,
+        now_us: i64,
+    ) -> Result<(), HubError> {
+        self.store.update_local_machine_seen(
+            &self.local_machine_id,
+            hostname,
+            os,
+            arch,
+            agent_version,
+            now_us,
+        )?;
+        Ok(())
+    }
+
+    pub fn set_price_catalog(&self, catalog: PriceCatalog) {
+        match self.price_catalog.write() {
+            Ok(mut guard) => *guard = catalog,
+            Err(poisoned) => *poisoned.into_inner() = catalog,
+        }
+    }
+
+    pub fn price_catalog(&self) -> PriceCatalog {
+        match self.price_catalog.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn with_sse_ping_interval(mut self, interval: Duration) -> Self {
+        self.sse_ping_interval = interval;
+        self
+    }
+
+    pub fn store(&self) -> &HubStore {
+        &self.store
+    }
+
+    pub fn list_machines(&self) -> Result<Vec<MachineInfo>, HubError> {
+        self.store.list_machines().map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SystemClock;
+
+    fn audit() -> AuditWriter {
+        Arc::new(Mutex::new(Vec::<u8>::new()))
+    }
+
+    #[test]
+    fn debug_output_names_state_without_connection_details() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            Arc::new(SystemClock),
+            audit(),
+        )
+        .unwrap();
+        let debug = format!("{state:?}");
+        assert!(debug.starts_with("HubState"), "{debug}");
+        assert!(debug.contains("SystemClock"), "{debug}");
+    }
+}
