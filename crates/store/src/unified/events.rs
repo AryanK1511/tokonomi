@@ -223,6 +223,44 @@ impl TokonomiStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn acknowledge_local_events(
+        &mut self,
+        sent: &[UsageEvent],
+        synced_at: Timestamp,
+    ) -> Result<u64, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut update = tx.prepare(
+            "UPDATE usage_events SET synced_at = ?3
+             WHERE machine_id = ?1 AND event_id = ?2 AND synced_at IS NULL
+               AND input_tokens = ?4 AND output_tokens = ?5 AND thinking_tokens = ?6
+               AND cache_read_tokens = ?7 AND cache_write_5m_tokens = ?8
+               AND cache_write_1h_tokens = ?9",
+        )?;
+        let mut acknowledged = 0;
+        for event in sent {
+            let t = &event.tokens;
+            if update.execute(params![
+                self.local_machine_id,
+                event.event_id,
+                synced_at.as_second(),
+                to_i64(t.input_tokens),
+                to_i64(t.output_tokens),
+                to_i64(t.thinking_tokens),
+                to_i64(t.cache_read_tokens),
+                to_i64(t.cache_write_5m_tokens),
+                to_i64(t.cache_write_1h_tokens),
+            ])? == 1
+            {
+                acknowledged += 1;
+            }
+        }
+        drop(update);
+        tx.commit()?;
+        Ok(acknowledged)
+    }
+
     pub fn mark_local_events_synced(
         &mut self,
         event_ids: &[String],
