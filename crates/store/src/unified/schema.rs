@@ -4,6 +4,7 @@ use rusqlite::Row;
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::num::to_u64;
 
+pub(super) const CAPTURE_REDACTION_VERSION: &str = "20261213000001";
 pub const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
 
 pub(super) const MIGRATIONS_TABLE_SQL: &str = "

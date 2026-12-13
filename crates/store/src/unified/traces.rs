@@ -1,5 +1,6 @@
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 use tokonomi_core::blob::ChunkBlobStore;
+use tokonomi_core::config::RedactionPolicy;
 use tokonomi_core::model::Tool;
 
 use super::connection::TokonomiStore;
@@ -9,7 +10,7 @@ use crate::error::StoreError;
 use tokonomi_core::num::{to_i64, to_u64};
 
 const CHUNK_COLUMNS: &str = "machine_id, tool, session_id, source_hash, seq, sha256, blob_key, \
-    compressed_bytes, parser_version, captured_at_us, project, synced_at_us, indexed_at_us";
+    compressed_bytes, parser_version, captured_at_us, project, synced_at_us, indexed_at_us, capture_pattern_hashes";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NewLocalTraceChunk {
@@ -40,6 +41,8 @@ pub struct LocalTraceChunkRecord {
     pub project: Option<String>,
     pub synced_at_us: Option<i64>,
     pub indexed_at_us: Option<i64>,
+    /// NULL for disabled or unknown redaction, empty for built-ins alone.
+    pub capture_pattern_hashes: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -68,6 +71,7 @@ fn row_to_chunk(row: &Row<'_>) -> rusqlite::Result<LocalTraceChunkRecord> {
         project: row.get(10)?,
         synced_at_us: row.get(11)?,
         indexed_at_us: row.get(12)?,
+        capture_pattern_hashes: row.get(13)?,
     })
 }
 
@@ -76,12 +80,13 @@ impl TokonomiStore {
         conn: &Connection,
         machine_id: &str,
         chunk: &NewLocalTraceChunk,
+        hashes: Option<&str>,
     ) -> rusqlite::Result<()> {
         conn.execute(
             "INSERT INTO trace_chunks (machine_id, tool, session_id, source_hash, seq, sha256,
                 blob_key, compressed_bytes, parser_version, captured_at_us, project,
-                synced_at_us, indexed_at_us)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL)
+                synced_at_us, indexed_at_us, capture_pattern_hashes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12)
              ON CONFLICT (machine_id, tool, source_hash, seq) DO NOTHING",
             params![
                 machine_id,
@@ -95,6 +100,7 @@ impl TokonomiStore {
                 chunk.parser_version,
                 chunk.captured_at_us,
                 chunk.project,
+                hashes,
             ],
         )?;
         Ok(())
@@ -105,11 +111,21 @@ impl TokonomiStore {
         cursor: &TraceCursor,
         chunks: &[NewLocalTraceChunk],
     ) -> Result<(), StoreError> {
+        self.commit_local_trace_batch_with_policy(cursor, chunks, None)
+    }
+
+    pub fn commit_local_trace_batch_with_policy(
+        &mut self,
+        cursor: &TraceCursor,
+        chunks: &[NewLocalTraceChunk],
+        policy: Option<&RedactionPolicy>,
+    ) -> Result<(), StoreError> {
+        let hashes = policy.and_then(RedactionPolicy::capture_pattern_hashes);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for chunk in chunks {
-            Self::insert_chunk(&tx, &self.local_machine_id, chunk)?;
+            Self::insert_chunk(&tx, &self.local_machine_id, chunk, hashes.as_deref())?;
         }
         Self::upsert_trace_cursor(&tx, cursor)?;
         tx.commit()?;
@@ -121,7 +137,7 @@ impl TokonomiStore {
         machine_id: &str,
         chunk: &NewLocalTraceChunk,
     ) -> Result<(), StoreError> {
-        Self::insert_chunk(&self.conn, machine_id, chunk)?;
+        Self::insert_chunk(&self.conn, machine_id, chunk, None)?;
         Ok(())
     }
 

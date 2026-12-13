@@ -62,7 +62,10 @@ fn prepare_upload(
             chunk.blob_key
         )));
     }
-    if !filter.needs_re_redaction {
+    if !filter
+        .remote_redaction
+        .requires_redaction(chunk.capture_pattern_hashes.as_deref())
+    {
         return Ok(Upload::Bytes {
             body: stored,
             sha256: chunk.sha256.clone(),
@@ -207,6 +210,68 @@ mod tests {
     use crate::auth::{AgentEndpoint, Credentials, HubResponse, HubTransport};
     use crate::capture::capturer::TraceCapturer;
     use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
+
+    // Covers: R-LFT-17
+    #[test]
+    fn upload_uses_each_archived_policy_after_restart() -> Result<(), Box<dyn std::error::Error>> {
+        use tokonomi_core::config::CollectionPolicy;
+
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("tokonomi.sqlite");
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open(&db)?;
+        let mut capture = CapturePolicy::default();
+        let mut now = Timestamp::now();
+        for (name, enabled, patterns) in [
+            ("off", false, vec![]),
+            ("old", true, vec!["old42"]),
+            ("same", true, vec!["ticket42"]),
+            ("more", true, vec!["ticket42", "old42"]),
+        ] {
+            capture.redaction.enabled = enabled;
+            capture.redaction.extra_patterns = patterns.into_iter().map(String::from).collect();
+            now += jiff::SignedDuration::from_hours(1);
+            let path = dir.path().join(format!("{name}.jsonl"));
+            std::fs::write(&path, "sk-example ticket42\n")?;
+            TraceCapturer::new().capture_jsonl_file(
+                &mut store,
+                &blobs,
+                &capture,
+                Tool::ClaudeCode,
+                &path,
+                None,
+                now,
+            )?;
+        }
+        drop(store);
+        let mut store = TokonomiStore::open(&db)?;
+        let mut remote = CollectionPolicy::default();
+        remote.redaction.extra_patterns.push("ticket42".into());
+        let filter = resolve_effective_sync_filter(&capture, &SyncPolicy::default(), &remote);
+        let chunks = store.list_local_unsynced_chunks(10)?;
+        assert_eq!(chunks.len(), 4);
+        for chunk in &chunks {
+            let stored = blobs.get(&chunk.blob_key)?.ok_or("missing blob")?;
+            let sufficient = matches!(chunk.session_id.as_str(), "same" | "more");
+            let hashes = chunk.capture_pattern_hashes.as_deref();
+            assert!(!hashes.unwrap_or_default().contains("ticket42"));
+            assert_eq!(remote.redaction.requires_redaction(hashes), !sufficient);
+            for _ in 0..2 {
+                let Upload::Bytes { body, sha256 } = prepare_upload(&blobs, chunk, &filter)? else {
+                    return Err("unexpected skip".into());
+                };
+                assert_eq!(decode_chunk(&body)?, b"[REDACTED] [REDACTED]\n");
+                assert_eq!(sha256, sha256_hex(&body));
+                assert_eq!(body == stored, sufficient);
+                assert_eq!(sha256 == chunk.sha256, sufficient);
+            }
+            assert_eq!(blobs.get(&chunk.blob_key)?, Some(stored));
+            store.mark_local_chunk_synced(chunk.tool, &chunk.source_hash, chunk.seq, 1)?;
+        }
+        store.reset_local_sync_state()?;
+        assert_eq!(store.list_local_unsynced_chunks(10)?, chunks);
+        Ok(())
+    }
 
     struct TighteningHub(&'static str);
 
