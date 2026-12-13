@@ -60,9 +60,6 @@ impl Scanner<'_> {
 
 fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
     let mut results = Vec::new();
-    if root.is_symlink() {
-        return results;
-    }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -173,7 +170,7 @@ pub(crate) fn source_files(
                 .any(|c| c == std::path::Component::ParentDir)
                 || path
                     .ancestors()
-                    .take_while(|p| p.starts_with(root))
+                    .take_while(|p| *p != root)
                     .any(Path::is_symlink)
             {
                 continue;
@@ -245,14 +242,7 @@ mod tests {
             std::fs::write(path, "{}")?;
         }
         paths.push(root.join("missing.jsonl"));
-        #[cfg(unix)]
-        {
-            let link = root.join("link.jsonl");
-            std::os::unix::fs::symlink(&outside, &link)?;
-            let linked_dir = root.join("link");
-            std::os::unix::fs::symlink(tmp.path(), &linked_dir)?;
-            paths.extend([link, linked_dir.join("disabled.jsonl")]);
-        }
+        paths.push(root.join("../disabled.jsonl"));
         let sources = SourcesConfig {
             codex_sessions_dirs: vec![root],
             ..SourcesConfig::default()
@@ -261,6 +251,44 @@ mod tests {
             source_files(&sources, Some(&paths)),
             vec![(Tool::Codex, active)]
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_symlink_root_allows_only_real_descendants() -> std::io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let target = tmp.path().join("drive/sessions");
+        std::fs::create_dir_all(&target)?;
+        let root = tmp.path().join("sessions");
+        symlink(&target, &root)?;
+        let active = root.join("active.jsonl");
+        let outside = tmp.path().join("drive/outside.jsonl");
+        std::fs::write(&active, "{}")?;
+        std::fs::write(&outside, "{}")?;
+        let link = root.join("link.jsonl");
+        let linked_dir = root.join("linked");
+        symlink(&outside, &link)?;
+        symlink(tmp.path().join("drive"), &linked_dir)?;
+        let sources = SourcesConfig {
+            codex_sessions_dirs: vec![root.clone()],
+            ..SourcesConfig::default()
+        };
+        let expected = vec![(Tool::Codex, active.clone())];
+        assert_eq!(source_files(&sources, None), expected);
+        assert_eq!(
+            source_files(&sources, Some(std::slice::from_ref(&root))),
+            expected
+        );
+        let paths = [
+            active,
+            link,
+            linked_dir.join("outside.jsonl"),
+            linked_dir,
+            root.join("../outside.jsonl"),
+        ];
+        assert_eq!(source_files(&sources, Some(&paths)), expected);
         Ok(())
     }
 
