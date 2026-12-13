@@ -83,6 +83,46 @@ describe("Tokonomi Hub Web UI pages", () => {
     expect(screen.getByText("Codebase Explorer (read-only)")).toBeInTheDocument();
   });
 
+  it.each(["codex", "legacy", "search"])("scopes shared session IDs via %s links", async (route) => {
+    const user = userEvent.setup();
+    const fetch = vi.fn(hubFetchMock);
+    vi.stubGlobal("fetch", fetch);
+    const claude = hubFixture.sessions[0];
+    const codex = { ...claude, tool: "codex" as const };
+    hubFixture.sessions.push(codex);
+    const { machine_id, session_id } = claude;
+    hubFixture.transcripts[`${machine_id}::codex::${session_id}`] = [
+      { ...hubFixture.transcripts[`${machine_id}::claude_code::${session_id}`][0], content: "Codex only" },
+    ];
+    const path = `${machine_id}/${session_id}`;
+    const tool = route === "legacy" ? "claude_code" : "codex";
+    if (route === "legacy") {
+      renderAppAt(`/traces?machine=${machine_id}&session=${session_id}`);
+    } else if (route === "search") {
+      renderAppAt("/traces");
+      await screen.findByRole("button", { name: "Delete Trace" });
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/traces/sessions/${path}?tool=claude_code`, expect.anything());
+      await user.click(screen.getByText("Codex only"));
+    } else {
+      renderAppAt("/sessions");
+      const links = await screen.findAllByRole("link", { name: session_id });
+      await user.click(links.find((link) => link.getAttribute("href")?.endsWith("?tool=codex"))!);
+      await user.click(await screen.findByText("Inspect Transcript"));
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/sessions/${path}?tool=codex`, expect.anything());
+    }
+    await user.click(await screen.findByRole("button", { name: "Delete Trace" }));
+    const suffix = route === "legacy" ? "" : "?tool=codex";
+    expect(fetch).toHaveBeenCalledWith(`/api/v1/traces/sessions/${path}${suffix}`, expect.anything());
+    expect(screen.getByText(`Target: ${machine_id} / ${tool} / ${session_id}`)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirm Delete Trace" }));
+    const deletes = fetch.mock.calls.filter(([, init]) => init?.method === "DELETE");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0][0]).toBe("/api/v1/traces");
+    expect(JSON.parse(String(deletes[0][1]?.body))).toEqual({ machine_id, session_id, tool });
+    expect(claude.has_traces).toBe(tool !== "claude_code");
+    expect(codex.has_traces).toBe(tool !== "codex");
+  });
+
   it("searches Traces with highlighted snippets and deletes trace preserving usage stats", async () => {
     const user = userEvent.setup();
     renderAppAt("/traces");

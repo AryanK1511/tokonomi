@@ -46,14 +46,14 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
       return json({ sessions, total: sessions.length });
     },
   ],
-  ["GET", /^\/api\/v1\/sessions\/([^/]+)\/([^/]+)$/, (m) => orNotFound(f.getSessionDetail(m[1], m[2]))],
+  ["GET", /^\/api\/v1\/sessions\/([^/]+)\/([^/]+)$/, (m, q) => orNotFound(f.getSessionDetail(m[1], m[2], opt(q, "tool")))],
   [
     "GET",
     /^\/api\/v1\/traces\/search$/,
     (_, q) =>
       json(f.searchTraces(q.get("q") ?? "", { tool: opt(q, "tool"), machine_id: opt(q, "machine_id") })),
   ],
-  ["GET", /^\/api\/v1\/traces\/sessions\/([^/]+)\/([^/]+)$/, (m) => orNotFound(f.getTraceSession(m[1], m[2]))],
+  ["GET", /^\/api\/v1\/traces\/sessions\/([^/]+)\/([^/]+)$/, (m, q) => orNotFound(f.getTraceSession(m[1], m[2], opt(q, "tool")))],
   ["DELETE", /^\/api\/v1\/traces$/, (_, __, init) => json(f.deleteTraces(JSON.parse(String(init?.body))))],
   ["GET", /^\/api\/v1\/machines$/, () => json({ machines: [...f.machines] })],
   [

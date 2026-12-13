@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import { ArrowLeft, FileSearch, GitBranch, Layers } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { type SessionTreeNode, useSessionDetailQuery } from "@/api/hub/sessions";
 import { EChart } from "@/components/charts/EChart";
 import {
@@ -77,7 +77,10 @@ export function SessionDetailPage() {
   const { machineId = "", sessionId = "" } = useParams();
   const { theme } = useTheme();
 
-  const { data, isLoading, error, refetch } = useSessionDetailQuery(machineId, sessionId);
+  const [params] = useSearchParams();
+  const { data, isLoading, error, refetch } = useSessionDetailQuery(
+    machineId, sessionId, params.get("tool") || undefined,
+  );
 
   const stepChartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";
@@ -191,7 +194,7 @@ export function SessionDetailPage() {
             <ToolBadge tool={session.tool} />
             {session.has_traces && (
               <Link
-                to={`/traces?machine=${encodeURIComponent(session.machine_id)}&session=${encodeURIComponent(session.session_id)}`}
+                to={`/traces?machine=${encodeURIComponent(session.machine_id)}&session=${encodeURIComponent(session.session_id)}&tool=${session.tool}`}
               >
                 <Button variant="secondary" size="sm">
                   <FileSearch className="h-3.5 w-3.5" />
