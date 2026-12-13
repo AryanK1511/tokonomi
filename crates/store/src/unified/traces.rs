@@ -149,7 +149,7 @@ impl TokonomiStore {
         after: Option<&LocalTraceChunkRecord>,
         limit: usize,
     ) -> Result<Vec<LocalTraceChunkRecord>, StoreError> {
-        let (time, hash, seq, tool) = after.map_or((i64::MIN, "", -1, ""), |chunk| {
+        let (time, hash, seq, tool) = after.map_or((i64::MIN, "", i64::MIN, ""), |chunk| {
             (
                 chunk.captured_at_us,
                 chunk.source_hash.as_str(),
