@@ -28,6 +28,16 @@ To start fresh, stop the agent and Hub, then run `just reset`. It shows the defa
 
 The Tokonomi Store schema is `UNIFIED_SCHEMA_SQL` in `crates/store/src/unified/schema.rs`; it is created when the store first opens.
 
+### Upgrading Hub project exclusions
+
+The Hub now matches incoming Usage Events using the same rules as the Agent. Before upgrading, check `hub.logging.exclude_projects` and each Machine’s `logging.exclude_projects` overrides. The Hub warns on load and leaves your config unchanged.
+
+| Previous pattern | Use this to keep the previous coverage |
+| --- | --- |
+| `/` | `/*` excludes all absolute paths. |
+| `/work/private/` | `/work/private` excludes the directory and its descendants. |
+| `/work/private/*` | `/work/private` also excludes the directory itself. Keep `/work/private/*` for descendants only. |
+
 ### Build and run the CLI
 
 From the repository root, run the local usage report:

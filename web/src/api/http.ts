@@ -20,11 +20,12 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
   });
 
   if (!response.ok) {
-    let body: unknown = null;
+    const text = await response.text().catch(() => null);
+    let body: unknown;
     try {
-      body = await response.json();
+      body = text ? JSON.parse(text) : null;
     } catch {
-      body = await response.text().catch(() => null);
+      body = text;
     }
     throw new HttpError(
       response.status,

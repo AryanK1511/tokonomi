@@ -1,17 +1,24 @@
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-fn temp_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    path.with_file_name(name)
+fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let mut attempt = 0u64;
+    loop {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".tmp-{}-{attempt}", std::process::id()));
+        let tmp = path.with_file_name(name);
+        match std::fs::File::create_new(&tmp) {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                return Ok(tmp);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 pub fn file_identity(meta: &std::fs::Metadata) -> Option<String> {
@@ -28,8 +35,8 @@ pub fn file_identity(meta: &std::fs::Metadata) -> Option<String> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = temp_path(path);
-    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let tmp = write_temp(path, bytes)?;
+    let result = std::fs::rename(&tmp, path);
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -37,12 +44,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn create_no_clobber(path: &Path, bytes: &[u8]) -> io::Result<bool> {
-    let tmp = temp_path(path);
-    let result = std::fs::write(&tmp, bytes).and_then(|()| match std::fs::hard_link(&tmp, path) {
+    let tmp = write_temp(path, bytes)?;
+    let result = match std::fs::hard_link(&tmp, path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e),
-    });
+    };
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -58,10 +65,14 @@ mod tests {
         let path = dir.join("config.json");
         let _ = std::fs::remove_file(&path);
         assert!(create_no_clobber(&path, b"first").unwrap());
+        let stale = dir.join(format!("config.json.tmp-{}-0", std::process::id()));
+        std::fs::hard_link(&path, &stale).unwrap();
         assert!(!create_no_clobber(&path, b"second").unwrap());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         write_atomic(&path, b"third").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"third");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"first");
+        std::fs::remove_file(stale).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let other = dir.join("other.json");
         std::fs::write(&other, b"third").unwrap();
