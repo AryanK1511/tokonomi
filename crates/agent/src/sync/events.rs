@@ -47,6 +47,7 @@ pub enum SyncError {
 pub struct EventSyncer {
     backoff: BackoffState,
     next_retry_at: Option<Instant>,
+    last_contact: Option<Instant>,
 }
 
 impl EventSyncer {
@@ -56,6 +57,10 @@ impl EventSyncer {
 
     pub fn backoff_failures(&self) -> u32 {
         self.backoff.failures()
+    }
+
+    pub fn record_contact(&mut self, now: Instant) {
+        self.last_contact = Some(now);
     }
 
     fn schedule_retry(
@@ -92,6 +97,13 @@ impl EventSyncer {
             return Ok(SyncOutcome::BackedOff {
                 retry_after: retry_at.saturating_duration_since(now_mono),
             });
+        }
+
+        // Leave a minute of margin before the next five-minute rescan.
+        if self.last_contact.is_some_and(|last| {
+            now_mono.saturating_duration_since(last) >= Duration::from_secs(240)
+        }) {
+            client.expire_policy();
         }
 
         let mut batches_sent = 0u64;
@@ -164,6 +176,7 @@ impl EventSyncer {
                     ));
                 }
             }
+            self.record_contact(now_mono);
         }
 
         if batches_sent == 0 {
@@ -385,6 +398,73 @@ mod tests {
                 expected
             );
         }
+        Ok(())
+    }
+
+    // Covers: R-AGNT-14, R-AGNT-15
+    #[test]
+    fn idle_heartbeat_widens_policy_before_draining() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("pending")])?;
+        let (mut hub, seen) = client(&[
+            (200, r#"{"collection_policy":{"tools":["codex"]}}"#),
+            (200, POLICY),
+            (200, POLICY),
+        ])?;
+        let mut syncer = EventSyncer::new();
+        let start = Instant::now();
+        for seconds in [0, 1, 239, 300, 301] {
+            syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &CapturePolicy::default(),
+                &SyncPolicy::default(),
+                start + Duration::from_secs(seconds),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            assert_eq!(
+                store.list_local_unsynced_events(1)?.is_empty(),
+                seconds >= 300
+            );
+        }
+        let requests = seen.lock().map_err(|e| e.to_string())?;
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].0.ends_with("/heartbeat"));
+        assert!(requests[1].0.ends_with("/heartbeat"));
+        assert_eq!(requests[1].1, heartbeat_payload());
+        assert!(requests[2].0.ends_with("/ingest"));
+        Ok(())
+    }
+
+    // Covers: R-AGNT-16, R-AUTH-10
+    #[test]
+    fn idle_refresh_obeys_backoff_and_revocation_with_uploads_disabled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let (mut hub, seen) = client(&[(200, POLICY), (503, ""), (401, "")])?;
+        let mut syncer = EventSyncer::new();
+        let start = Instant::now();
+        let mut drain = |seconds| {
+            syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &CapturePolicy::default(),
+                &SyncPolicy {
+                    usage: false,
+                    traces: false,
+                },
+                start + Duration::from_secs(seconds),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )
+        };
+        assert_eq!(drain(0)?, SyncOutcome::Idle);
+        assert!(matches!(drain(300)?, SyncOutcome::RetryScheduled { .. }));
+        assert!(matches!(drain(300)?, SyncOutcome::BackedOff { .. }));
+        assert_eq!(drain(301)?, SyncOutcome::Revoked);
+        assert_eq!(drain(900)?, SyncOutcome::Revoked);
+        assert_eq!(seen.lock().map_err(|e| e.to_string())?.len(), 3);
         Ok(())
     }
 

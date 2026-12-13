@@ -24,7 +24,7 @@ use tokonomi_store::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
-    LocalConfig, SourcesConfig, default_config_path, default_db_path, home_dir, load_config,
+    SourcesConfig, WatcherConfig, default_config_path, default_db_path, home_dir, load_config,
 };
 use crate::scanner::{
     ProjectAttribution, agent_sources, collect_files_with_ext, scan_into_store, scan_paths_with,
@@ -67,7 +67,6 @@ fn parse_agent_args(command: &str, args: &[String], flags: &[&str]) -> Result<Ag
 }
 
 struct AgentEnv {
-    config: LocalConfig,
     config_path: PathBuf,
     sources: SourcesConfig,
     db_path: PathBuf,
@@ -78,13 +77,12 @@ fn load_env(args: &AgentArgs) -> Result<AgentEnv, CliError> {
     let config = load_config(args.config_path.as_deref(), &default_config_path())?;
     Ok(AgentEnv {
         sources: agent_sources(&config),
-        db_path: config.db_path.clone().unwrap_or_else(default_db_path),
+        db_path: config.db_path.unwrap_or_else(default_db_path),
         credentials_path: args
             .credentials_path
             .clone()
             .unwrap_or_else(default_credentials_path),
         config_path: args.config_path.clone().unwrap_or_else(default_config_path),
-        config,
     })
 }
 
@@ -153,6 +151,14 @@ impl AgentRunContext {
         true
     }
 
+    fn watcher_config(&self) -> WatcherConfig {
+        let mut watcher = self.config.active().watcher;
+        if self.client.is_some() {
+            watcher.rescan_interval_secs = watcher.rescan_interval_secs.min(300);
+        }
+        watcher
+    }
+
     fn sync_events(&mut self) {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
             return;
@@ -194,6 +200,9 @@ impl AgentRunContext {
             &mut self.sleep,
         ) {
             Ok(out) => {
+                if out.chunks_uploaded > 0 {
+                    self.syncer.record_contact(Instant::now());
+                }
                 self.chunks_uploaded += out.chunks_uploaded;
                 for warning in out.warnings {
                     eprintln!("warning: {warning}");
@@ -345,7 +354,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         backend,
         SystemWatcherClock,
         env.sources.clone(),
-        env.config.watcher,
+        ctx.watcher_config(),
         Duration::from_millis(50),
     );
     let shutdown = ShutdownSignal::new();
@@ -358,7 +367,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
             if let Err(err) = ctx.handle_reason(&reason) {
                 eprintln!("warning: scan pass failed: {err}");
             }
-            refreshed.then(|| (ctx.sources.clone(), ctx.config.active().watcher))
+            refreshed.then(|| (ctx.sources.clone(), ctx.watcher_config()))
         })
         .map_err(|e| CliError::Args(e.to_string()))?;
     Ok(format!(
@@ -610,7 +619,6 @@ mod tests {
         client: HubClient,
     ) -> Result<AgentRunContext, Box<dyn std::error::Error>> {
         let env = AgentEnv {
-            config: LocalConfig::default(),
             config_path: dir.join("missing-config.json"),
             sources,
             db_path: dir.join("db/tokonomi.sqlite"),
@@ -629,14 +637,13 @@ mod tests {
             std::fs::write(
                 &config_path,
                 format!(
-                    r#"{{"sources":{{"claude_code":{{"enabled":false}},"antigravity":{{"enabled":false}},"codex":{{"sessions_dirs":[{:?}]}}}}}}"#,
+                    r#"{{"watcher":{{"rescan_interval_secs":900}},"sources":{{"claude_code":{{"enabled":false}},"antigravity":{{"enabled":false}},"codex":{{"sessions_dirs":[{:?}]}}}}}}"#,
                     codex
                 ),
             )
         };
         write(&a)?;
         let env = AgentEnv {
-            config: LocalConfig::default(),
             config_path: config_path.clone(),
             sources: SourcesConfig::default(),
             db_path: dir.path().join("db/tokonomi.sqlite"),
@@ -656,6 +663,11 @@ mod tests {
         assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
         assert!(ctx.reload_config(&RescanReason::Periodic));
         assert_eq!(ctx.sources.codex_sessions_dirs, [b]);
+        ctx.handle_reason(&RescanReason::Periodic)?;
+        assert!(ctx.client.is_none());
+        assert_eq!(ctx.watcher_config().rescan_interval_secs, 900);
+        ctx.client = Some(accept_all_client()?);
+        assert_eq!(ctx.watcher_config().rescan_interval_secs, 300);
         Ok(())
     }
 

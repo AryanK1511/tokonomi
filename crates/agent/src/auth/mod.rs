@@ -292,6 +292,10 @@ impl HubClient {
         self.policy.as_ref()
     }
 
+    pub(crate) fn expire_policy(&mut self) {
+        self.policy = None;
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stopped
     }
