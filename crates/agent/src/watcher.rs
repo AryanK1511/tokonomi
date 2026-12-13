@@ -321,6 +321,14 @@ impl<B: FsWatchBackend, C: WatcherClock> LiveWatcher<B, C> {
         is_recovery: bool,
     ) {
         let plan = plan_watch_directories(&self.sources);
+        let desired: BTreeSet<_> = plan.watched.iter().collect();
+        active.retain(|dir| {
+            if desired.contains(dir) {
+                return true;
+            }
+            let _ = self.backend.unwatch(dir);
+            false
+        });
         for dir in plan.watched {
             if !active.contains(&dir) && self.backend.watch_recursive(&dir).is_ok() {
                 active.insert(dir.clone());
@@ -328,16 +336,6 @@ impl<B: FsWatchBackend, C: WatcherClock> LiveWatcher<B, C> {
                     report.recovered_directories.push(dir);
                 }
             }
-        }
-        let missing_set: BTreeSet<PathBuf> = plan.missing.into_iter().collect();
-        let vanished: Vec<PathBuf> = active
-            .iter()
-            .filter(|d| missing_set.contains(*d))
-            .cloned()
-            .collect();
-        for dir in vanished {
-            let _ = self.backend.unwatch(&dir);
-            active.remove(&dir);
         }
     }
 
@@ -349,6 +347,17 @@ impl<B: FsWatchBackend, C: WatcherClock> LiveWatcher<B, C> {
     where
         F: FnMut(RescanReason),
     {
+        self.run_with_reload(shutdown, |reason| {
+            on_reason(reason);
+            None
+        })
+    }
+
+    pub fn run_with_reload(
+        &mut self,
+        shutdown: &ShutdownSignal,
+        mut on_reason: impl FnMut(RescanReason) -> Option<(SourcesConfig, WatcherConfig)>,
+    ) -> Result<WatcherRunReport, WatcherError> {
         let start_mono = self.clock.now_mono();
         let start_wall = self.clock.now_wall();
         let mut tracker = RescanTracker::new(self.config, start_mono, start_wall);
@@ -358,11 +367,26 @@ impl<B: FsWatchBackend, C: WatcherClock> LiveWatcher<B, C> {
 
         self.reconcile_watches(&mut active_watches, &mut report, false);
 
-        if let Some(reason) = tracker.next_reason(start_mono, start_wall) {
-            if matches!(reason, RescanReason::Startup) {
-                report.startup_scans = report.startup_scans.saturating_add(1);
+        let mut dispatch = |watcher: &mut Self, reason: RescanReason| {
+            let count = match &reason {
+                RescanReason::Startup => &mut report.startup_scans,
+                RescanReason::Periodic => &mut report.periodic_scans,
+                RescanReason::WakeJump => &mut report.wake_jump_scans,
+                RescanReason::FsEvents(_) => &mut report.fs_event_batches,
+            };
+            *count = count.saturating_add(1);
+            let mut reconcile = matches!(reason, RescanReason::Periodic | RescanReason::WakeJump);
+            if let Some((sources, config)) = on_reason(reason) {
+                reconcile |= watcher.sources != sources;
+                watcher.sources = sources;
+                watcher.config = config;
             }
-            on_reason(reason);
+            if reconcile {
+                watcher.reconcile_watches(&mut active_watches, &mut report, true);
+            }
+        };
+        if let Some(reason) = tracker.next_reason(start_mono, start_wall) {
+            dispatch(self, reason);
         }
 
         while !shutdown.is_triggered() {
@@ -374,27 +398,13 @@ impl<B: FsWatchBackend, C: WatcherClock> LiveWatcher<B, C> {
                 debouncer.push(path, now_mono);
             }
 
+            debouncer.window = Duration::from_millis(self.config.debounce_ms);
             if let Some(ready_paths) = debouncer.poll_ready(now_mono) {
-                report.fs_event_batches = report.fs_event_batches.saturating_add(1);
-                on_reason(RescanReason::FsEvents(ready_paths));
+                dispatch(self, RescanReason::FsEvents(ready_paths));
             }
-
+            tracker.config = self.config;
             if let Some(reason) = tracker.next_reason(now_mono, now_wall) {
-                match reason {
-                    RescanReason::Periodic => {
-                        report.periodic_scans = report.periodic_scans.saturating_add(1);
-                        self.reconcile_watches(&mut active_watches, &mut report, true);
-                    }
-                    RescanReason::WakeJump => {
-                        report.wake_jump_scans = report.wake_jump_scans.saturating_add(1);
-                        self.reconcile_watches(&mut active_watches, &mut report, true);
-                    }
-                    RescanReason::Startup => {
-                        report.startup_scans = report.startup_scans.saturating_add(1);
-                    }
-                    RescanReason::FsEvents(_) => {}
-                }
-                on_reason(reason);
+                dispatch(self, reason);
             }
         }
 
@@ -491,6 +501,71 @@ mod tests {
         lw.reconcile_watches(&mut active, &mut report, true);
         assert!(!active.contains(&watched));
         assert_eq!(lw.backend.unwatched, vec![watched]);
+        Ok(())
+    }
+
+    #[test]
+    fn reload_replaces_watches_and_updates_timing_without_restarting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Default)]
+        struct OnePoll {
+            shutdown: ShutdownSignal,
+            watched: Vec<PathBuf>,
+            unwatched: Vec<PathBuf>,
+        }
+        impl FsWatchBackend for OnePoll {
+            fn watch_recursive(&mut self, dir: &Path) -> Result<(), WatcherError> {
+                self.watched.push(dir.to_owned());
+                Ok(())
+            }
+            fn unwatch(&mut self, dir: &Path) -> Result<(), WatcherError> {
+                self.unwatched.push(dir.to_owned());
+                Ok(())
+            }
+            fn recv_paths(&mut self, _: Duration) -> Vec<PathBuf> {
+                self.shutdown.trigger();
+                vec![
+                    self.watched
+                        .last()
+                        .cloned()
+                        .unwrap_or_default()
+                        .join("log.jsonl"),
+                ]
+            }
+        }
+        let old = TempDir::new()?;
+        let new = TempDir::new()?;
+        let sources = |dir: &TempDir| SourcesConfig {
+            codex_sessions_dirs: vec![dir.path().to_owned()],
+            ..SourcesConfig::default()
+        };
+        let backend = OnePoll::default();
+        let shutdown = backend.shutdown.clone();
+        let mut watcher = LiveWatcher::new(
+            backend,
+            SystemWatcherClock,
+            sources(&old),
+            WatcherConfig::default(),
+            Duration::ZERO,
+        );
+        let report = watcher.run_with_reload(&shutdown, |reason| {
+            (reason == RescanReason::Startup).then(|| {
+                (
+                    sources(&new),
+                    WatcherConfig {
+                        debounce_ms: 0,
+                        rescan_interval_secs: 0,
+                        ..WatcherConfig::default()
+                    },
+                )
+            })
+        })?;
+        assert_eq!(report.active_watched_directories, [new.path()]);
+        assert_eq!(watcher.backend.watched, [old.path(), new.path()]);
+        assert_eq!(watcher.backend.unwatched, [old.path(), new.path()]);
+        assert_eq!(report.startup_scans, 1);
+        assert_eq!(report.fs_event_batches, 1);
+        assert_eq!(report.periodic_scans, 1);
         Ok(())
     }
 

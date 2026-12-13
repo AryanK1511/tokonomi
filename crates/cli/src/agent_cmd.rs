@@ -210,19 +210,25 @@ impl AgentRunContext {
         })
     }
 
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self, reason: &RescanReason) -> bool {
         match self.config.reload_if_changed() {
-            ConfigReloadOutcome::Reloaded { .. } => {
-                self.sources = agent_sources(self.config.active());
+            ConfigReloadOutcome::Unchanged
+                if self.config.revision().is_none()
+                    || matches!(reason, RescanReason::FsEvents(_)) =>
+            {
+                return false;
             }
             ConfigReloadOutcome::RejectedKeptPrevious { error } => {
                 eprintln!(
                     "warning: keeping previous config; {} is invalid: {error}",
                     self.config.path().display()
                 );
+                return false;
             }
-            ConfigReloadOutcome::Unchanged => {}
+            ConfigReloadOutcome::Unchanged | ConfigReloadOutcome::Reloaded { .. } => {}
         }
+        self.sources = agent_sources(self.config.active());
+        true
     }
 
     fn sync_events(&mut self) {
@@ -341,7 +347,6 @@ impl AgentRunContext {
     }
 
     fn handle_reason(&mut self, reason: &RescanReason) -> Result<u64, CliError> {
-        self.reload_config();
         if self.client.as_ref().is_some_and(|c| c.policy().is_none()) {
             self.sync_events();
         }
@@ -387,6 +392,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
     let mut ctx = AgentRunContext::new(&env, client, Box::new(std::thread::sleep))?;
 
     if a.once {
+        ctx.reload_config(&RescanReason::Startup);
         let scanned = ctx.handle_reason(&RescanReason::Startup)?;
         return Ok(format!(
             "Scanned {scanned} events; synced {} events; uploaded {} trace chunks; watching {} directories ({} missing)\n",
@@ -410,10 +416,12 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         .register_os_signals()
         .map_err(|e| CliError::Args(e.to_string()))?;
     let report = watcher
-        .run(&shutdown, |reason| {
+        .run_with_reload(&shutdown, |reason| {
+            let refreshed = ctx.reload_config(&reason);
             if let Err(err) = ctx.handle_reason(&reason) {
                 eprintln!("warning: scan pass failed: {err}");
             }
+            refreshed.then(|| (ctx.sources.clone(), ctx.config.active().watcher))
         })
         .map_err(|e| CliError::Args(e.to_string()))?;
     Ok(format!(
@@ -564,6 +572,46 @@ mod tests {
             credentials_path: dir.join("credentials.json"),
         };
         Ok(AgentRunContext::new(&env, Some(client), Box::new(|_| {}))?)
+    }
+
+    #[test]
+    fn reload_config_swaps_sources_and_keeps_last_valid_on_rejection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let config_path = dir.path().join("config.json");
+        let write = |codex: &Path| {
+            std::fs::write(
+                &config_path,
+                format!(
+                    r#"{{"sources":{{"claude_code":{{"enabled":false}},"antigravity":{{"enabled":false}},"codex":{{"sessions_dirs":[{:?}]}}}}}}"#,
+                    codex
+                ),
+            )
+        };
+        write(&a)?;
+        let env = AgentEnv {
+            config: LocalConfig::default(),
+            config_path: config_path.clone(),
+            sources: SourcesConfig::default(),
+            db_path: dir.path().join("db/tokonomi.sqlite"),
+            credentials_path: dir.path().join("credentials.json"),
+        };
+        let mut ctx = AgentRunContext::new(&env, None, Box::new(|_| {}))?;
+        assert!(ctx.reload_config(&RescanReason::Startup));
+        assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&a));
+        assert!(!ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
+
+        write(&b)?;
+        assert!(ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
+        assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
+
+        std::fs::write(&config_path, "{ not json")?;
+        assert!(!ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
+        assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
+        assert!(ctx.reload_config(&RescanReason::Periodic));
+        assert_eq!(ctx.sources.codex_sessions_dirs, [b]);
+        Ok(())
     }
 
     #[test]
