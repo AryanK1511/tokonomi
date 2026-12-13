@@ -173,10 +173,14 @@ impl TraceSyncer {
                             now_wall.as_microsecond(),
                         )?;
                         outcome.chunks_uploaded += 1;
-                        let Some(updated) = current_filter(client) else {
-                            return Ok(outcome);
-                        };
-                        filter = updated;
+                    }
+                    Ok(resp) if resp.status == 413 => {
+                        outcome.chunks_skipped += 1;
+                        outcome.warnings.push(format!(
+                            "skipping trace chunk {}: hub responded HTTP 413 (payload too large), chunk remains queued",
+                            chunk.blob_key
+                        ));
+                        offset += 1;
                     }
                     Err(AgentAuthError::ReEnrollRequired) => {
                         outcome.stopped = true;
@@ -193,6 +197,10 @@ impl TraceSyncer {
                         return Ok(outcome);
                     }
                 }
+                let Some(updated) = current_filter(client) else {
+                    return Ok(outcome);
+                };
+                filter = updated;
             }
         }
     }
@@ -234,6 +242,12 @@ mod tests {
             };
             assert_eq!(raw, format!("{expected}\n").as_bytes());
             assert!(headers.contains(&("X-Tokonomi-Sha256", sha256_hex(body))));
+            if session.1 == "large" {
+                return Ok(HubResponse {
+                    status: 413,
+                    body: String::new(),
+                });
+            }
             Ok(HubResponse { status: 200, body: r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#.into() })
         }
     }
@@ -247,7 +261,7 @@ mod tests {
         let capture = CapturePolicy::default();
         let mut capturer = TraceCapturer::new();
         let mut now = Timestamp::now();
-        for project in ["first", "private", "last"] {
+        for project in ["first", "private", "large", "last"] {
             now += jiff::SignedDuration::from_hours(1);
             let path = dir.path().join(format!("{project}.jsonl"));
             std::fs::write(&path, "ticket42\n")?;
@@ -280,7 +294,11 @@ mod tests {
         )?;
         assert_eq!(out.chunks_uploaded, 2);
         let pending = store.list_local_unsynced_chunks(3)?;
-        assert_eq!(pending.len(), 1);
+        assert_eq!(out.chunks_skipped, 1);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("413"));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].session_id, "large");
         assert_eq!(pending[0].session_id, "private");
         Ok(())
     }
