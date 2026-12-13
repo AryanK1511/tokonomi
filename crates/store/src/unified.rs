@@ -780,14 +780,25 @@ impl TokonomiStore {
     }
 
     pub fn list_local_unsynced_events(&self, limit: usize) -> Result<Vec<UsageEvent>, StoreError> {
+        self.list_local_unsynced_events_after(None, limit)
+    }
+
+    pub fn list_local_unsynced_events_after(
+        &self,
+        after: Option<(Timestamp, &str)>,
+        limit: usize,
+    ) -> Result<Vec<UsageEvent>, StoreError> {
+        let (timestamp_us, id) = after.map_or((i64::MIN, ""), |(ts, id)| (ts.as_microsecond(), id));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM usage_events
              WHERE machine_id = ?1 AND synced_at IS NULL
-             ORDER BY timestamp_us, event_id LIMIT ?2"
+             AND (timestamp_us, event_id) > (?2, ?3)
+             ORDER BY timestamp_us, event_id LIMIT ?4"
         ))?;
-        let rows = stmt.query_map(params![self.local_machine_id, limit_param(limit)], |r| {
-            row_to_event(r).map(|(_, e)| e)
-        })?;
+        let rows = stmt.query_map(
+            params![self.local_machine_id, timestamp_us, id, limit_param(limit)],
+            |r| row_to_event(r).map(|(_, e)| e),
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

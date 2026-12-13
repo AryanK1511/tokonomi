@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
-use tokonomi_core::model::UsageEvent;
+
 use tokonomi_store::error::StoreError;
 use tokonomi_store::unified::TokonomiStore;
 
@@ -151,19 +151,33 @@ impl EventSyncer {
 
         let mut batches_sent = 0u64;
         let mut events_synced = 0u64;
+        let mut cursor: Option<(Timestamp, String)> = None;
         loop {
-            let (endpoint, body, event_ids) = if let Some(remote) = client.policy() {
+            let policy = client.policy().cloned();
+            let (endpoint, body, event_ids) = if let Some(remote) = &policy {
                 let filter = resolve_effective_sync_filter(capture, sync, remote);
-                let batch: Vec<UsageEvent> = if filter.sync_usage {
-                    store
-                        .list_local_unsynced_events(usize::MAX)?
-                        .into_iter()
-                        .filter(|e| filter.allows_usage(e.tool, e.project.as_deref()))
-                        .take(MAX_INGEST_BATCH)
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                if !filter.sync_usage {
+                    break;
+                }
+                let mut batch = Vec::new();
+                'pages: loop {
+                    let page = store.list_local_unsynced_events_after(
+                        cursor.as_ref().map(|(ts, id)| (*ts, id.as_str())),
+                        MAX_INGEST_BATCH,
+                    )?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    for e in page {
+                        cursor = Some((e.timestamp, e.event_id.clone()));
+                        if filter.allows_usage(e.tool, e.project.as_deref()) {
+                            batch.push(e);
+                            if batch.len() == MAX_INGEST_BATCH {
+                                break 'pages;
+                            }
+                        }
+                    }
+                }
                 if batch.is_empty() {
                     break;
                 }
@@ -178,6 +192,9 @@ impl EventSyncer {
                     if client.policy().is_none() {
                         let reason = "hub response carried no collection policy".to_owned();
                         return Ok(self.schedule_retry(now_mono, rng, reason));
+                    }
+                    if client.policy() != policy.as_ref() {
+                        cursor = None;
                     }
                     self.backoff.reset();
                     self.next_retry_at = None;
@@ -247,7 +264,7 @@ mod tests {
     use crate::auth::{Credentials, HubResponse, HubTransport};
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
-    use tokonomi_core::model::{TokenCounts, Tool};
+    use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
     use tokonomi_store::store::SourceCursor;
 
     struct ZeroRng;
@@ -386,6 +403,103 @@ mod tests {
         assert!(seen[1].0.ends_with("/api/v1/agent/ingest"));
         assert!(seen[1].1.contains("\"project\":\"/work/repo\""));
         assert!(store.list_local_unsynced_events(10)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn widened_policy_revisits_excluded_rows_with_equal_timestamps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let mut events: Vec<_> = (0..=MAX_INGEST_BATCH)
+            .map(|i| event(&format!("a{i:04}")))
+            .collect();
+        events.push(UsageEvent {
+            tool: Tool::Codex,
+            ..event("z")
+        });
+        store.commit_local_scan_batch(&SourceCursor::default(), &events)?;
+        let (mut hub, seen) = client(&[
+            (200, r#"{"collection_policy":{"tools":["codex"]}}"#),
+            (200, POLICY),
+            (200, "{}"),
+            (200, "{}"),
+        ])?;
+        let outcome = EventSyncer::new().drain_once(
+            &mut store,
+            &mut hub,
+            &CapturePolicy::default(),
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::UNIX_EPOCH,
+            &mut ZeroRng,
+        )?;
+        assert_eq!(
+            outcome,
+            SyncOutcome::Synced {
+                batches_sent: 3,
+                events_synced: 502
+            }
+        );
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        for (request, expected) in seen.iter().skip(1).zip(["z", "a0000", "a0500"]) {
+            let body: serde_json::Value = serde_json::from_str(&request.1)?;
+            assert_eq!(body["events"][0]["event_id"], expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_exclusions_cap_batches_at_limit_in_order() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let events: Vec<_> = (0..2 * MAX_INGEST_BATCH + 2)
+            .map(|i| UsageEvent {
+                tool: if i % 2 == 0 {
+                    Tool::ClaudeCode
+                } else {
+                    Tool::Codex
+                },
+                ..event(&format!("{i:05}"))
+            })
+            .collect();
+        store.commit_local_scan_batch(&SourceCursor::default(), &events)?;
+        let claude_only = r#"{"collection_policy":{"tools":["claude_code"]}}"#;
+        let (mut hub, seen) = client(&[(200, claude_only); 3])?;
+        let outcome = EventSyncer::new().drain_once(
+            &mut store,
+            &mut hub,
+            &CapturePolicy::default(),
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::UNIX_EPOCH,
+            &mut ZeroRng,
+        )?;
+        assert_eq!(
+            outcome,
+            SyncOutcome::Synced {
+                batches_sent: 2,
+                events_synced: 501
+            }
+        );
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        let ids: Vec<Vec<String>> = seen
+            .iter()
+            .skip(1)
+            .map(|(_, body)| {
+                let v: serde_json::Value = serde_json::from_str(body)?;
+                Ok(v["events"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|e| e["event_id"].as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default())
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        assert_eq!(ids[0].len(), MAX_INGEST_BATCH);
+        assert_eq!(ids[0][0], "00000");
+        assert_eq!(ids[0][MAX_INGEST_BATCH - 1], "00998");
+        assert_eq!(ids[1], vec!["01000".to_owned()]);
         Ok(())
     }
 
