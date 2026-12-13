@@ -65,7 +65,7 @@ export function SessionsPage() {
               <ToolBadge tool={s.tool} compact />
               <div>
                 <Link
-                  to={`/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}`}
+                  to={`/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}?tool=${s.tool}`}
                   className="font-mono text-xs font-medium text-[var(--text-primary)] hover:underline"
                 >
                   {s.session_id}
@@ -297,7 +297,7 @@ export function SessionsPage() {
                       key={row.id}
                       onClick={() =>
                         navigate(
-                          `/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}`,
+                          `/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}?tool=${s.tool}`,
                         )
                       }
                       className="cursor-pointer border-b border-[var(--border-hairline)] last:border-b-0 hover:bg-[var(--bg-elevated)]/55"
