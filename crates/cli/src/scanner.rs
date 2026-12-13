@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use tokonomi_core::model::{ParseWarning, UsageEvent};
 use tokonomi_core::parsers::claude::{
-    ClaudeParseContext, is_claude_subagent_path, parse_claude_bytes,
+    ClaudeParseContext, is_claude_subagent_path, parse_claude_tail,
 };
 use tokonomi_core::parsers::codex::{CodexCheckpoint, is_codex_archived_path, parse_codex_bytes};
 use tokonomi_store::antigravity_reader::read_antigravity_conversation_db;
@@ -116,25 +118,34 @@ fn claude_context_for_path(path: &Path) -> ClaudeParseContext {
     }
 }
 
-fn scan_claude_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, StoreError> {
-    let meta = std::fs::metadata(path)?;
+fn read_jsonl_tail(
+    store: &TokonomiStore,
+    path: &Path,
+) -> Result<Option<(SourceCursor, Vec<u8>)>, StoreError> {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
     let size = meta.len();
     let file_id = file_identity(&meta);
     let source_path = path.to_string_lossy().into_owned();
-    let saved = sc.store.get_source_cursor(&source_path)?;
+    let saved = store.get_source_cursor(&source_path)?;
     let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
 
-    if saved.is_some()
-        && cursor.byte_offset == size
-        && saved.as_ref().map(|s| s.byte_offset) == Some(size)
-        && saved.as_ref().and_then(|s| s.file_id.as_deref()) == cursor.file_id.as_deref()
-    {
-        return Ok(ScanStats::default());
+    if cursor.byte_offset == size && saved.as_ref() == Some(&cursor) {
+        return Ok(None);
     }
 
-    let bytes = std::fs::read(path)?;
+    file.seek(SeekFrom::Start(cursor.byte_offset))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some((cursor, bytes)))
+}
+
+fn scan_claude_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, StoreError> {
+    let Some((cursor, bytes)) = read_jsonl_tail(sc.store, path)? else {
+        return Ok(ScanStats::default());
+    };
     let ctx = claude_context_for_path(path);
-    let parsed = parse_claude_bytes(&bytes, cursor.byte_offset, &ctx);
+    let parsed = parse_claude_tail(&bytes, cursor.byte_offset, &ctx);
     let updated_cursor = SourceCursor {
         byte_offset: parsed.next_offset,
         ..cursor
@@ -154,31 +165,18 @@ fn scan_codex_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, Store
         return Ok(ScanStats::default());
     }
 
-    let meta = std::fs::metadata(path)?;
-    let size = meta.len();
-    let file_id = file_identity(&meta);
-    let source_path = path.to_string_lossy().into_owned();
-    let saved = sc.store.get_source_cursor(&source_path)?;
-    let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
-
-    if saved.is_some()
-        && cursor.byte_offset == size
-        && saved.as_ref().map(|s| s.byte_offset) == Some(size)
-        && saved.as_ref().and_then(|s| s.file_id.as_deref()) == cursor.file_id.as_deref()
-    {
+    let Some((cursor, bytes)) = read_jsonl_tail(sc.store, path)? else {
         return Ok(ScanStats::default());
-    }
-
+    };
     let checkpoint: CodexCheckpoint = match cursor.checkpoint_json.as_deref() {
         Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
         None => CodexCheckpoint::default(),
     };
 
-    let bytes = std::fs::read(path)?;
-    let parsed = parse_codex_bytes(&bytes, cursor.byte_offset, checkpoint);
+    let parsed = parse_codex_bytes(&bytes, 0, checkpoint);
     let checkpoint_json = Some(serde_json::to_string(&parsed.checkpoint)?);
     let updated_cursor = SourceCursor {
-        byte_offset: parsed.next_offset,
+        byte_offset: cursor.byte_offset + parsed.next_offset,
         checkpoint_json,
         ..cursor
     };
@@ -367,4 +365,53 @@ pub fn scan_paths_with(
     }
 
     Ok(totals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn resumed_scans_preserve_offset_ids_and_codex_checkpoints()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let sources = SourcesConfig {
+            claude_projects_dirs: vec![dir.path().join("claude")],
+            codex_sessions_dirs: vec![dir.path().join("codex")],
+            ..SourcesConfig::default()
+        };
+        let mut resumed = TokonomiStore::open_in_memory()?;
+        let mut full = TokonomiStore::open_in_memory()?;
+        for (tool, prefix, record) in [
+            (
+                "claude",
+                "{}",
+                r#"{"type":"assistant","message":{"model":"m","usage":{"input_tokens":1}}}"#,
+            ),
+            (
+                "codex",
+                r#"{"type":"session_meta","payload":{"id":"s"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1}}}}"#,
+            ),
+        ] {
+            let folder = dir.path().join(tool);
+            std::fs::create_dir(&folder)?;
+            let path = folder.join("session.jsonl");
+            let mut file = File::create(&path)?;
+            write!(file, "{prefix}\n{record}")?;
+            assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 0);
+            writeln!(file)?;
+            let (_, tail) = read_jsonl_tail(&resumed, &path)?.unwrap();
+            assert_eq!(tail, format!("{record}\n").as_bytes());
+            assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 1);
+            assert_eq!(scan_sources(&mut resumed, &sources)?.files_scanned, 0);
+        }
+        assert_eq!(scan_sources(&mut full, &sources)?.events_upserted, 2);
+        assert_eq!(
+            resumed.list_local_unsynced_events(10)?,
+            full.list_local_unsynced_events(10)?
+        );
+        Ok(())
+    }
 }
