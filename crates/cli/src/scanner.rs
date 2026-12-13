@@ -4,16 +4,22 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use tokonomi_core::model::{ParseWarning, UsageEvent};
-use tokonomi_core::parsers::claude::{
-    ClaudeParseContext, is_claude_subagent_path, parse_claude_tail,
-};
-use tokonomi_core::parsers::codex::{CodexCheckpoint, is_codex_archived_path, parse_codex_bytes};
-use tokonomi_store::antigravity_reader::read_antigravity_conversation_db;
+use tokonomi_core::parsers::codex::is_codex_archived_path;
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{SourceCursor, effective_jsonl_cursor};
 use tokonomi_store::unified::TokonomiStore;
 
 use crate::config::SourcesConfig;
+
+mod antigravity;
+mod attribution;
+mod claude;
+mod codex;
+
+use antigravity::scan_antigravity_db;
+pub(crate) use attribution::{ProjectAttribution, agent_sources, scan_into_store};
+use claude::scan_claude_file;
+use codex::scan_codex_file;
 
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
@@ -93,31 +99,6 @@ pub(crate) fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
     results
 }
 
-fn claude_context_for_path(path: &Path) -> ClaudeParseContext {
-    let path_is_subagent = is_claude_subagent_path(path);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_owned();
-    let fallback_session_id = if path_is_subagent {
-        path.parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .and_then(|s| s.to_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| stem.clone())
-    } else {
-        stem.clone()
-    };
-    let fallback_subagent_id = if path_is_subagent { Some(stem) } else { None };
-    ClaudeParseContext {
-        path_is_subagent,
-        fallback_session_id,
-        fallback_subagent_id,
-    }
-}
-
 fn read_jsonl_tail(
     store: &TokonomiStore,
     path: &Path,
@@ -138,121 +119,6 @@ fn read_jsonl_tail(
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(Some((cursor, bytes)))
-}
-
-fn scan_claude_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, StoreError> {
-    let Some((cursor, bytes)) = read_jsonl_tail(sc.store, path)? else {
-        return Ok(ScanStats::default());
-    };
-    let ctx = claude_context_for_path(path);
-    let parsed = parse_claude_tail(&bytes, cursor.byte_offset, &ctx);
-    let updated_cursor = SourceCursor {
-        byte_offset: parsed.next_offset,
-        ..cursor
-    };
-    let parsed_count = u64::try_from(parsed.events.len()).unwrap_or(u64::MAX);
-    sc.commit(parsed.events, &updated_cursor)?;
-
-    Ok(ScanStats {
-        files_scanned: 1,
-        events_upserted: parsed_count,
-        warnings: parsed.warnings,
-    })
-}
-
-fn scan_codex_file(sc: &mut Scanner<'_>, path: &Path) -> Result<ScanStats, StoreError> {
-    if is_codex_archived_path(path) {
-        return Ok(ScanStats::default());
-    }
-
-    let Some((cursor, bytes)) = read_jsonl_tail(sc.store, path)? else {
-        return Ok(ScanStats::default());
-    };
-    let checkpoint: CodexCheckpoint = match cursor.checkpoint_json.as_deref() {
-        Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
-        None => CodexCheckpoint::default(),
-    };
-
-    let parsed = parse_codex_bytes(&bytes, 0, checkpoint);
-    let checkpoint_json = Some(serde_json::to_string(&parsed.checkpoint)?);
-    let updated_cursor = SourceCursor {
-        byte_offset: cursor.byte_offset + parsed.next_offset,
-        checkpoint_json,
-        ..cursor
-    };
-    let parsed_count = u64::try_from(parsed.events.len()).unwrap_or(u64::MAX);
-    sc.commit(parsed.events, &updated_cursor)?;
-
-    Ok(ScanStats {
-        files_scanned: 1,
-        events_upserted: parsed_count,
-        warnings: parsed.warnings,
-    })
-}
-
-fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
-    if let Some(candidate) = db_path
-        .parent()
-        .and_then(Path::parent)
-        .map(|p| p.join("conversation_summaries.db"))
-    {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    if let Some(candidate) = db_path
-        .parent()
-        .map(|p| p.join("conversation_summaries.db"))
-    {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn scan_antigravity_db(sc: &mut Scanner<'_>, db_path: &Path) -> Result<ScanStats, StoreError> {
-    if db_path.file_name().and_then(|n| n.to_str()) == Some("conversation_summaries.db") {
-        return Ok(ScanStats::default());
-    }
-
-    let meta = std::fs::metadata(db_path)?;
-    let file_id = file_identity(&meta);
-    let source_path = db_path.to_string_lossy().into_owned();
-    let saved = sc.store.get_source_cursor(&source_path)?;
-    let last_row_idx = saved.as_ref().and_then(|c| c.last_row_idx);
-    let summaries = find_summaries_db(db_path);
-
-    let result = read_antigravity_conversation_db(db_path, summaries.as_deref(), last_row_idx)?;
-    let next_idx = if result.next_row_idx >= 0 {
-        Some(result.next_row_idx)
-    } else {
-        last_row_idx
-    };
-
-    if result.events.is_empty() && next_idx == last_row_idx && saved.is_some() {
-        return Ok(ScanStats {
-            files_scanned: 1,
-            events_upserted: 0,
-            warnings: result.warnings,
-        });
-    }
-
-    let updated_cursor = SourceCursor {
-        source_path,
-        file_id,
-        byte_offset: 0,
-        last_row_idx: next_idx,
-        checkpoint_json: None,
-    };
-    let result_count = u64::try_from(result.events.len()).unwrap_or(u64::MAX);
-    sc.commit(result.events, &updated_cursor)?;
-
-    Ok(ScanStats {
-        files_scanned: 1,
-        events_upserted: result_count,
-        warnings: result.warnings,
-    })
 }
 
 pub fn scan_sources(

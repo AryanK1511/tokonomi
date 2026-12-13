@@ -18,7 +18,7 @@ struct HubArgs {
 
 type PathFlags = (Vec<String>, Option<PathBuf>, Option<PathBuf>);
 
-fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
+pub(super) fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
     let mut rest = Vec::new();
     let mut db = None;
     let mut config = None;
@@ -33,7 +33,7 @@ fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
     Ok((rest, db, config))
 }
 
-fn default_db(config: Option<&Path>) -> PathBuf {
+pub(super) fn default_db(config: Option<&Path>) -> PathBuf {
     resolve_hub_db_path(
         None,
         configured_db_path(config).as_deref(),
@@ -48,30 +48,15 @@ fn resolve_hub_args(args: &[String]) -> Result<HubArgs, CliError> {
     Ok(HubArgs { rest, db, config })
 }
 
-fn open_hub(db: &Path) -> Result<HubState, CliError> {
+pub(super) fn open_hub(db: &Path) -> Result<HubState, CliError> {
     let audit: AuditWriter = Arc::new(Mutex::new(std::io::stderr()));
     Ok(HubState::open(db, Arc::new(SystemClock), audit)?)
 }
 
-fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
+pub(super) fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
     state
         .with_config(config)
         .map_err(|e| CliError::Args(format!("invalid config {}: {e}", config.display())))
-}
-
-pub(crate) fn run_dashboard(args: &[String]) -> Result<String, CliError> {
-    let (rest, db, config) = split_path_flags(args)?;
-    if !rest.is_empty() {
-        return Err(CliError::Args(format!(
-            "unknown argument for `tokonomi dashboard`: {} (usage: tokonomi dashboard [--db <path>] [--config <path>])",
-            rest.join(" ")
-        )));
-    }
-    let db = db.unwrap_or_else(|| default_db(config.as_deref()));
-    let config = config.unwrap_or_else(default_config_path);
-    let hub = load_config(open_hub(&db)?, &config)?;
-    tokonomi_hub::serve(hub)?;
-    Ok(String::new())
 }
 
 pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
@@ -79,10 +64,7 @@ pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
     run_hub_with(args, &OsServiceInstaller::new(home))
 }
 
-pub(crate) fn run_hub_with(
-    args: &[String],
-    installer: &dyn ServiceInstaller,
-) -> Result<String, CliError> {
+pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result<String, CliError> {
     let HubArgs { rest, db, config } = resolve_hub_args(args)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words.as_slice() {
