@@ -89,8 +89,9 @@ impl ChunkBlobStore for LocalFsBlobStore {
         fs::create_dir_all(parent)?;
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".{}.{n}.tmp", std::process::id()));
+        // A crashed process with a reused PID may have left a hard link to a live blob.
+        let mut file = fs::File::create_new(&tmp)?;
         let result = (|| {
-            let mut file = fs::File::create(&tmp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             // hard_link never replaces an existing object, unlike rename, so a racing writer

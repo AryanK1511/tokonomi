@@ -1,5 +1,5 @@
-use rusqlite::{Connection, Row, TransactionBehavior, params};
-use tokonomi_core::blob::ChunkBlobStore;
+use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::model::Tool;
 
 use super::connection::TokonomiStore;
@@ -97,6 +97,69 @@ impl TokonomiStore {
                 chunk.project,
             ],
         )?;
+        Ok(())
+    }
+
+    fn lock_trace_cursor(
+        &self,
+        path: &str,
+        expected: Option<&TraceCursor>,
+    ) -> Result<Transaction<'_>, StoreError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if self.get_trace_cursor(path)?.as_ref() != expected {
+            return Err(StoreError::Other(
+                "trace cursor changed during capture".into(),
+            ));
+        }
+        Ok(tx)
+    }
+
+    pub fn commit_trace_capture(
+        &mut self,
+        saved: Option<&TraceCursor>,
+        cursor: &TraceCursor,
+        next: &TraceCursor,
+        blobs: &dyn ChunkBlobStore,
+        chunks: &[(NewLocalTraceChunk, Vec<u8>)],
+    ) -> Result<(), StoreError> {
+        let mut tx = self.lock_trace_cursor(&cursor.source_path, saved)?;
+        if saved != Some(cursor) {
+            // The source hash must survive even a failure on the first blob.
+            Self::upsert_trace_cursor(&tx, cursor)?;
+            tx.commit()?;
+            tx = self.lock_trace_cursor(&cursor.source_path, Some(cursor))?;
+        }
+        for (seq, (chunk, bytes)) in (cursor.next_seq..).zip(chunks) {
+            let key = tokonomi_core::trace::blob_key(
+                &self.local_machine_id,
+                chunk.tool,
+                &cursor.source_hash,
+                seq,
+            );
+            if chunk.blob_key != key || chunk.source_hash != cursor.source_hash || chunk.seq != seq
+            {
+                return Err(BlobError::InvalidKey(chunk.blob_key.clone()).into());
+            }
+            let committed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trace_chunks WHERE machine_id = ?1 AND tool = ?2 AND source_hash = ?3 AND seq = ?4)",
+                params![self.local_machine_id, chunk.tool.as_str(), chunk.source_hash, to_i64(chunk.seq)],
+                |row| row.get(0),
+            )?;
+            if committed {
+                return Err(BlobError::AlreadyExists(chunk.blob_key.clone()).into());
+            }
+            // Only the current writer can own this uncommitted local key under BEGIN IMMEDIATE.
+            match blobs.put(&chunk.blob_key, bytes) {
+                Err(BlobError::AlreadyExists(_)) => {
+                    blobs.delete(&chunk.blob_key)?;
+                    blobs.put(&chunk.blob_key, bytes)?;
+                }
+                result => result?,
+            }
+            Self::insert_chunk(&tx, &self.local_machine_id, chunk)?;
+        }
+        Self::upsert_trace_cursor(&tx, next)?;
+        tx.commit()?;
         Ok(())
     }
 
