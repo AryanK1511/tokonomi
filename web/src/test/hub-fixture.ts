@@ -425,7 +425,7 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
 function makeTraceTranscripts(): Record<string, TraceTurn[]> {
   const now = Date.now();
   return {
-    "mach-mbp-01::sess-cl-9f2a41": [
+    "mach-mbp-01::claude_code::sess-cl-9f2a41": [
       {
         turn_index: 0,
         timestamp: new Date(now - 52 * 60_000).toISOString(),
@@ -487,7 +487,7 @@ verify: PASS`,
           "Implemented `tokonomi-web-assets` with strict path traversal rejection, `/api/*` exclusion, deterministic MIME types, SHA-256 ETag conditional responses, and a self-contained HTML fallback when `web/dist/` is absent. All verification gates pass.",
       },
     ],
-    "mach-linux-02::sess-cx-7c1b80": [
+    "mach-linux-02::codex::sess-cx-7c1b80": [
       {
         turn_index: 0,
         timestamp: new Date(now - 140 * 60_000).toISOString(),
@@ -520,7 +520,7 @@ LIMIT 50;`,
           "Indexed the `trace_fts` virtual table with `porter unicode61` tokenization and covered `machine_id` filtering on the join key. Benchmarked 100k chunks at 6.4ms p99.",
       },
     ],
-    "mach-mbp-01::sess-ag-44e9d2": [
+    "mach-mbp-01::antigravity::sess-ag-44e9d2": [
       {
         turn_index: 0,
         timestamp: new Date(now - 240 * 60_000).toISOString(),
@@ -831,9 +831,9 @@ class HubFixture {
     });
   }
 
-  getSessionDetail(machineId: string, sessionId: string): SessionDetailResponse | null {
+  getSessionDetail(machineId: string, sessionId: string, tool?: string): SessionDetailResponse | null {
     const found = this.sessions.find(
-      (s) => s.machine_id === machineId && s.session_id === sessionId,
+      (s) => s.machine_id === machineId && s.session_id === sessionId && (!tool || s.tool === tool),
     );
     return found ? makeSessionDetail(found) : null;
   }
@@ -847,7 +847,7 @@ class HubFixture {
       if (filters?.tool && filters.tool !== "all" && session.tool !== filters.tool) continue;
       if (filters?.machine_id && filters.machine_id !== "all" && session.machine_id !== filters.machine_id) continue;
 
-      const key = `${session.machine_id}::${session.session_id}`;
+      const key = `${session.machine_id}::${session.tool}::${session.session_id}`;
       const turns = this.transcripts[key] ?? [];
       for (const turn of turns) {
         const matches = !q || turn.content.toLowerCase().includes(q) || (turn.tool_name?.toLowerCase().includes(q) ?? false);
@@ -880,12 +880,12 @@ class HubFixture {
     };
   }
 
-  getTraceSession(machineId: string, sessionId: string): TraceSessionResponse | null {
+  getTraceSession(machineId: string, sessionId: string, tool?: string): TraceSessionResponse | null {
     const session = this.sessions.find(
-      (s) => s.machine_id === machineId && s.session_id === sessionId,
+      (s) => s.machine_id === machineId && s.session_id === sessionId && (!tool || s.tool === tool),
     );
     if (!session || !session.has_traces) return null;
-    const key = `${machineId}::${sessionId}`;
+    const key = `${machineId}::${session.tool}::${sessionId}`;
     const turns = this.transcripts[key] ?? [];
     return {
       machine_id: session.machine_id,
@@ -907,7 +907,8 @@ class HubFixture {
       if (!s.has_traces) continue;
       if (req.machine_id && s.machine_id !== req.machine_id) continue;
       if (req.session_id && s.session_id !== req.session_id) continue;
-      const key = `${s.machine_id}::${s.session_id}`;
+      if (req.tool && s.tool !== req.tool) continue;
+      const key = `${s.machine_id}::${s.tool}::${s.session_id}`;
       deletedChunks += this.transcripts[key]?.length ?? 1;
       delete this.transcripts[key];
       s.has_traces = false;

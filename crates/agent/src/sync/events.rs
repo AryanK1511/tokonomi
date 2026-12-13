@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use thiserror::Error;
 use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
+use tokonomi_core::model::UsageEvent;
 
 use tokonomi_store::StoreError;
 use tokonomi_store::TokonomiStore;
@@ -99,7 +99,7 @@ impl EventSyncer {
         let mut cursor: Option<(Timestamp, String)> = None;
         loop {
             let policy = client.policy().cloned();
-            let (endpoint, body, event_ids) = if let Some(remote) = &policy {
+            let (endpoint, body, mut batch) = if let Some(remote) = &policy {
                 let filter = resolve_effective_sync_filter(capture, sync, remote);
                 if !filter.sync_usage {
                     break;
@@ -126,27 +126,35 @@ impl EventSyncer {
                 if batch.is_empty() {
                     break;
                 }
-                let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
-                let body = serde_json::to_string(&json!({ "events": batch }))?;
-                (AgentEndpoint::Ingest, body, ids)
+                #[derive(Serialize)]
+                struct Ingest<'a> {
+                    events: &'a [UsageEvent],
+                }
+                let body = serde_json::to_string(&Ingest { events: &batch })?;
+                (AgentEndpoint::Ingest, body, batch)
             } else {
                 (AgentEndpoint::Heartbeat, heartbeat_payload(), Vec::new())
             };
             match client.post(endpoint, &body) {
                 Ok(resp) if resp.status == 200 => {
-                    if client.policy().is_none() {
+                    let Some(remote) = client.policy() else {
                         let reason = "hub response carried no collection policy".to_owned();
                         return Ok(self.schedule_retry(now_mono, rng, reason));
-                    }
-                    if client.policy() != policy.as_ref() {
-                        cursor = None;
-                    }
+                    };
                     self.backoff.reset();
                     self.next_retry_at = None;
-                    if !event_ids.is_empty() {
-                        store.mark_local_events_synced(&event_ids, now_wall)?;
+                    if !batch.is_empty() {
                         batches_sent += 1;
-                        events_synced += u64::try_from(event_ids.len()).unwrap_or(u64::MAX);
+                        batch.retain(|e| {
+                            remote.allows_tool(e.tool)
+                                && remote.allows_project(e.project.as_deref())
+                        });
+                        let acknowledged = store.acknowledge_local_events(&batch, now_wall)?;
+                        events_synced += acknowledged;
+                        // Restart only on progress so alternating policies cannot loop forever.
+                        if acknowledged > 0 && Some(remote) != policy.as_ref() {
+                            cursor = None;
+                        }
                     }
                 }
                 Err(AgentAuthError::ReEnrollRequired) => return Ok(SyncOutcome::Revoked),
@@ -264,6 +272,7 @@ mod tests {
     struct ScriptedTransport {
         replies: Script,
         seen: Seen,
+        rescan: Option<std::path::PathBuf>,
     }
 
     impl HubTransport for ScriptedTransport {
@@ -273,6 +282,17 @@ mod tests {
             _bearer: Option<&str>,
             json_body: &str,
         ) -> Result<HubResponse, String> {
+            if let Some(db) = &self.rescan
+                && url.ends_with("/ingest")
+            {
+                let mut updated = event("a");
+                updated.tokens.cache_write_1h_tokens = 7;
+                TokonomiStore::open(db)
+                    .and_then(|mut store| {
+                        store.commit_local_scan_batch(&SourceCursor::default(), &[updated])
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
             if let Ok(mut seen) = self.seen.lock() {
                 seen.push((url.to_owned(), json_body.to_owned()));
             }
@@ -288,6 +308,13 @@ mod tests {
     const POLICY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
 
     fn client(replies: &[(u16, &str)]) -> Result<(HubClient, Seen), Box<dyn std::error::Error>> {
+        scripted_client(replies, None)
+    }
+
+    fn scripted_client(
+        replies: &[(u16, &str)],
+        rescan: Option<std::path::PathBuf>,
+    ) -> Result<(HubClient, Seen), Box<dyn std::error::Error>> {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let transport = ScriptedTransport {
             replies: Arc::new(Mutex::new(
@@ -296,6 +323,7 @@ mod tests {
                     .map(|(s, b)| (String::new(), *s, (*b).to_owned()))
                     .collect(),
             )),
+            rescan,
             seen: Arc::clone(&seen),
         };
         let creds = Credentials {
@@ -319,6 +347,51 @@ mod tests {
             project: Some("/work/repo".to_owned()),
             parent_session_id: None,
         }
+    }
+
+    // Covers: R-AGNT-15, R-ST-1, R-ST-5
+    #[test]
+    fn rescan_during_ingest_leaves_only_increased_event_for_next_drain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let db = dir.path().join("store.sqlite");
+        let mut store = TokonomiStore::open(&db)?;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("a"), event("b")])?;
+        let (mut hub, seen) = scripted_client(&[(200, POLICY); 3], Some(db))?;
+        let mut syncer = EventSyncer::new();
+        for remaining in [1, 0] {
+            let outcome = syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &CapturePolicy::default(),
+                &SyncPolicy::default(),
+                Instant::now(),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            assert_eq!(
+                outcome,
+                SyncOutcome::Synced {
+                    batches_sent: 1,
+                    events_synced: 1
+                }
+            );
+            let pending = store.list_local_unsynced_events(2)?;
+            assert_eq!(pending.len(), remaining);
+            if let Some(row) = pending.first() {
+                assert_eq!(row.event_id, "a");
+                assert_eq!(row.tokens.cache_write_1h_tokens, 7);
+            }
+        }
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        for (index, expected) in [(1, 0), (2, 7)] {
+            let body: serde_json::Value = serde_json::from_str(&seen[index].1)?;
+            assert_eq!(
+                body["events"][0]["tokens"]["cache_write_1h_tokens"],
+                expected
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -349,6 +422,101 @@ mod tests {
         assert!(seen[1].0.ends_with("/api/v1/agent/ingest"));
         assert!(seen[1].1.contains("\"project\":\"/work/repo\""));
         assert!(store.list_local_unsynced_events(10)?.is_empty());
+        Ok(())
+    }
+
+    // Covers: R-AGNT-15
+    #[test]
+    fn alternating_tools_without_progress_do_not_restart_the_drain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let mut codex = event("b");
+        codex.tool = Tool::Codex;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("a"), codex])?;
+        let claude_only = r#"{"collection_policy":{"tools":["claude_code"]}}"#;
+        let codex_only = r#"{"collection_policy":{"tools":["codex"]}}"#;
+        let (mut hub, seen) = client(&[(200, claude_only), (200, codex_only), (200, claude_only)])?;
+        let mut syncer = EventSyncer::new();
+        for _ in 0..2 {
+            let outcome = syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &CapturePolicy::default(),
+                &SyncPolicy::default(),
+                Instant::now(),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            assert_eq!(
+                outcome,
+                SyncOutcome::Synced {
+                    batches_sent: 1,
+                    events_synced: 0
+                }
+            );
+            assert_eq!(store.list_local_unsynced_events(2)?.len(), 2);
+        }
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        assert_eq!(seen.len(), 3);
+        for (request, id) in seen[1..].iter().zip(["a", "b"]) {
+            let body: serde_json::Value = serde_json::from_str(&request.1)?;
+            assert_eq!(body["events"][0]["event_id"], id);
+        }
+        Ok(())
+    }
+
+    // Covers: R-AGNT-15, R-API-10
+    #[test]
+    fn mixed_ingest_retries_only_policy_rejections_after_widening()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        store.commit_local_scan_batch(
+            &SourceCursor::default(),
+            &[
+                event("a"),
+                UsageEvent {
+                    tool: Tool::Codex,
+                    ..event("b")
+                },
+                UsageEvent {
+                    project: Some("private".into()),
+                    ..event("c")
+                },
+            ],
+        )?;
+        let restricted =
+            r#"{"collection_policy":{"tools":["claude_code"],"exclude_projects":["private"]}}"#;
+        let (mut hub, seen) = client(&[
+            (200, POLICY),
+            (200, restricted),
+            (200, POLICY),
+            (200, POLICY),
+        ])?;
+        let mut syncer = EventSyncer::new();
+        for expected in [1, 2] {
+            hub.post(AgentEndpoint::Heartbeat, "{}")?;
+            let outcome = syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &CapturePolicy::default(),
+                &SyncPolicy::default(),
+                Instant::now(),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            assert_eq!(
+                outcome,
+                SyncOutcome::Synced {
+                    batches_sent: 1,
+                    events_synced: expected
+                }
+            );
+        }
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        let retry: serde_json::Value = serde_json::from_str(&seen[3].1)?;
+        assert_eq!(retry["events"][0]["event_id"], "b");
+        assert_eq!(retry["events"][1]["event_id"], "c");
+        assert!(store.list_local_unsynced_events(3)?.is_empty());
         Ok(())
     }
 

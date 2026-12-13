@@ -11,9 +11,7 @@ pub struct EncodedChunk {
 }
 
 pub fn encode_chunk(raw: &[u8]) -> std::io::Result<EncodedChunk> {
-    let compressed = zstd::bulk::compress(&redact_trace_secrets(raw), ZSTD_LEVEL)?;
-    let sha256 = sha256_hex(&compressed);
-    Ok(EncodedChunk { compressed, sha256 })
+    compress_redacted_chunk(&redact_trace_secrets(raw))
 }
 
 pub fn compress_redacted_chunk(redacted: &[u8]) -> std::io::Result<EncodedChunk> {
