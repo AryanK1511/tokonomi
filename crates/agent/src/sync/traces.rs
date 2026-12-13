@@ -202,7 +202,7 @@ impl TraceSyncer {
 mod tests {
     use super::*;
     use crate::auth::{AgentEndpoint, Credentials, HubResponse, HubTransport};
-    use crate::trace_capturer::TraceCapturer;
+    use crate::capture::capturer::TraceCapturer;
     use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
 
     struct TighteningHub;
