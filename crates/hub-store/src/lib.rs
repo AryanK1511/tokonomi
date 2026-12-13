@@ -1,4 +1,5 @@
 mod hub;
+mod machines;
 pub mod schema;
 
 use serde::{Deserialize, Serialize};
@@ -7,12 +8,15 @@ use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::trace::TraceDocKind;
 
 pub use hub::HubStore;
+pub use machines::{Enrollment, EnrollmentOutcome, MachineCredential, MachineInfo};
 pub use tokonomi_core::blob::{BlobError, ChunkBlobStore, LocalFsBlobStore};
 
 pub const SEARCH_LIMIT_CAP: usize = 200;
 
 #[derive(Debug, Error)]
 pub enum HubStoreError {
+    #[error("machine not found: {0}")]
+    MachineNotFound(String),
     #[error("hub store database error: {0}")]
     Database(String),
     #[error("hub store migration error: {0}")]

@@ -4,7 +4,7 @@ mod sse;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -16,8 +16,6 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use diesel::prelude::*;
-use diesel::sqlite::SqliteConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -29,9 +27,9 @@ use tokonomi_core::config::{
 use tokonomi_core::model::UsageEvent;
 use tokonomi_core::pricing::{PriceCatalog, bundled_price_catalog};
 
-use tokonomi_hub_store::schema::{join_tokens, machines};
 use tokonomi_hub_store::{ChunkBlobStore, ChunkUpload, HubStore, LocalFsBlobStore};
-pub use tokonomi_hub_store::{DeletionReport, IndexReport, TraceDeletion};
+pub use tokonomi_hub_store::{DeletionReport, IndexReport, MachineInfo, TraceDeletion};
+use tokonomi_hub_store::{Enrollment, EnrollmentOutcome, HubStoreError, MachineCredential};
 use tokonomi_store::unified::TokonomiStore;
 
 use crate::api::format_ts_us;
@@ -190,14 +188,6 @@ impl fmt::Debug for HubState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Queryable)]
-pub struct MachineInfo {
-    pub machine_id: String,
-    pub hostname: String,
-    pub created_at_us: i64,
-    pub revoked_at_us: Option<i64>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuedJoinToken {
     pub join_token: String,
@@ -214,9 +204,12 @@ pub enum HubError {
     Store(String),
 }
 
-impl From<diesel::result::Error> for HubError {
-    fn from(err: diesel::result::Error) -> Self {
-        store_err(err)
+impl From<HubStoreError> for HubError {
+    fn from(err: HubStoreError) -> Self {
+        match err {
+            HubStoreError::MachineNotFound(id) => Self::MachineNotFound(id),
+            other => store_err(other),
+        }
     }
 }
 
@@ -368,14 +361,15 @@ impl HubState {
         agent_version: &str,
         now_us: i64,
     ) -> Result<(), HubError> {
-        let local_id = &self.local_machine_id;
-        diesel::update(machines::table.find(local_id))
-            .set(machines::hostname.eq(hostname))
-            .execute(&mut *self.conn()?)
-            .map_err(store_err)?;
-        self.store
-            .record_machine_seen(local_id, now_us, Some(os), Some(arch), Some(agent_version))
-            .map_err(store_err)
+        self.store.update_local_machine_seen(
+            &self.local_machine_id,
+            hostname,
+            os,
+            arch,
+            agent_version,
+            now_us,
+        )?;
+        Ok(())
     }
 
     pub fn poll_external_changes(&self) -> Result<bool, HubError> {
@@ -423,9 +417,12 @@ impl HubState {
         self.with_active(|c| c.collection_policy(machine_id))
     }
 
-    fn ensure_machine_entry(&self, machine_id: &str, hostname: &str) -> Result<(), HubError> {
+    fn ensure_machine_entry(&self, machine_id: &str, hostname: &str) -> std::io::Result<()> {
         reload_config(&self.config, &self.events, self.clock.as_ref());
-        let mut state = self.config.lock().map_err(store_err)?;
+        let mut state = self
+            .config
+            .lock()
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         let Some(path) = state.path.clone() else {
             return Ok(());
         };
@@ -439,10 +436,10 @@ impl HubState {
         if let Some(map) = machines_mut(root).and_then(Value::as_object_mut) {
             map.insert(machine_id.to_owned(), json!({ "hostname": hostname }));
         }
-        let mut text = serde_json::to_string_pretty(&value).map_err(store_err)?;
+        let mut text = serde_json::to_string_pretty(&value)?;
         text.push('\n');
-        let (active, value) = parse_config(&text).map_err(store_err)?;
-        write_atomic(&path, text.as_bytes()).map_err(store_err)?;
+        let (active, value) = parse_config(&text).map_err(std::io::Error::other)?;
+        write_atomic(&path, text.as_bytes())?;
         state.activate(active, value, hex_digest(text.as_bytes()));
         Ok(())
     }
@@ -456,10 +453,6 @@ impl HubState {
 
     pub fn store(&self) -> &HubStore {
         &self.store
-    }
-
-    fn conn(&self) -> Result<MutexGuard<'_, SqliteConnection>, HubError> {
-        self.store.connection().map_err(store_err)
     }
 
     fn audit(&self, event: &str, machine_id: Option<&str>, outcome: &str) {
@@ -479,27 +472,8 @@ impl HubState {
         let now = self.clock.now_us();
         let join_token = format!("{JOIN_TOKEN_PREFIX}{}", random_base64url(SECRET_BYTES)?);
         let expires_at_us = now.saturating_add(JOIN_TOKEN_TTL_US);
-        let mut conn = self.conn()?;
-        if let Some(id) = machine_id {
-            let exists: i64 = machines::table
-                .find(id)
-                .count()
-                .get_result(&mut *conn)
-                .map_err(store_err)?;
-            if exists == 0 {
-                return Err(HubError::MachineNotFound(id.to_owned()));
-            }
-        }
-        diesel::insert_into(join_tokens::table)
-            .values((
-                join_tokens::token_hash.eq(digest(&join_token)),
-                join_tokens::machine_id.eq(machine_id),
-                join_tokens::created_at_us.eq(now),
-                join_tokens::expires_at_us.eq(expires_at_us),
-            ))
-            .execute(&mut *conn)
-            .map_err(store_err)?;
-        drop(conn);
+        self.store
+            .create_join_token(&digest(&join_token), machine_id, now, expires_at_us)?;
         let server_url = self.with_active(|c| c.server_url.clone());
         Ok(IssuedJoinToken {
             join_command: format!("tokonomi agent enroll {server_url} {join_token}"),
@@ -510,16 +484,7 @@ impl HubState {
     }
 
     pub fn list_machines(&self) -> Result<Vec<MachineInfo>, HubError> {
-        machines::table
-            .select((
-                machines::machine_id,
-                machines::hostname,
-                machines::created_at_us,
-                machines::revoked_at_us,
-            ))
-            .order(machines::created_at_us.asc())
-            .load(&mut *self.conn()?)
-            .map_err(store_err)
+        self.store.list_machines().map_err(Into::into)
     }
 
     pub fn reindex_traces(&self) -> Result<IndexReport, HubError> {
@@ -558,28 +523,7 @@ impl HubState {
     }
 
     pub fn revoke_machine(&self, machine_id: &str) -> Result<(), HubError> {
-        let now = self.clock.now_us();
-        {
-            let mut conn = self.conn()?;
-            let updated = diesel::update(
-                machines::table
-                    .find(machine_id)
-                    .filter(machines::revoked_at_us.is_null()),
-            )
-            .set(machines::revoked_at_us.eq(Some(now)))
-            .execute(&mut *conn)
-            .map_err(store_err)?;
-            if updated == 0 {
-                let exists: i64 = machines::table
-                    .find(machine_id)
-                    .count()
-                    .get_result(&mut *conn)
-                    .map_err(store_err)?;
-                if exists == 0 {
-                    return Err(HubError::MachineNotFound(machine_id.to_owned()));
-                }
-            }
-        }
+        self.store.revoke_machine(machine_id, self.clock.now_us())?;
         self.audit("revoke", Some(machine_id), "success");
         Ok(())
     }
@@ -602,80 +546,35 @@ impl HubState {
             self.audit("enroll", claimed_local_id, "self_enrollment_rejected");
             return Ok(EnrollOutcome::SelfEnrollment);
         }
-        let token_hash = digest(join_token);
         let new_machine_id = format!("{MACHINE_ID_PREFIX}{}", random_base64url(MACHINE_ID_BYTES)?);
         let machine_secret = format!("{MACHINE_SECRET_PREFIX}{}", random_base64url(SECRET_BYTES)?);
-        let secret_hash = digest(&machine_secret);
-        let now = self.clock.now_us();
-
-        let outcome = self
-            .conn()?
-            .immediate_transaction(|conn| -> Result<_, HubError> {
-                let row: Option<(Option<String>, i64, Option<i64>)> = join_tokens::table
-                    .find(&token_hash)
-                    .select((
-                        join_tokens::machine_id,
-                        join_tokens::expires_at_us,
-                        join_tokens::consumed_at_us,
-                    ))
-                    .first(conn)
-                    .optional()?;
-                let target = match row {
-                    Some((target, expires_at_us, None)) if now < expires_at_us => target,
-                    _ => return Ok(EnrollOutcome::Unauthorized),
-                };
-                let Some(hostname) = hostname else {
-                    return Ok(EnrollOutcome::BadRequest);
-                };
-                let consumed = diesel::update(
-                    join_tokens::table
-                        .find(&token_hash)
-                        .filter(join_tokens::consumed_at_us.is_null()),
-                )
-                .set(join_tokens::consumed_at_us.eq(Some(now)))
-                .execute(conn)?;
-                if consumed != 1 {
-                    return Ok(EnrollOutcome::Unauthorized);
-                }
-                let machine_id = match target {
-                    Some(id) => {
-                        diesel::update(machines::table.find(&id))
-                            .set((
-                                machines::hostname.eq(hostname),
-                                machines::secret_hash.eq(&secret_hash),
-                                machines::revoked_at_us.eq(None::<i64>),
-                            ))
-                            .execute(conn)?;
-                        id
-                    }
-                    None => {
-                        diesel::insert_into(machines::table)
-                            .values((
-                                machines::machine_id.eq(&new_machine_id),
-                                machines::hostname.eq(hostname),
-                                machines::secret_hash.eq(&secret_hash),
-                                machines::created_at_us.eq(now),
-                            ))
-                            .execute(conn)?;
-                        new_machine_id.clone()
-                    }
-                };
-                HubStore::record_machine_seen_on(conn, &machine_id, now, os, arch, agent_version)?;
-                self.ensure_machine_entry(&machine_id, hostname)?;
+        let outcome = self.store.enroll_machine(
+            Enrollment {
+                token_hash: &digest(join_token),
+                new_machine_id,
+                secret_hash: &digest(&machine_secret),
+                hostname,
+                os,
+                arch,
+                agent_version,
+                now_us: self.clock.now_us(),
+            },
+            |id, hostname| self.ensure_machine_entry(id, hostname),
+        )?;
+        match outcome {
+            EnrollmentOutcome::Created(machine_id) => {
+                self.audit("enroll", Some(&machine_id), "success");
                 Ok(EnrollOutcome::Created {
                     machine_id,
                     machine_secret,
                 })
-            })?;
-
-        match &outcome {
-            EnrollOutcome::Created { machine_id, .. } => {
-                self.audit("enroll", Some(machine_id), "success");
             }
-            EnrollOutcome::Unauthorized => self.audit("auth_failure", None, "unauthorized"),
-            EnrollOutcome::BadRequest | EnrollOutcome::SelfEnrollment => {}
+            EnrollmentOutcome::InvalidToken => {
+                self.audit("auth_failure", None, "unauthorized");
+                Ok(EnrollOutcome::Unauthorized)
+            }
+            EnrollmentOutcome::InvalidHostname => Ok(EnrollOutcome::BadRequest),
         }
-        Ok(outcome)
     }
 
     fn authenticate(&self, headers: &HeaderMap) -> Result<Option<String>, HubError> {
@@ -689,24 +588,17 @@ impl HubState {
             return Ok(None);
         };
         let presented = digest(secret);
-        let row: Option<(String, Option<Vec<u8>>, Option<i64>)> = machines::table
-            .filter(machines::secret_hash.eq(&presented))
-            .select((
-                machines::machine_id,
-                machines::secret_hash,
-                machines::revoked_at_us,
-            ))
-            .first(&mut *self.conn()?)
-            .optional()
-            .map_err(store_err)?;
-        match row {
-            Some((machine_id, stored, revoked_at_us))
-                if bool::from(
-                    stored
-                        .as_deref()
-                        .unwrap_or_default()
-                        .ct_eq(presented.as_slice()),
-                ) =>
+        match self.store.machine_credential(&presented)? {
+            Some(MachineCredential {
+                machine_id,
+                secret_hash: stored,
+                revoked_at_us,
+            }) if bool::from(
+                stored
+                    .as_deref()
+                    .unwrap_or_default()
+                    .ct_eq(presented.as_slice()),
+            ) =>
             {
                 if revoked_at_us.is_none() {
                     Ok(Some(machine_id))
