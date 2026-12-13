@@ -11,6 +11,7 @@ import {
 import { Link } from "react-router-dom";
 import { useOverviewQuery } from "@/api/hub/overview";
 import { EChart } from "@/components/charts/EChart";
+import { Standings } from "@/components/podium/Standings";
 import {
   HubUnavailableBanner,
   PageHeader,
@@ -44,7 +45,7 @@ export function OverviewPage() {
   const [range, setRange] = useState<string>("30d");
   const { theme } = useTheme();
 
-  const { data, isLoading, error, refetch } = useOverviewQuery(range);
+  const { data, isLoading, isPlaceholderData, error, refetch } = useOverviewQuery(range);
 
   const burnChartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";
@@ -176,7 +177,10 @@ export function OverviewPage() {
         title="Overview"
         subtitle="Multi-machine token burn, API-equivalent value, and flat-rate subscription ROI"
         actions={
-          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5">
+          <div
+            aria-busy={isPlaceholderData}
+            className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5 aria-busy:opacity-60"
+          >
             {RANGES.map((r) => (
               <button
                 key={r.id}
@@ -242,7 +246,7 @@ export function OverviewPage() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Panel className="p-4">
               <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
-                <span>API-Equivalent Burn ({range})</span>
+                <span>API-Equivalent Burn ({data.range})</span>
                 <Zap className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               </div>
               <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums">
@@ -324,82 +328,85 @@ export function OverviewPage() {
             </Panel>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-            {data.by_tool.map((item) => {
-              const meta = TOOL_META[item.tool];
-              const pct =
-                item.plan_price_nanodollars && item.plan_price_nanodollars > 0
-                  ? Math.min(
-                      100,
-                      Math.round(
-                        (item.api_cost_nanodollars / item.plan_price_nanodollars) * 100,
-                      ),
-                    )
-                  : 0;
-              return (
-                <Panel key={item.tool} className="p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <ToolBadge tool={item.tool} />
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                      {item.plan_label ?? "No plan"}
-                    </span>
-                  </div>
+          <div className="grid items-stretch gap-3 xl:grid-cols-[1.2fr_1fr]">
+            <Standings tools={data.by_tool} />
+            <div className="grid gap-2">
+              {data.by_tool.map((item) => {
+                const meta = TOOL_META[item.tool];
+                const pct =
+                  item.plan_price_nanodollars && item.plan_price_nanodollars > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (item.api_cost_nanodollars / item.plan_price_nanodollars) * 100,
+                        ),
+                      )
+                    : 0;
+                return (
+                  <Panel key={item.tool} className="grid grid-cols-2 items-center gap-x-2 p-3">
+                    <div className="flex flex-col items-start gap-1">
+                      <ToolBadge tool={item.tool} />
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {item.plan_label ?? "No plan"}
+                      </span>
+                    </div>
 
-                  <div className="mt-3 flex items-baseline justify-between">
-                    <div>
-                      <div className="font-mono text-xl font-semibold tabular-nums">
-                        {formatUsdFromNanodollars(item.api_cost_nanodollars)}
+                    <div className="flex flex-wrap items-baseline justify-between">
+                      <div>
+                        <div className="font-mono text-xl font-semibold tabular-nums">
+                          {formatUsdFromNanodollars(item.api_cost_nanodollars)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                          vs{" "}
+                          {item.plan_price_nanodollars !== null
+                            ? `${formatUsdFromNanodollars(item.plan_price_nanodollars, 0)}/mo`
+                            : "pay-as-you-go"}
+                        </div>
                       </div>
-                      <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                        vs{" "}
-                        {item.plan_price_nanodollars !== null
-                          ? `${formatUsdFromNanodollars(item.plan_price_nanodollars, 0)}/mo`
-                          : "pay-as-you-go"}
+                      <div className="text-right">
+                        <div
+                          className="font-mono text-lg font-semibold tabular-nums"
+                          style={{ color: meta.color }}
+                        >
+                          {formatRoi(item.roi_bps)}
+                        </div>
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                          ROI
+                        </div>
                       </div>
                     </div>
-                    <div className="text-right">
+
+                    <div className="col-span-2 mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                       <div
-                        className="font-mono text-lg font-semibold tabular-nums"
-                        style={{ color: meta.color }}
-                      >
-                        {formatRoi(item.roi_bps)}
-                      </div>
-                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                        ROI
-                      </div>
+                        className="h-full rounded-full transition-all"
+                        style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                      />
                     </div>
-                  </div>
 
-                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${pct}%`, backgroundColor: meta.color }}
-                    />
-                  </div>
-
-                  <div className="mt-3 grid grid-cols-3 gap-2 border-t border-[var(--border-hairline)] pt-2.5 font-mono text-[11px] tabular-nums">
-                    <div>
-                      <div className="text-[10px] text-[var(--text-muted)]">Tokens</div>
-                      <div className="text-[var(--text-primary)]">
-                        {formatTokens(sumTokens(item.tokens))}
+                    <div className="col-span-2 mt-2 grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-[10px] text-[var(--text-muted)]">Tokens</div>
+                        <div className="text-[var(--text-primary)]">
+                          {formatTokens(sumTokens(item.tokens))}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[var(--text-muted)]">Cache Read</div>
+                        <div className="text-[var(--text-primary)]">
+                          {formatTokens(item.tokens.cache_read_tokens)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[var(--text-muted)]">Thinking</div>
+                        <div className="text-[var(--text-primary)]">
+                          {formatTokens(item.tokens.thinking_tokens)}
+                        </div>
                       </div>
                     </div>
-                    <div>
-                      <div className="text-[10px] text-[var(--text-muted)]">Cache Read</div>
-                      <div className="text-[var(--text-primary)]">
-                        {formatTokens(item.tokens.cache_read_tokens)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-[var(--text-muted)]">Thinking</div>
-                      <div className="text-[var(--text-primary)]">
-                        {formatTokens(item.tokens.thinking_tokens)}
-                      </div>
-                    </div>
-                  </div>
-                </Panel>
-              );
-            })}
+                  </Panel>
+                );
+              })}
+            </div>
           </div>
 
           <Panel className="p-4">
