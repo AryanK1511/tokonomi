@@ -18,8 +18,7 @@ use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
 };
 use tokonomi_core::blob::LocalFsBlobStore;
-use tokonomi_core::model::{Tool, UsageEvent};
-use tokonomi_core::parsers::codex::is_codex_archived_path;
+use tokonomi_core::model::Tool;
 use tokonomi_store::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
@@ -27,8 +26,7 @@ use crate::config::{
     SourcesConfig, WatcherConfig, default_config_path, default_db_path, home_dir, load_config,
 };
 use crate::scanner::{
-    ProjectAttribution, agent_sources, collect_files_with_ext, scan_into_store, scan_paths_with,
-    scan_sources_with,
+    ProjectAttribution, agent_sources, scan_files, scan_into_store, source_files,
 };
 use tokonomi_agent::watcher::plan_watch_directories;
 
@@ -215,61 +213,41 @@ impl AgentRunContext {
         }
     }
 
-    fn scan_sources(&self) -> SourcesConfig {
-        self.sources.clone()
-    }
-
-    fn capture_traces(&mut self, sources: &SourcesConfig) {
-        let policy = self.config.active().capture.clone();
+    fn capture_traces(&mut self, files: &[(Tool, PathBuf)]) {
+        let policy = &self.config.active().capture;
         if !policy.traces {
             return;
         }
         let now = Timestamp::now();
-        for (tool, dir) in [
-            (Tool::ClaudeCode, &sources.claude_projects_dirs),
-            (Tool::Codex, &sources.codex_sessions_dirs),
-        ] {
-            for path in dir.iter().flat_map(|d| collect_files_with_ext(d, "jsonl")) {
-                if is_codex_archived_path(&path) {
-                    continue;
-                }
-                let project = self.attribution.jsonl_project(tool, &path);
-                if let Err(err) = self.capturer.capture_jsonl_file(
+        for (tool, path) in files {
+            let result = if *tool == Tool::Antigravity {
+                let session_id = session_id_for(*tool, path);
+                let project = self.attribution.tracker.get(&session_id);
+                self.capturer.capture_antigravity_db(
                     &mut self.store,
                     &self.blobs,
-                    &policy,
-                    tool,
-                    &path,
-                    project.as_deref(),
+                    policy,
+                    path,
+                    project,
                     now,
-                ) {
-                    eprintln!(
-                        "warning: trace capture failed for {}: {err}",
-                        path.display()
-                    );
-                }
-            }
-        }
-        for dir in &sources.antigravity_dirs {
-            for db in collect_files_with_ext(dir, "db") {
-                if db
-                    .file_name()
-                    .is_some_and(|n| n == "conversation_summaries.db")
-                {
-                    continue;
-                }
-                let session_id = session_id_for(Tool::Antigravity, &db);
-                let project = self.attribution.tracker.get(&session_id).map(str::to_owned);
-                if let Err(err) = self.capturer.capture_antigravity_db(
+                )
+            } else {
+                let project = self.attribution.jsonl_project(*tool, path);
+                self.capturer.capture_jsonl_file(
                     &mut self.store,
                     &self.blobs,
-                    &policy,
-                    &db,
+                    policy,
+                    *tool,
+                    path,
                     project.as_deref(),
                     now,
-                ) {
-                    eprintln!("warning: trace capture failed for {}: {err}", db.display());
-                }
+                )
+            };
+            if let Err(err) = result {
+                eprintln!(
+                    "warning: trace capture failed for {}: {err}",
+                    path.display()
+                );
             }
         }
     }
@@ -292,21 +270,33 @@ impl AgentRunContext {
         }
     }
 
+    fn handle_watch_event(&mut self, reason: RescanReason) -> bool {
+        let refreshed = self.reload_config(&reason);
+        let pass = if refreshed && matches!(reason, RescanReason::FsEvents(_)) {
+            RescanReason::Periodic
+        } else {
+            reason
+        };
+        if let Err(err) = self.handle_reason(&pass) {
+            eprintln!("warning: scan pass failed: {err}");
+        }
+        refreshed
+    }
+
     fn handle_reason(&mut self, reason: &RescanReason) -> Result<u64, CliError> {
         if self.client.as_ref().is_some_and(|c| c.policy().is_none()) {
             self.sync_events();
         }
-        let sources = self.scan_sources();
-        let attribution = &mut self.attribution;
-        let mut hook = |e: &mut UsageEvent| attribution.attribute(e);
-        let stats = match reason {
-            RescanReason::FsEvents(paths) => {
-                scan_paths_with(&mut self.store, &sources, paths, &mut hook)?
-            }
-            _ => scan_sources_with(&mut self.store, &sources, &mut hook)?,
+        let changed = match reason {
+            RescanReason::FsEvents(paths) => Some(paths.as_slice()),
+            _ => None,
         };
+        let files = source_files(&self.sources, changed);
+        let stats = scan_files(&mut self.store, &files, &mut |e| {
+            self.attribution.attribute(e)
+        })?;
         self.record_local_activity();
-        self.capture_traces(&sources);
+        self.capture_traces(&files);
         self.sync_events();
         self.sync_traces(matches!(reason, RescanReason::Startup));
         Ok(stats.events_upserted)
@@ -363,10 +353,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         .map_err(|e| CliError::Args(e.to_string()))?;
     let report = watcher
         .run_with_reload(&shutdown, |reason| {
-            let refreshed = ctx.reload_config(&reason);
-            if let Err(err) = ctx.handle_reason(&reason) {
-                eprintln!("warning: scan pass failed: {err}");
-            }
+            let refreshed = ctx.handle_watch_event(reason);
             refreshed.then(|| (ctx.sources.clone(), ctx.watcher_config()))
         })
         .map_err(|e| CliError::Args(e.to_string()))?;
@@ -574,6 +561,7 @@ pub fn run_agent_with(
 mod tests {
     use super::*;
     use tokonomi_agent::auth::{AgentEndpoint, Credentials, HubResponse};
+    use tokonomi_core::model::UsageEvent;
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -663,8 +651,17 @@ mod tests {
         assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&a));
         assert!(!ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
 
+        std::fs::create_dir(&b)?;
+        let log = b.join("session.jsonl");
+        std::fs::write(&log, "{}\n")?;
+        std::fs::File::open(&log)?.set_modified(std::time::UNIX_EPOCH)?;
         write(&b)?;
-        assert!(ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
+        assert!(ctx.handle_watch_event(RescanReason::FsEvents(vec![config_path.clone()])));
+        assert!(
+            ctx.store
+                .get_trace_cursor(&log.to_string_lossy())?
+                .is_some_and(|cursor| cursor.next_seq == 1)
+        );
         assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
 
         std::fs::write(&config_path, "{ not json")?;
@@ -712,11 +709,22 @@ mod tests {
             antigravity_dirs: vec![ag.clone()],
             ..SourcesConfig::default()
         };
+        let mut ctx = context(dir.path(), sources.clone(), accept_all_client()?)?;
+        ctx.handle_reason(&RescanReason::FsEvents(vec![ag.clone()]))?;
+        assert_eq!(ctx.chunks_uploaded, 1);
+        let key = |n: &str| ag.join(n).to_string_lossy().into_owned();
+        assert!(ctx.store.get_trace_cursor(&key("x.db"))?.is_some());
+        assert!(
+            ctx.store
+                .get_trace_cursor(&key("conversation_summaries.db"))?
+                .is_none()
+        );
+
         let transport = AcceptAll::default();
         let heartbeats = Arc::clone(&transport.heartbeats);
         let client = policy_client(Box::new(transport))?;
-        let mut ctx = context(dir.path(), sources.clone(), client)?;
-        ctx.capture_traces(&sources);
+        let mut ctx = context(&dir.path().join("idle"), sources.clone(), client)?;
+        ctx.capture_traces(&source_files(&sources, None));
 
         // Only the first pass has a pending chunk to refresh the idle timer.
         for expected_heartbeats in [1, 2] {
@@ -727,13 +735,6 @@ mod tests {
             ctx.sync_events();
             assert_eq!(heartbeats.load(Ordering::Relaxed), expected_heartbeats);
         }
-        let key = |n: &str| ag.join(n).to_string_lossy().into_owned();
-        assert!(ctx.store.get_trace_cursor(&key("x.db"))?.is_some());
-        assert!(
-            ctx.store
-                .get_trace_cursor(&key("conversation_summaries.db"))?
-                .is_none()
-        );
         Ok(())
     }
 
@@ -754,9 +755,34 @@ mod tests {
             ..SourcesConfig::default()
         };
         let mut ctx = context(dir.path(), sources, accept_all_client()?)?;
+        let old = proj.join("s1.jsonl");
+        let changed = proj.join("changed.jsonl");
+        std::fs::write(&changed, "{}\n")?;
+        for path in [&old, &changed] {
+            std::fs::File::open(path)?.set_modified(std::time::UNIX_EPOCH)?;
+        }
         assert_eq!(ctx.handle_reason(&RescanReason::FsEvents(Vec::new()))?, 0);
+        assert!(!ctx.handle_watch_event(RescanReason::FsEvents(vec![
+            changed.clone(),
+            changed.clone()
+        ])));
+        assert!(
+            ctx.store
+                .get_trace_cursor(&changed.to_string_lossy())?
+                .is_some_and(|cursor| cursor.next_seq == 1)
+        );
+        assert!(
+            ctx.store
+                .get_trace_cursor(&old.to_string_lossy())?
+                .is_none()
+        );
         assert!(ctx.store.list_usage_events(None)?.is_empty());
         assert_eq!(ctx.handle_reason(&RescanReason::Periodic)?, 1);
+        assert!(
+            ctx.store
+                .get_trace_cursor(&old.to_string_lossy())?
+                .is_some_and(|cursor| cursor.next_seq == 1)
+        );
         assert_eq!(ctx.events_synced, 1);
         let local = ctx.store.local_machine_record()?;
         assert!(local.last_seen_at_us.is_some());
@@ -844,7 +870,7 @@ mod tests {
             }],
         )?;
         ctx.attribution.hydrate(&ctx.store)?;
-        ctx.capture_traces(&sources);
+        ctx.capture_traces(&source_files(&sources, None));
         ctx.sync_traces(false);
         assert_eq!(ctx.chunks_uploaded, 0);
         let local = ctx.store.local_machine_id()?;
