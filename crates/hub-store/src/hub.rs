@@ -17,7 +17,7 @@ use tokonomi_core::trace::{
 
 use crate::schema::{machines, sessions, trace_chunks, usage_events};
 use tokonomi_store::error::StoreError;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::unified::{REFRESH_SESSION_SQL, TokonomiStore};
 
 use crate::{
     ChunkBlobStore, ChunkUpload, DeletionReport, HubStoreError, HubUsageEvent, IndexReport,
@@ -486,37 +486,6 @@ fn extract_transcript_turns(tool: Tool, raw: &[u8], turns: &mut Vec<TranscriptTu
     }
 }
 
-const REFRESH_SESSION_SQL: &str = "
-INSERT INTO sessions (machine_id, tool, session_id, project, parent_session_id, is_subagent,
-    first_event_us, last_event_us, event_count, input_tokens, output_tokens, thinking_tokens,
-    cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
-SELECT e.machine_id, e.tool, e.session_id,
-    (SELECT p.project FROM {usage} p
-      WHERE p.machine_id = e.machine_id AND p.tool = e.tool AND p.session_id = e.session_id
-        AND p.project <> '' ORDER BY p.timestamp_us, p.event_id LIMIT 1),
-    (SELECT p.parent_session_id FROM {usage} p
-      WHERE p.machine_id = e.machine_id AND p.tool = e.tool AND p.session_id = e.session_id
-        AND p.parent_session_id <> '' ORDER BY p.timestamp_us, p.event_id LIMIT 1),
-    MAX(e.is_subagent), MIN(e.timestamp_us), MAX(e.timestamp_us), COUNT(*),
-    SUM(e.input_tokens), SUM(e.output_tokens), SUM(e.thinking_tokens),
-    SUM(e.cache_read_tokens), SUM(e.cache_write_5m_tokens), SUM(e.cache_write_1h_tokens)
-FROM {usage} e
-WHERE e.machine_id = ?1 AND e.tool = ?2 AND e.session_id = ?3
-GROUP BY e.machine_id, e.tool, e.session_id
-ON CONFLICT (machine_id, tool, session_id) DO UPDATE SET
-    project = excluded.project,
-    parent_session_id = excluded.parent_session_id,
-    is_subagent = excluded.is_subagent,
-    first_event_us = excluded.first_event_us,
-    last_event_us = excluded.last_event_us,
-    event_count = excluded.event_count,
-    input_tokens = excluded.input_tokens,
-    output_tokens = excluded.output_tokens,
-    thinking_tokens = excluded.thinking_tokens,
-    cache_read_tokens = excluded.cache_read_tokens,
-    cache_write_5m_tokens = excluded.cache_write_5m_tokens,
-    cache_write_1h_tokens = excluded.cache_write_1h_tokens";
-
 const SEARCH_SQL: &str = "
 SELECT trace_fts.machine_id AS machine_id, trace_fts.tool AS tool, trace_fts.session_id AS session_id,
     trace_fts.source_hash AS source_hash, trace_fts.seq AS seq, trace_fts.kind AS kind, trace_fts.timestamp_us AS timestamp_us,
@@ -656,10 +625,6 @@ impl HubStore {
         self.pragma_int("SELECT data_version AS value FROM pragma_data_version()")
     }
 
-    fn refresh_session_sql(&self) -> String {
-        REFRESH_SESSION_SQL.replace("{usage}", USAGE_TABLE)
-    }
-
     fn load_event(
         &self,
         conn: &mut SqliteConnection,
@@ -774,7 +739,6 @@ impl HubStore {
         machine_id: &str,
         events: &[UsageEvent],
     ) -> Result<IngestOutcome, HubStoreError> {
-        let refresh_sql = self.refresh_session_sql();
         self.conn()?.immediate_transaction(|conn| {
             let mut outcome = IngestOutcome::default();
             let mut touched = BTreeSet::new();
@@ -794,7 +758,7 @@ impl HubStore {
                 self.upsert_event_row(conn, &event_to_row(machine_id, &merged))?;
             }
             for (tool, session_id) in &touched {
-                diesel::sql_query(&refresh_sql)
+                diesel::sql_query(REFRESH_SESSION_SQL)
                     .bind::<Text, _>(machine_id)
                     .bind::<Text, _>(tool)
                     .bind::<Text, _>(session_id)
