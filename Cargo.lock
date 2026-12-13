@@ -1409,7 +1409,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
- "diesel",
  "futures-core",
  "getrandom 0.3.4",
  "http-body-util",
