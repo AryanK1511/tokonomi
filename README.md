@@ -26,7 +26,7 @@ Run `just` from the repo root to list the recipes.
 
 To start fresh, stop the agent and Hub, then run `just reset`. It shows the default Tokonomi data, config, and cache directories and asks before deleting them. For databases or configs saved at custom paths, handle those files separately. Run `just local --no-scan` to check the empty database before a normal scan re-imports your logs.
 
-The Tokonomi Store schema is `UNIFIED_SCHEMA_SQL` in `crates/store/src/unified.rs`; it is created when the store first opens.
+The Tokonomi Store schema is `UNIFIED_SCHEMA_SQL` in `crates/store/src/unified/schema.rs`; it is created when the store first opens.
 
 ### Build and run the CLI
 
