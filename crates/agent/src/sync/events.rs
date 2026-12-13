@@ -425,6 +425,46 @@ mod tests {
         Ok(())
     }
 
+    // Covers: R-AGNT-15
+    #[test]
+    fn alternating_tools_without_progress_do_not_restart_the_drain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let mut codex = event("b");
+        codex.tool = Tool::Codex;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("a"), codex])?;
+        let claude_only = r#"{"collection_policy":{"tools":["claude_code"]}}"#;
+        let codex_only = r#"{"collection_policy":{"tools":["codex"]}}"#;
+        let (mut hub, seen) = client(&[(200, claude_only), (200, codex_only), (200, claude_only)])?;
+        let mut syncer = EventSyncer::new();
+        for _ in 0..2 {
+            let outcome = syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &CapturePolicy::default(),
+                &SyncPolicy::default(),
+                Instant::now(),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            assert_eq!(
+                outcome,
+                SyncOutcome::Synced {
+                    batches_sent: 1,
+                    events_synced: 0
+                }
+            );
+            assert_eq!(store.list_local_unsynced_events(2)?.len(), 2);
+        }
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        assert_eq!(seen.len(), 3);
+        for (request, id) in seen[1..].iter().zip(["a", "b"]) {
+            let body: serde_json::Value = serde_json::from_str(&request.1)?;
+            assert_eq!(body["events"][0]["event_id"], id);
+        }
+        Ok(())
+    }
+
     // Covers: R-AGNT-15, R-API-10
     #[test]
     fn mixed_ingest_retries_only_policy_rejections_after_widening()

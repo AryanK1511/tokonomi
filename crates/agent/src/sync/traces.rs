@@ -246,6 +246,81 @@ mod tests {
 
     // Covers: R-LFT-16, R-HUB-1
     #[test]
+    fn widening_after_tool_rejection_defers_replay_until_next_drain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct Hub(std::cell::Cell<usize>);
+        impl HubTransport for Hub {
+            fn post(&self, _: &str, _: Option<&str>, _: &str) -> Result<HubResponse, String> {
+                Ok(HubResponse {
+                    status: 200,
+                    body: r#"{"collection_policy":{}}"#.into(),
+                })
+            }
+
+            fn post_bytes(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                headers: &[(&str, String)],
+                _: &[u8],
+            ) -> Result<HubResponse, String> {
+                let index = self.0.get();
+                let expected = ["claude_code", "codex", "claude_code"][index];
+                assert!(headers.contains(&("X-Tokonomi-Tool", expected.into())));
+                self.0.set(index + 1);
+                if index == 0 {
+                    return Ok(HubResponse {
+                        status: 200,
+                        body: r#"{"collection_policy":{"tools":["codex"]}}"#.into(),
+                    });
+                }
+                self.post("", None, "")
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let capture = CapturePolicy::default();
+        let mut store = TokonomiStore::open_in_memory()?;
+        let mut capturer = TraceCapturer::new();
+        let mut now = Timestamp::now();
+        for tool in [Tool::ClaudeCode, Tool::Codex] {
+            now += jiff::SignedDuration::from_hours(1);
+            let path = dir.path().join(format!("{}.jsonl", tool.as_str()));
+            std::fs::write(&path, "{}\n")?;
+            capturer.capture_jsonl_file(&mut store, &blobs, &capture, tool, &path, None, now)?;
+        }
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".into(),
+            machine_id: "m".into(),
+            machine_secret: "tks_1".into(),
+        };
+        let mut client = HubClient::new(creds, Box::new(Hub(std::cell::Cell::new(0))), false)?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        let mut syncer = TraceSyncer::new(Instant::now());
+        for remaining in [1, 0] {
+            let out = syncer.drain_once(
+                &mut store,
+                &blobs,
+                &mut client,
+                &capture,
+                &SyncPolicy::default(),
+                false,
+                now,
+                &mut |_| {},
+            )?;
+            assert_eq!(out.chunks_uploaded, 1);
+            let pending = store.list_local_unsynced_chunks(2)?;
+            assert_eq!(pending.len(), remaining);
+            if let Some(chunk) = pending.first() {
+                assert_eq!(chunk.tool, Tool::ClaudeCode);
+            }
+        }
+        Ok(())
+    }
+
+    // Covers: R-LFT-16, R-HUB-1
+    #[test]
     fn rejected_trace_retries_after_widening() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
