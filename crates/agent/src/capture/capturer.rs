@@ -18,7 +18,7 @@ use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{TraceCursor, effective_trace_cursor};
 use tokonomi_store::unified::{NewLocalTraceChunk, PurgeReport, TokonomiStore};
 
-use crate::trace_source::{file_identity, rows_after, session_id_for, table_has_column};
+use crate::capture::source::{file_identity, rows_after, session_id_for, table_has_column};
 
 const TRACE_PARSER_VERSION: i64 = 1;
 const SECONDS_PER_DAY: i64 = 86_400;
