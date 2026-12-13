@@ -144,3 +144,42 @@ pub fn extract_trace_docs(tool: Tool, jsonl: &[u8]) -> Vec<TraceDoc> {
     visit_trace_blocks(tool, jsonl, |_, _, _, doc| docs.extend(doc));
     docs
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-STOR-32
+    #[test]
+    fn claude_indexes_standalone_strings_but_only_typed_blocks_in_arrays() {
+        let raw = br#"{"type":"user","message":{"content":"prompt"}}
+{"type":"assistant","message":{"content":["bare",{"type":"thinking","thinking":"hidden"},{"type":"text","text":"reply"}]}}"#;
+        let docs = extract_trace_docs(Tool::ClaudeCode, raw);
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].text, "prompt");
+        assert_eq!(docs[1].text, "reply");
+    }
+
+    // Covers: R-STOR-32
+    #[test]
+    fn only_antigravity_keeps_empty_strings_in_document_order() {
+        let raw = br#"{"type":"user","message":{"content":""}}"#;
+        assert!(extract_trace_docs(Tool::ClaudeCode, raw).is_empty());
+        let raw = br#"{"table":"steps","fields":["","later"]}"#;
+        let docs = extract_trace_docs(Tool::Antigravity, raw);
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].text, "");
+        assert_eq!(docs[1].text, "later");
+    }
+
+    // Covers: R-STOR-32
+    #[test]
+    fn codex_ignores_message_payloads_outside_response_items() {
+        let raw =
+            br#"{"type":"event_msg","payload":{"type":"message","role":"user","content":"ignored"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"indexed"}}"#;
+        let docs = extract_trace_docs(Tool::Codex, raw);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].text, "indexed");
+    }
+}
