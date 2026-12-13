@@ -1,5 +1,5 @@
-use rusqlite::{Connection, Row, TransactionBehavior, params};
-use tokonomi_core::blob::ChunkBlobStore;
+use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::config::RedactionPolicy;
 use tokonomi_core::model::Tool;
 
@@ -106,26 +106,81 @@ impl TokonomiStore {
         Ok(())
     }
 
+    fn lock_trace_cursor(
+        &self,
+        path: &str,
+        expected: Option<&TraceCursor>,
+    ) -> Result<Transaction<'_>, StoreError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if self.get_trace_cursor(path)?.as_ref() != expected {
+            return Err(StoreError::Other(
+                "trace cursor changed during capture".into(),
+            ));
+        }
+        Ok(tx)
+    }
+
+    pub fn commit_trace_capture(
+        &mut self,
+        saved: Option<&TraceCursor>,
+        cursor: &TraceCursor,
+        next: &TraceCursor,
+        blobs: &dyn ChunkBlobStore,
+        policy: &RedactionPolicy,
+        chunks: &[(NewLocalTraceChunk, Vec<u8>)],
+    ) -> Result<(), StoreError> {
+        let hashes = policy.capture_pattern_hashes();
+        let mut tx = self.lock_trace_cursor(&cursor.source_path, saved)?;
+        if saved != Some(cursor) {
+            // The source hash must survive even a failure on the first blob.
+            Self::upsert_trace_cursor(&tx, cursor)?;
+            tx.commit()?;
+            tx = self.lock_trace_cursor(&cursor.source_path, Some(cursor))?;
+        }
+        for (seq, (chunk, bytes)) in (cursor.next_seq..).zip(chunks) {
+            let key = tokonomi_core::trace::blob_key(
+                &self.local_machine_id,
+                chunk.tool,
+                &cursor.source_hash,
+                seq,
+            );
+            if chunk.blob_key != key || chunk.source_hash != cursor.source_hash || chunk.seq != seq
+            {
+                return Err(BlobError::InvalidKey(chunk.blob_key.clone()).into());
+            }
+            let committed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trace_chunks WHERE machine_id = ?1 AND tool = ?2 AND source_hash = ?3 AND seq = ?4)",
+                params![self.local_machine_id, chunk.tool.as_str(), chunk.source_hash, to_i64(chunk.seq)],
+                |row| row.get(0),
+            )?;
+            if committed {
+                return Err(BlobError::AlreadyExists(chunk.blob_key.clone()).into());
+            }
+            // Only the current writer can own this uncommitted local key under BEGIN IMMEDIATE.
+            match blobs.put(&chunk.blob_key, bytes) {
+                Err(BlobError::AlreadyExists(_)) => {
+                    blobs.delete(&chunk.blob_key)?;
+                    blobs.put(&chunk.blob_key, bytes)?;
+                }
+                result => result?,
+            }
+            Self::insert_chunk(&tx, &self.local_machine_id, chunk, hashes.as_deref())?;
+        }
+        Self::upsert_trace_cursor(&tx, next)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn commit_local_trace_batch(
         &mut self,
         cursor: &TraceCursor,
         chunks: &[NewLocalTraceChunk],
     ) -> Result<(), StoreError> {
-        self.commit_local_trace_batch_with_policy(cursor, chunks, None)
-    }
-
-    pub fn commit_local_trace_batch_with_policy(
-        &mut self,
-        cursor: &TraceCursor,
-        chunks: &[NewLocalTraceChunk],
-        policy: Option<&RedactionPolicy>,
-    ) -> Result<(), StoreError> {
-        let hashes = policy.and_then(RedactionPolicy::capture_pattern_hashes);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for chunk in chunks {
-            Self::insert_chunk(&tx, &self.local_machine_id, chunk, hashes.as_deref())?;
+            Self::insert_chunk(&tx, &self.local_machine_id, chunk, None)?;
         }
         Self::upsert_trace_cursor(&tx, cursor)?;
         tx.commit()?;
@@ -281,6 +336,98 @@ impl TokonomiStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokonomi_core::blob::LocalFsBlobStore;
+    use tokonomi_core::trace::blob_key;
+
+    // Covers: R-LFT-11, R-LFT-12
+    #[test]
+    fn capture_validates_identity_and_preserves_committed_bytes() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open_in_memory()?;
+        let tool = Tool::Codex;
+        let cursor = crate::effective_trace_cursor(tool, "log", None, None, 4, 1);
+        let next = TraceCursor {
+            next_seq: 1,
+            byte_offset: 4,
+            ..cursor.clone()
+        };
+        let key = blob_key(&store.local_machine_id()?, tool, &cursor.source_hash, 0);
+        let chunk = NewLocalTraceChunk {
+            tool,
+            session_id: "session".into(),
+            source_hash: cursor.source_hash.clone(),
+            seq: 0,
+            sha256: tokonomi_core::model::sha256_hex(b"data"),
+            blob_key: key.clone(),
+            compressed_bytes: 4,
+            parser_version: 1,
+            captured_at_us: 1,
+            project: None,
+        };
+        let policy = RedactionPolicy::default();
+        let invalid = [
+            NewLocalTraceChunk {
+                blob_key: blob_key(&store.local_machine_id()?, tool, &cursor.source_hash, 1),
+                ..chunk.clone()
+            },
+            NewLocalTraceChunk {
+                source_hash: "b".repeat(64),
+                ..chunk.clone()
+            },
+            NewLocalTraceChunk {
+                seq: 1,
+                ..chunk.clone()
+            },
+        ];
+        for bad in invalid {
+            let saved = store.get_trace_cursor("log")?;
+            assert!(matches!(
+                store.commit_trace_capture(
+                    saved.as_ref(),
+                    &cursor,
+                    &next,
+                    &blobs,
+                    &policy,
+                    &[(bad, b"data".to_vec())]
+                ),
+                Err(StoreError::Blob(BlobError::InvalidKey(_)))
+            ));
+            assert_eq!(store.get_trace_cursor("log")?.as_ref(), Some(&cursor));
+            assert!(store.list_trace_chunks(None)?.is_empty());
+            assert!(!blobs.exists(&key)?);
+        }
+        store.commit_trace_capture(
+            Some(&cursor),
+            &cursor,
+            &next,
+            &blobs,
+            &policy,
+            &[(chunk.clone(), b"data".to_vec())],
+        )?;
+        let rows = store.list_trace_chunks(None)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].blob_key, key);
+        assert_eq!(rows[0].sha256, chunk.sha256);
+        assert_eq!(rows[0].capture_pattern_hashes.as_deref(), Some(""));
+        assert_eq!(store.get_trace_cursor("log")?, Some(next.clone()));
+
+        let conflict = [(chunk, b"oops".to_vec())];
+        assert!(matches!(
+            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &policy, &conflict),
+            Err(StoreError::Other(_))
+        ));
+        assert_eq!(store.get_trace_cursor("log")?, Some(next.clone()));
+        // A lagging cursor cannot authorize replacing an existing row.
+        store.put_trace_cursor(&cursor)?;
+        assert!(matches!(
+            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &policy, &conflict),
+            Err(StoreError::Blob(BlobError::AlreadyExists(_)))
+        ));
+        assert_eq!(store.list_trace_chunks(None)?, rows);
+        assert_eq!(blobs.get(&key)?, Some(b"data".to_vec()));
+        Ok(())
+    }
 
     // Covers: R-LFT-16
     #[test]

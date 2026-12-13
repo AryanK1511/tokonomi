@@ -89,8 +89,9 @@ impl ChunkBlobStore for LocalFsBlobStore {
         fs::create_dir_all(parent)?;
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".{}.{n}.tmp", std::process::id()));
+        // A crashed process with a reused PID may have left a hard link to a live blob.
+        let mut file = fs::File::create_new(&tmp)?;
         let result = (|| {
-            let mut file = fs::File::create(&tmp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             // hard_link never replaces an existing object, unlike rename, so a racing writer
@@ -120,5 +121,30 @@ impl ChunkBlobStore for LocalFsBlobStore {
 
     fn exists(&self, key: &str) -> Result<bool, BlobError> {
         Ok(self.path_for(key)?.is_file())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-STOR-21, R-STOR-22
+    #[test]
+    fn put_preserves_exact_bytes_across_replays_and_conflicts() -> Result<(), BlobError> {
+        let dir = std::env::temp_dir().join(format!("tokonomi-blob-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let blobs = LocalFsBlobStore::new(&dir);
+        let key = crate::trace::blob_key("m_local", Tool::Codex, &"a".repeat(64), 0);
+        let bytes = b"\x00\xfftrace";
+        blobs.put(&key, bytes)?;
+        assert_eq!(fs::read(dir.join(&key))?, bytes);
+        blobs.put(&key, bytes)?;
+        assert!(matches!(
+            blobs.put(&key, b"other"),
+            Err(BlobError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(dir.join(&key))?, bytes);
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }

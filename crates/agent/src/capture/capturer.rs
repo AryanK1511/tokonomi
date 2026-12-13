@@ -206,33 +206,43 @@ impl TraceCapturer {
         if chunks.is_empty() {
             return Ok(0);
         }
-        // Persist the source hash before writing blobs so a failed pass retries the same keys.
-        if source.saved.as_ref() != Some(&cursor) {
-            store.put_trace_cursor(&cursor)?;
-        }
         let machine_id = store.local_machine_id()?;
         let mut rows = Vec::with_capacity(chunks.len());
         for (offset, raw) in (0u64..).zip(chunks) {
             let seq = cursor.next_seq + offset;
             let encoded = compress_redacted_chunk(&redact_trace_bytes(raw, &policy.redaction))?;
             let key = blob_key(&machine_id, source.tool, &cursor.source_hash, seq);
-            blobs.put(&key, &encoded.compressed)?;
-            rows.push(NewLocalTraceChunk {
-                tool: source.tool,
-                session_id: source.session_id.clone(),
-                source_hash: cursor.source_hash.clone(),
-                seq,
-                sha256: encoded.sha256,
-                blob_key: key,
-                compressed_bytes: u64::try_from(encoded.compressed.len()).unwrap_or(u64::MAX),
-                parser_version: TRACE_PARSER_VERSION,
-                captured_at_us: now_wall.as_microsecond(),
-                project: source.project.map(str::to_owned),
-            });
+            rows.push((
+                NewLocalTraceChunk {
+                    tool: source.tool,
+                    session_id: source.session_id.clone(),
+                    source_hash: cursor.source_hash.clone(),
+                    seq,
+                    sha256: encoded.sha256,
+                    blob_key: key,
+                    compressed_bytes: u64::try_from(encoded.compressed.len()).unwrap_or(u64::MAX),
+                    parser_version: TRACE_PARSER_VERSION,
+                    captured_at_us: now_wall.as_microsecond(),
+                    project: source.project.map(str::to_owned),
+                },
+                encoded.compressed,
+            ));
         }
         let captured = u64::try_from(rows.len()).unwrap_or(u64::MAX);
         next.next_seq = cursor.next_seq + captured;
-        store.commit_local_trace_batch_with_policy(&next, &rows, Some(&policy.redaction))?;
+        store
+            .commit_trace_capture(
+                source.saved.as_ref(),
+                &cursor,
+                &next,
+                blobs,
+                &policy.redaction,
+                &rows,
+            )
+            .map_err(|err| match err {
+                StoreError::Blob(err) => TraceCaptureError::Blob(err),
+                other => TraceCaptureError::Store(other),
+            })?;
         Ok(captured)
     }
 
@@ -253,5 +263,86 @@ impl TraceCapturer {
             .unwrap_or(Timestamp::MIN)
             .as_microsecond();
         Ok(store.purge_expired_local_traces(blobs, cutoff)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokonomi_core::blob::LocalFsBlobStore;
+    use tokonomi_core::trace::decode_chunk;
+
+    // Covers: R-LFT-11, R-LFT-12
+    #[test]
+    fn grown_tail_retries_after_insert_failure() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("tokonomi.sqlite");
+        let path = dir.path().join("session.jsonl");
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open(&db)?;
+        let machine = store.local_machine_id()?;
+        let mut policy = CapturePolicy::default();
+        let capture = |store: &mut TokonomiStore, policy: &CapturePolicy| {
+            TraceCapturer::new().capture_jsonl_file(
+                store,
+                &blobs,
+                policy,
+                Tool::ClaudeCode,
+                &path,
+                None,
+                Timestamp::now() + SignedDuration::from_hours(1),
+            )
+        };
+        fs::write(&path, "1\n")?;
+        capture(&mut store, &policy)?;
+        let saved = store
+            .get_trace_cursor(&path.to_string_lossy())?
+            .ok_or("cursor")?;
+        let key = |seq| blob_key(&machine, Tool::ClaudeCode, &saved.source_hash, seq);
+        let first = blobs.get(&key(0))?.ok_or("first")?;
+        let conn = Connection::open(&db)?;
+        conn.execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON trace_chunks
+            BEGIN SELECT RAISE(ABORT, 'crash'); END;",
+        )?;
+        fs::write(&path, "1\n2\n")?;
+        assert!(capture(&mut store, &policy).is_err());
+        assert_eq!(decode_chunk(&blobs.get(&key(1))?.ok_or("tail")?)?, b"2\n");
+        assert_eq!(
+            store.get_trace_cursor(&saved.source_path)?.as_ref(),
+            Some(&saved)
+        );
+        conn.execute_batch("DROP TRIGGER fail_insert")?;
+        drop(store);
+        let mut store = TokonomiStore::open(&db)?;
+        policy.redaction.extra_patterns.push("2".into());
+        fs::write(&path, "1\n2\n3\n")?;
+        assert_eq!(capture(&mut store, &policy)?.chunks_captured, 1);
+        assert_eq!(capture(&mut store, &policy)?.chunks_captured, 0);
+        assert!(
+            store
+                .commit_trace_capture(Some(&saved), &saved, &saved, &blobs, &policy.redaction, &[])
+                .is_err()
+        );
+        let end = store.get_trace_cursor(&saved.source_path)?.ok_or("end")?;
+        assert_eq!((end.byte_offset, end.next_seq), (6, 2));
+        assert_eq!(end.source_hash, saved.source_hash);
+        let rows = store.list_trace_chunks(None)?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].capture_pattern_hashes.as_deref(), Some(""));
+        assert_eq!(
+            rows[1].capture_pattern_hashes,
+            Some(tokonomi_core::model::sha256_hex(b"2"))
+        );
+        assert!(matches!(
+            blobs.put(&key(0), b"conflict"),
+            Err(BlobError::AlreadyExists(_))
+        ));
+        assert_eq!(blobs.get(&key(0))?, Some(first));
+        assert_eq!(
+            decode_chunk(&blobs.get(&key(1))?.ok_or("retry")?)?,
+            b"[REDACTED]\n3\n"
+        );
+        Ok(())
     }
 }
