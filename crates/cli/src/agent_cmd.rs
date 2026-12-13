@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use tokonomi_agent::auth::{HubClient, HubTransport, default_credentials_path, load_credentials};
+use tokonomi_agent::auth::{
+    AgentAuthError, HubClient, HubTransport, default_credentials_path, load_credentials,
+};
 use tokonomi_agent::lifecycle::collect_agent_status;
 use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
 use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
@@ -226,7 +228,7 @@ impl AgentRunContext {
     }
 
     fn sync_events(&mut self) {
-        let Some(client) = self.client.as_mut() else {
+        let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
             return;
         };
         let config = self.config.active();
@@ -239,17 +241,23 @@ impl AgentRunContext {
             Timestamp::now(),
             &mut SystemJitterRng,
         );
-        if let Ok(SyncOutcome::Synced { events_synced, .. }) = outcome {
-            self.events_synced += events_synced;
+        match outcome {
+            Ok(SyncOutcome::Synced { events_synced, .. }) => self.events_synced += events_synced,
+            Ok(SyncOutcome::RetryScheduled { delay, reason }) => {
+                eprintln!("warning: event sync failed ({reason}), retry after {delay:?}");
+            }
+            Ok(SyncOutcome::Revoked) => eprintln!("warning: {}", AgentAuthError::ReEnrollRequired),
+            Ok(SyncOutcome::Idle | SyncOutcome::BackedOff { .. }) => {}
+            Err(err) => eprintln!("warning: event sync failed: {err}"),
         }
     }
 
     fn sync_traces(&mut self, backfill: bool) {
-        let Some(client) = self.client.as_mut() else {
+        let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
             return;
         };
         let config = self.config.active();
-        if let Ok(out) = self.trace_syncer.drain_once(
+        match self.trace_syncer.drain_once(
             &mut self.store,
             &self.blobs,
             client,
@@ -259,7 +267,16 @@ impl AgentRunContext {
             Timestamp::now(),
             &mut self.sleep,
         ) {
-            self.chunks_uploaded += out.chunks_uploaded;
+            Ok(out) => {
+                self.chunks_uploaded += out.chunks_uploaded;
+                for warning in out.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                if out.stopped {
+                    eprintln!("warning: {}", AgentAuthError::ReEnrollRequired);
+                }
+            }
+            Err(err) => eprintln!("warning: trace sync failed: {err}"),
         }
     }
 
