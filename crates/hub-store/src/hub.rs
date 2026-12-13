@@ -1171,6 +1171,25 @@ impl HubStore {
         arch: Option<&str>,
         agent_version: Option<&str>,
     ) -> Result<(), HubStoreError> {
+        Self::record_machine_seen_on(
+            &mut *self.conn()?,
+            machine_id,
+            now_us,
+            os,
+            arch,
+            agent_version,
+        )?;
+        Ok(())
+    }
+
+    pub fn record_machine_seen_on(
+        conn: &mut SqliteConnection,
+        machine_id: &str,
+        now_us: i64,
+        os: Option<&str>,
+        arch: Option<&str>,
+        agent_version: Option<&str>,
+    ) -> QueryResult<()> {
         diesel::sql_query(
             "UPDATE machines
              SET last_seen_at_us = ?1,
@@ -1184,7 +1203,7 @@ impl HubStore {
         .bind::<Nullable<Text>, _>(non_empty_trimmed(arch))
         .bind::<Nullable<Text>, _>(non_empty_trimmed(agent_version))
         .bind::<Text, _>(machine_id)
-        .execute(&mut *self.conn()?)?;
+        .execute(conn)?;
         Ok(())
     }
 

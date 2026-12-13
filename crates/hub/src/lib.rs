@@ -214,11 +214,16 @@ pub enum HubError {
     Store(String),
 }
 
+impl From<diesel::result::Error> for HubError {
+    fn from(err: diesel::result::Error) -> Self {
+        store_err(err)
+    }
+}
+
 enum EnrollOutcome {
     Created {
         machine_id: String,
         machine_secret: String,
-        hostname: String,
     },
     Unauthorized,
     BadRequest,
@@ -605,7 +610,7 @@ impl HubState {
 
         let outcome = self
             .conn()?
-            .immediate_transaction(|conn| -> QueryResult<EnrollOutcome> {
+            .immediate_transaction(|conn| -> Result<_, HubError> {
                 let row: Option<(Option<String>, i64, Option<i64>)> = join_tokens::table
                     .find(&token_hash)
                     .select((
@@ -655,19 +660,16 @@ impl HubState {
                         new_machine_id.clone()
                     }
                 };
+                HubStore::record_machine_seen_on(conn, &machine_id, now, os, arch, agent_version)?;
+                self.ensure_machine_entry(&machine_id, hostname)?;
                 Ok(EnrollOutcome::Created {
                     machine_id,
-                    machine_secret: machine_secret.clone(),
-                    hostname: hostname.to_owned(),
+                    machine_secret,
                 })
-            })
-            .map_err(store_err)?;
+            })?;
 
         match &outcome {
             EnrollOutcome::Created { machine_id, .. } => {
-                self.store
-                    .record_machine_seen(machine_id, now, os, arch, agent_version)
-                    .map_err(store_err)?;
                 self.audit("enroll", Some(machine_id), "success");
             }
             EnrollOutcome::Unauthorized => self.audit("auth_failure", None, "unauthorized"),
@@ -766,11 +768,7 @@ async fn enroll_route(State(state): State<HubState>, body: Bytes) -> Response {
         Ok(EnrollOutcome::Created {
             machine_id,
             machine_secret,
-            hostname,
         }) => {
-            if let Err(err) = state.ensure_machine_entry(&machine_id, &hostname) {
-                return error_response(&err);
-            }
             let policy = state.collection_policy(&machine_id);
             (
                 StatusCode::CREATED,
@@ -1210,6 +1208,36 @@ mod tests {
         let debug = format!("{state:?}");
         assert!(debug.starts_with("HubState"), "{debug}");
         assert!(debug.contains("SystemClock"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn enrollment_can_retry_after_config_write_failure() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            Arc::new(SystemClock),
+            audit(),
+        )
+        .unwrap()
+        .with_config(&dir.path().join("config.json"))
+        .unwrap();
+        let issued = state.create_join_token(None).unwrap();
+        let body = Bytes::from(
+            json!({ "join_token": issued.join_token, "hostname": "laptop" }).to_string(),
+        );
+        let before = state.list_machines().unwrap().len();
+        let tmp = dir
+            .path()
+            .join(format!("config.json.tmp-{}", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let failed = enroll_route(State(state.clone()), body.clone()).await;
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(state.list_machines().unwrap().len(), before);
+
+        std::fs::remove_dir(tmp).unwrap();
+        let retry = enroll_route(State(state.clone()), body).await;
+        assert_eq!(retry.status(), StatusCode::CREATED);
+        assert_eq!(state.list_machines().unwrap().len(), before + 1);
     }
 
     #[test]
