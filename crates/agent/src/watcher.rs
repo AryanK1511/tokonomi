@@ -570,6 +570,56 @@ mod tests {
     }
 
     #[test]
+    fn startup_reload_replaces_watches_before_any_other_reconciliation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Default)]
+        struct Recording {
+            watched: Vec<PathBuf>,
+            unwatched: Vec<PathBuf>,
+        }
+        impl FsWatchBackend for Recording {
+            fn watch_recursive(&mut self, dir: &Path) -> Result<(), WatcherError> {
+                self.watched.push(dir.to_owned());
+                Ok(())
+            }
+            fn unwatch(&mut self, dir: &Path) -> Result<(), WatcherError> {
+                self.unwatched.push(dir.to_owned());
+                Ok(())
+            }
+            fn recv_paths(&mut self, _: Duration) -> Vec<PathBuf> {
+                Vec::new()
+            }
+        }
+        let old = TempDir::new()?;
+        let new = TempDir::new()?;
+        let sources = |dir: &TempDir| SourcesConfig {
+            codex_sessions_dirs: vec![dir.path().to_owned()],
+            ..SourcesConfig::default()
+        };
+        let mut watcher = LiveWatcher::new(
+            Recording::default(),
+            SystemWatcherClock,
+            sources(&old),
+            WatcherConfig::default(),
+            Duration::ZERO,
+        );
+        let shutdown = ShutdownSignal::new();
+        let trigger = shutdown.clone();
+        let report = watcher.run_with_reload(&shutdown, |reason| {
+            assert_eq!(reason, RescanReason::Startup);
+            trigger.trigger();
+            Some((sources(&new), WatcherConfig::default()))
+        })?;
+        assert_eq!(report.startup_scans, 1);
+        assert_eq!(report.periodic_scans, 0);
+        assert_eq!(report.wake_jump_scans, 0);
+        assert_eq!(report.active_watched_directories, [new.path()]);
+        assert_eq!(watcher.backend.watched, [old.path(), new.path()]);
+        assert_eq!(watcher.backend.unwatched, [old.path(), new.path()]);
+        Ok(())
+    }
+
+    #[test]
     fn shutdown_signal_allows_repeated_os_signal_registration()
     -> Result<(), Box<dyn std::error::Error>> {
         let first = ShutdownSignal::new();
