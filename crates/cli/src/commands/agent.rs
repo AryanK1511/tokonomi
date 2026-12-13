@@ -575,10 +575,19 @@ mod tests {
     use super::*;
     use tokonomi_agent::auth::{AgentEndpoint, Credentials, HubResponse};
 
-    struct AcceptAll;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct AcceptAll {
+        heartbeats: Arc<AtomicUsize>,
+    }
 
     impl HubTransport for AcceptAll {
-        fn post(&self, _u: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
+        fn post(&self, url: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
+            if url.ends_with("/heartbeat") {
+                self.heartbeats.fetch_add(1, Ordering::Relaxed);
+            }
             Ok(HubResponse {
                 status: 200,
                 body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#.to_owned(),
@@ -597,7 +606,7 @@ mod tests {
     }
 
     fn accept_all_client() -> Result<HubClient, Box<dyn std::error::Error>> {
-        policy_client(Box::new(AcceptAll))
+        policy_client(Box::new(AcceptAll::default()))
     }
 
     fn policy_client(
@@ -703,10 +712,21 @@ mod tests {
             antigravity_dirs: vec![ag.clone()],
             ..SourcesConfig::default()
         };
-        let mut ctx = context(dir.path(), sources.clone(), accept_all_client()?)?;
+        let transport = AcceptAll::default();
+        let heartbeats = Arc::clone(&transport.heartbeats);
+        let client = policy_client(Box::new(transport))?;
+        let mut ctx = context(dir.path(), sources.clone(), client)?;
         ctx.capture_traces(&sources);
-        ctx.sync_traces(false);
-        assert_eq!(ctx.chunks_uploaded, 1);
+
+        // Only the first pass has a pending chunk to refresh the idle timer.
+        for expected_heartbeats in [1, 2] {
+            ctx.syncer
+                .record_contact(Instant::now() - Duration::from_secs(300));
+            ctx.sync_traces(false);
+            assert_eq!(ctx.chunks_uploaded, 1);
+            ctx.sync_events();
+            assert_eq!(heartbeats.load(Ordering::Relaxed), expected_heartbeats);
+        }
         let key = |n: &str| ag.join(n).to_string_lossy().into_owned();
         assert!(ctx.store.get_trace_cursor(&key("x.db"))?.is_some());
         assert!(
