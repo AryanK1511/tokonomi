@@ -1,5 +1,6 @@
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 use tokonomi_core::blob::ChunkBlobStore;
+use tokonomi_core::config::RedactionPolicy;
 use tokonomi_core::model::Tool;
 
 use super::connection::TokonomiStore;
@@ -9,7 +10,7 @@ use crate::error::StoreError;
 use tokonomi_core::num::{to_i64, to_u64};
 
 const CHUNK_COLUMNS: &str = "machine_id, tool, session_id, source_hash, seq, sha256, blob_key, \
-    compressed_bytes, parser_version, captured_at_us, project, synced_at_us, indexed_at_us";
+    compressed_bytes, parser_version, captured_at_us, project, synced_at_us, indexed_at_us, capture_pattern_hashes";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NewLocalTraceChunk {
@@ -40,6 +41,8 @@ pub struct LocalTraceChunkRecord {
     pub project: Option<String>,
     pub synced_at_us: Option<i64>,
     pub indexed_at_us: Option<i64>,
+    /// NULL for disabled or unknown redaction, empty for built-ins alone.
+    pub capture_pattern_hashes: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -68,6 +71,7 @@ fn row_to_chunk(row: &Row<'_>) -> rusqlite::Result<LocalTraceChunkRecord> {
         project: row.get(10)?,
         synced_at_us: row.get(11)?,
         indexed_at_us: row.get(12)?,
+        capture_pattern_hashes: row.get(13)?,
     })
 }
 
@@ -76,12 +80,13 @@ impl TokonomiStore {
         conn: &Connection,
         machine_id: &str,
         chunk: &NewLocalTraceChunk,
+        hashes: Option<&str>,
     ) -> rusqlite::Result<()> {
         conn.execute(
             "INSERT INTO trace_chunks (machine_id, tool, session_id, source_hash, seq, sha256,
                 blob_key, compressed_bytes, parser_version, captured_at_us, project,
-                synced_at_us, indexed_at_us)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL)
+                synced_at_us, indexed_at_us, capture_pattern_hashes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12)
              ON CONFLICT (machine_id, tool, source_hash, seq) DO NOTHING",
             params![
                 machine_id,
@@ -95,6 +100,7 @@ impl TokonomiStore {
                 chunk.parser_version,
                 chunk.captured_at_us,
                 chunk.project,
+                hashes,
             ],
         )?;
         Ok(())
@@ -105,11 +111,21 @@ impl TokonomiStore {
         cursor: &TraceCursor,
         chunks: &[NewLocalTraceChunk],
     ) -> Result<(), StoreError> {
+        self.commit_local_trace_batch_with_policy(cursor, chunks, None)
+    }
+
+    pub fn commit_local_trace_batch_with_policy(
+        &mut self,
+        cursor: &TraceCursor,
+        chunks: &[NewLocalTraceChunk],
+        policy: Option<&RedactionPolicy>,
+    ) -> Result<(), StoreError> {
+        let hashes = policy.and_then(RedactionPolicy::capture_pattern_hashes);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for chunk in chunks {
-            Self::insert_chunk(&tx, &self.local_machine_id, chunk)?;
+            Self::insert_chunk(&tx, &self.local_machine_id, chunk, hashes.as_deref())?;
         }
         Self::upsert_trace_cursor(&tx, cursor)?;
         tx.commit()?;
@@ -121,7 +137,7 @@ impl TokonomiStore {
         machine_id: &str,
         chunk: &NewLocalTraceChunk,
     ) -> Result<(), StoreError> {
-        Self::insert_chunk(&self.conn, machine_id, chunk)?;
+        Self::insert_chunk(&self.conn, machine_id, chunk, None)?;
         Ok(())
     }
 
@@ -141,13 +157,37 @@ impl TokonomiStore {
         &self,
         limit: usize,
     ) -> Result<Vec<LocalTraceChunkRecord>, StoreError> {
+        self.list_local_unsynced_chunks_after(None, limit)
+    }
+
+    pub fn list_local_unsynced_chunks_after(
+        &self,
+        after: Option<&LocalTraceChunkRecord>,
+        limit: usize,
+    ) -> Result<Vec<LocalTraceChunkRecord>, StoreError> {
+        let (time, hash, seq, tool) = after.map_or((i64::MIN, "", i64::MIN, ""), |chunk| {
+            (
+                chunk.captured_at_us,
+                chunk.source_hash.as_str(),
+                to_i64(chunk.seq),
+                chunk.tool.as_str(),
+            )
+        });
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CHUNK_COLUMNS} FROM trace_chunks
              WHERE machine_id = ?1 AND synced_at_us IS NULL
-             ORDER BY captured_at_us, source_hash, seq LIMIT ?2"
+             AND (captured_at_us, source_hash, seq, tool) > (?2, ?3, ?4, ?5)
+             ORDER BY captured_at_us, source_hash, seq, tool LIMIT ?6"
         ))?;
         let rows = stmt.query_map(
-            params![self.local_machine_id, limit_param(limit)],
+            params![
+                self.local_machine_id,
+                time,
+                hash,
+                seq,
+                tool,
+                limit_param(limit)
+            ],
             row_to_chunk,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -235,5 +275,67 @@ impl TokonomiStore {
             events_reset: u64::try_from(events).unwrap_or(u64::MAX),
             chunks_reset: u64::try_from(chunks).unwrap_or(u64::MAX),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-LFT-16
+    #[test]
+    fn pages_unsynced_chunks_past_ties_and_acknowledged_rows() -> Result<(), StoreError> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let local = store.local_machine_id()?;
+        let keys = [
+            (1, "a", 0, Tool::ClaudeCode),
+            (1, "a", 0, Tool::Codex),
+            (1, "a", 1, Tool::ClaudeCode),
+            (1, "b", 0, Tool::ClaudeCode),
+            (2, "a", 2, Tool::ClaudeCode),
+        ];
+        for (captured_at_us, hash, seq, tool) in keys.into_iter().rev() {
+            store.put_remote_trace_chunk(
+                &local,
+                &NewLocalTraceChunk {
+                    tool,
+                    captured_at_us,
+                    seq,
+                    source_hash: hash.into(),
+                    session_id: "session".into(),
+                    sha256: "digest".into(),
+                    blob_key: "key".into(),
+                    compressed_bytes: 1,
+                    parser_version: 1,
+                    project: None,
+                },
+            )?;
+        }
+        let mut after = None;
+        for key in keys {
+            let page = store.list_local_unsynced_chunks_after(after.as_ref(), 1)?;
+            assert_eq!(page.len(), 1);
+            let row = &page[0];
+            assert_eq!(
+                (
+                    row.captured_at_us,
+                    row.source_hash.as_str(),
+                    row.seq,
+                    row.tool
+                ),
+                key
+            );
+            if row.tool == Tool::Codex {
+                store.mark_local_chunk_synced(row.tool, &row.source_hash, row.seq, 3)?;
+            }
+            after = page.into_iter().next();
+        }
+        assert!(
+            store
+                .list_local_unsynced_chunks_after(after.as_ref(), 1)?
+                .is_empty()
+        );
+        assert_eq!(store.list_local_unsynced_chunks(10)?.len(), 4);
+        Ok(())
     }
 }

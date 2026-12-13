@@ -232,7 +232,7 @@ impl TraceCapturer {
         }
         let captured = u64::try_from(rows.len()).unwrap_or(u64::MAX);
         next.next_seq = cursor.next_seq + captured;
-        store.commit_local_trace_batch(&next, &rows)?;
+        store.commit_local_trace_batch_with_policy(&next, &rows, Some(&policy.redaction))?;
         Ok(captured)
     }
 

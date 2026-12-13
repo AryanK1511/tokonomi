@@ -62,7 +62,10 @@ fn prepare_upload(
             chunk.blob_key
         )));
     }
-    if !filter.needs_re_redaction {
+    if !filter
+        .remote_redaction
+        .requires_redaction(chunk.capture_pattern_hashes.as_deref())
+    {
         return Ok(Upload::Bytes {
             body: stored,
             sha256: chunk.sha256.clone(),
@@ -133,24 +136,21 @@ impl TraceSyncer {
         if !filter.sync_traces {
             return Ok(outcome);
         }
-        let mut offset = 0usize;
+        let mut after = None;
         loop {
-            let pending = store.list_local_unsynced_chunks(offset + SYNC_BATCH)?;
-            let batch: Vec<_> = pending.into_iter().skip(offset).collect();
+            let mut batch = store.list_local_unsynced_chunks_after(after.as_ref(), SYNC_BATCH)?;
             if batch.is_empty() {
                 return Ok(outcome);
             }
-            for chunk in batch {
+            for chunk in &batch {
                 if !filter.allows_trace(chunk.tool, chunk.project.as_deref()) {
-                    offset += 1;
                     continue;
                 }
-                let (body, sha256) = match prepare_upload(blobs, &chunk, &filter)? {
+                let (body, sha256) = match prepare_upload(blobs, chunk, &filter)? {
                     Upload::Bytes { body, sha256 } => (body, sha256),
                     Upload::Skip(warning) => {
                         outcome.chunks_skipped += 1;
                         outcome.warnings.push(warning);
-                        offset += 1;
                         continue;
                     }
                 };
@@ -170,7 +170,6 @@ impl TraceSyncer {
                         filter = resolve_effective_sync_filter(capture, sync, remote);
                         // Trace headers omit the project, so project exclusions apply only before sending.
                         if !remote.allows_tool(chunk.tool) {
-                            offset += 1;
                             continue;
                         }
                         store.mark_local_chunk_synced(
@@ -187,7 +186,6 @@ impl TraceSyncer {
                             "skipping trace chunk {}: hub responded HTTP 413 (payload too large), chunk remains queued",
                             chunk.blob_key
                         ));
-                        offset += 1;
                         let Some(remote) = client.policy().filter(|p| p.traces) else {
                             return Ok(outcome);
                         };
@@ -209,6 +207,7 @@ impl TraceSyncer {
                     }
                 }
             }
+            after = batch.pop();
         }
     }
 }
@@ -219,6 +218,68 @@ mod tests {
     use crate::auth::{AgentEndpoint, Credentials, HubResponse, HubTransport};
     use crate::capture::capturer::TraceCapturer;
     use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
+
+    // Covers: R-LFT-17
+    #[test]
+    fn upload_uses_each_archived_policy_after_restart() -> Result<(), Box<dyn std::error::Error>> {
+        use tokonomi_core::config::CollectionPolicy;
+
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("tokonomi.sqlite");
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open(&db)?;
+        let mut capture = CapturePolicy::default();
+        let mut now = Timestamp::now();
+        for (name, enabled, patterns) in [
+            ("off", false, vec![]),
+            ("old", true, vec!["old42"]),
+            ("same", true, vec!["ticket42"]),
+            ("more", true, vec!["ticket42", "old42"]),
+        ] {
+            capture.redaction.enabled = enabled;
+            capture.redaction.extra_patterns = patterns.into_iter().map(String::from).collect();
+            now += jiff::SignedDuration::from_hours(1);
+            let path = dir.path().join(format!("{name}.jsonl"));
+            std::fs::write(&path, "sk-example ticket42\n")?;
+            TraceCapturer::new().capture_jsonl_file(
+                &mut store,
+                &blobs,
+                &capture,
+                Tool::ClaudeCode,
+                &path,
+                None,
+                now,
+            )?;
+        }
+        drop(store);
+        let mut store = TokonomiStore::open(&db)?;
+        let mut remote = CollectionPolicy::default();
+        remote.redaction.extra_patterns.push("ticket42".into());
+        let filter = resolve_effective_sync_filter(&capture, &SyncPolicy::default(), &remote);
+        let chunks = store.list_local_unsynced_chunks(10)?;
+        assert_eq!(chunks.len(), 4);
+        for chunk in &chunks {
+            let stored = blobs.get(&chunk.blob_key)?.ok_or("missing blob")?;
+            let sufficient = matches!(chunk.session_id.as_str(), "same" | "more");
+            let hashes = chunk.capture_pattern_hashes.as_deref();
+            assert!(!hashes.unwrap_or_default().contains("ticket42"));
+            assert_eq!(remote.redaction.requires_redaction(hashes), !sufficient);
+            for _ in 0..2 {
+                let Upload::Bytes { body, sha256 } = prepare_upload(&blobs, chunk, &filter)? else {
+                    return Err("unexpected skip".into());
+                };
+                assert_eq!(decode_chunk(&body)?, b"[REDACTED] [REDACTED]\n");
+                assert_eq!(sha256, sha256_hex(&body));
+                assert_eq!(body == stored, sufficient);
+                assert_eq!(sha256 == chunk.sha256, sufficient);
+            }
+            assert_eq!(blobs.get(&chunk.blob_key)?, Some(stored));
+            store.mark_local_chunk_synced(chunk.tool, &chunk.source_hash, chunk.seq, 1)?;
+        }
+        store.reset_local_sync_state()?;
+        assert_eq!(store.list_local_unsynced_chunks(10)?, chunks);
+        Ok(())
+    }
 
     struct TighteningHub(&'static str, std::cell::Cell<bool>);
 
@@ -480,6 +541,88 @@ mod tests {
         assert_eq!(out.warnings.len(), 1);
         assert!(out.warnings[0].contains("500"));
         assert_eq!(pending, ["private", "unavailable", "last"]);
+        Ok(())
+    }
+    // Covers: R-LFT-16, R-LFT-18
+    #[test]
+    fn refreshes_exclusions_and_redaction_across_trace_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open_in_memory()?;
+        let capture = CapturePolicy::default();
+        let mut capturer = TraceCapturer::new();
+        let mut now = Timestamp::from_second(4_102_444_800)?; // After the fixture files’ modification times.
+        for project in ["first", "private", "last"] {
+            now += jiff::SignedDuration::from_hours(1);
+            let path = dir.path().join(format!("{project}.jsonl"));
+            std::fs::write(&path, "ticket42\n")?;
+            capturer.capture_jsonl_file(
+                &mut store,
+                &blobs,
+                &capture,
+                Tool::ClaudeCode,
+                &path,
+                Some(project),
+                now,
+            )?;
+        }
+        let local = store.local_machine_id()?;
+        let excluded = 2 * SYNC_BATCH + 1;
+        let hash = sha256_hex(b"queued");
+        for seq in 0..=excluded {
+            store.put_remote_trace_chunk(
+                &local,
+                &tokonomi_store::NewLocalTraceChunk {
+                    tool: Tool::ClaudeCode,
+                    session_id: "queued".into(),
+                    source_hash: hash.clone(),
+                    seq: seq.try_into()?,
+                    sha256: "unused".into(),
+                    blob_key: tokonomi_core::trace::blob_key(
+                        &local,
+                        Tool::ClaudeCode,
+                        &hash,
+                        seq.try_into()?,
+                    ),
+                    compressed_bytes: 1,
+                    parser_version: 1,
+                    captured_at_us: now.as_microsecond() - 1,
+                    project: (seq < excluded).then(|| "private".into()),
+                },
+            )?;
+        }
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".into(),
+            machine_id: "m".into(),
+            machine_secret: "tks_1".into(),
+        };
+        let mut client = HubClient::new(
+            creds,
+            Box::new(TighteningHub(
+                r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#,
+                Default::default(),
+            )),
+            false,
+        )?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        let out = TraceSyncer::new(Instant::now()).drain_once(
+            &mut store,
+            &blobs,
+            &mut client,
+            &capture,
+            &SyncPolicy::default(),
+            false,
+            now,
+            &mut |_| {},
+        )?;
+        assert_eq!(out.chunks_uploaded, 2);
+        assert_eq!(out.chunks_skipped, 1);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains(&format!("{excluded:08}.zst")));
+        let pending = store.list_local_unsynced_chunks(excluded + 4)?;
+        assert_eq!(pending.len(), excluded + 2);
+        assert_eq!(pending[0].session_id, "private");
         Ok(())
     }
 }
