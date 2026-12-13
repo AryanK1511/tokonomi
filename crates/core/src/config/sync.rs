@@ -130,3 +130,49 @@ pub fn resolve_effective_sync_filter(
         remote_redaction: remote.redaction.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-LFT-17
+    #[test]
+    fn disabled_and_unknown_capture_differ_from_builtin_redaction() {
+        let disabled = RedactionPolicy {
+            enabled: false,
+            extra_patterns: vec!["ticket".into()],
+        };
+        let builtin = RedactionPolicy::default();
+        assert_eq!(disabled.capture_pattern_hashes(), None);
+        assert_eq!(builtin.capture_pattern_hashes().as_deref(), Some(""));
+        assert!(!disabled.requires_redaction(None));
+        assert!(!disabled.requires_redaction(Some("")));
+        assert!(builtin.requires_redaction(None));
+        assert!(!builtin.requires_redaction(Some("")));
+    }
+
+    // Covers: R-LFT-17
+    #[test]
+    fn every_hub_pattern_must_have_been_applied_at_capture() {
+        let ticket = RedactionPolicy {
+            enabled: true,
+            extra_patterns: vec!["ticket".into()],
+        };
+        let both = RedactionPolicy {
+            enabled: true,
+            extra_patterns: vec!["invoice".into(), "ticket".into()],
+        };
+        let one = sha256_hex(b"ticket");
+        let other = sha256_hex(b"invoice");
+        let pair = format!("{other},{one}");
+        assert_eq!(ticket.capture_pattern_hashes().as_ref(), Some(&one));
+        assert_eq!(both.capture_pattern_hashes().as_ref(), Some(&pair));
+        assert!(ticket.requires_redaction(Some("")));
+        assert!(ticket.requires_redaction(Some(&other)));
+        assert!(!ticket.requires_redaction(Some(&one)));
+        assert!(!ticket.requires_redaction(Some(&pair)));
+        assert!(both.requires_redaction(Some(&one)));
+        assert!(both.requires_redaction(Some(&other)));
+        assert!(!both.requires_redaction(Some(&pair)));
+    }
+}
