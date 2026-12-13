@@ -1,0 +1,90 @@
+use diesel::prelude::*;
+use diesel::sql_types::{BigInt, Nullable, Text};
+
+use super::{HubStore, parse_tool, to_u64};
+use crate::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
+
+const SEARCH_SQL: &str = "
+SELECT trace_fts.machine_id AS machine_id, trace_fts.tool AS tool, trace_fts.session_id AS session_id,
+    trace_fts.source_hash AS source_hash, trace_fts.seq AS seq, trace_fts.kind AS kind, trace_fts.timestamp_us AS timestamp_us,
+    snippet(trace_fts, 0, '', '', '...', 32) AS snippet
+FROM trace_fts
+LEFT JOIN sessions s
+    ON s.machine_id = trace_fts.machine_id AND s.tool = trace_fts.tool AND s.session_id = trace_fts.session_id
+WHERE trace_fts MATCH ?1
+    AND (?2 IS NULL OR trace_fts.machine_id = ?2)
+    AND (?3 IS NULL OR trace_fts.tool = ?3)
+    AND (?4 IS NULL OR s.project = ?4)
+    AND (?5 IS NULL OR trace_fts.session_id = ?5)
+    AND (?6 IS NULL OR trace_fts.timestamp_us >= ?6)
+    AND (?7 IS NULL OR trace_fts.timestamp_us <= ?7)
+ORDER BY bm25(trace_fts), trace_fts.machine_id, trace_fts.tool, trace_fts.source_hash, trace_fts.seq, trace_fts.doc_ordinal
+LIMIT ?8";
+
+#[derive(QueryableByName)]
+struct HitRow {
+    #[diesel(sql_type = Text)]
+    machine_id: String,
+    #[diesel(sql_type = Text)]
+    tool: String,
+    #[diesel(sql_type = Text)]
+    session_id: String,
+    #[diesel(sql_type = Text)]
+    source_hash: String,
+    #[diesel(sql_type = BigInt)]
+    seq: i64,
+    #[diesel(sql_type = Text)]
+    kind: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    timestamp_us: Option<i64>,
+    #[diesel(sql_type = Text)]
+    snippet: String,
+}
+
+fn fts_query(query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .filter(|t| t.chars().any(char::is_alphanumeric))
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+impl HubStore {
+    pub fn search_traces(
+        &self,
+        query: &str,
+        filter: &SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<TraceHit>, HubStoreError> {
+        let Some(fts) = fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let limit = i64::try_from(limit.min(SEARCH_LIMIT_CAP)).unwrap_or(0);
+        let rows: Vec<HitRow> = diesel::sql_query(SEARCH_SQL)
+            .bind::<Text, _>(fts)
+            .bind::<Nullable<Text>, _>(filter.machine_id.as_deref())
+            .bind::<Nullable<Text>, _>(filter.tool.map(|t| t.as_str()))
+            .bind::<Nullable<Text>, _>(filter.project.as_deref())
+            .bind::<Nullable<Text>, _>(filter.session_id.as_deref())
+            .bind::<Nullable<BigInt>, _>(filter.since_us)
+            .bind::<Nullable<BigInt>, _>(filter.until_us)
+            .bind::<BigInt, _>(limit)
+            .load(&mut *self.conn()?)?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(TraceHit {
+                    tool: parse_tool(&r.tool)?,
+                    kind: serde_json::from_value(serde_json::Value::String(r.kind))
+                        .map_err(|e| HubStoreError::Database(e.to_string()))?,
+                    machine_id: r.machine_id,
+                    session_id: r.session_id,
+                    source_hash: r.source_hash,
+                    seq: to_u64(r.seq),
+                    timestamp_us: r.timestamp_us,
+                    snippet: r.snippet,
+                })
+            })
+            .collect()
+    }
+}
