@@ -40,6 +40,10 @@ $RECYCLE.BIN/
 
 # Agent local overrides
 .claude/settings.local.json
+/.mcp.json
+/.cursor/mcp.json
+/.codex/config.toml
+/.agents/mcp_config.json
 
 # Future web / site / JS tooling
 node_modules/
