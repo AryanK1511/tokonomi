@@ -60,6 +60,7 @@ export interface OverviewResponse {
   by_tool: ToolRoiSummary[];
   burn_series: BurnPoint[];
   machines: MachineSummary[];
+  auto_review_estimates?: Record<string, number>;
   unpriced_models: string[];
   unpriced_events: number;
 }

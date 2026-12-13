@@ -4,10 +4,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tokonomi_core::config::default_tokonomi_config_json;
-use tokonomi_core::pricing::{PriceCatalog, bundled_price_catalog};
+use tokonomi_core::pricing::PriceCatalog;
 use tokonomi_hub_store::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
 use tokonomi_store::unified::TokonomiStore;
 
+use crate::HubStreamEvent;
+use crate::api::format_ts_us;
 use crate::config::{ConfigState, parse_config};
 use crate::sse::{DEFAULT_SSE_PING_INTERVAL, EventBroadcaster};
 use crate::{AuditWriter, Clock, HubError, store_err};
@@ -61,7 +63,7 @@ impl HubState {
                 disk_digest: None,
                 error: None,
             })),
-            price_catalog: Arc::new(RwLock::new(bundled_price_catalog())),
+            price_catalog: Arc::new(RwLock::new(PriceCatalog::default())),
             events: EventBroadcaster::new(),
             sse_ping_interval: DEFAULT_SSE_PING_INTERVAL,
             local_machine_id,
@@ -98,9 +100,19 @@ impl HubState {
     }
 
     pub fn set_price_catalog(&self, catalog: PriceCatalog) {
-        match self.price_catalog.write() {
-            Ok(mut guard) => *guard = catalog,
-            Err(poisoned) => *poisoned.into_inner() = catalog,
+        let mut active = self
+            .price_catalog
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        let changed = active.models != catalog.models;
+        *active = catalog;
+        drop(active);
+        if changed {
+            self.events.send(HubStreamEvent::usage_updated(
+                format_ts_us(self.clock.now_us()),
+                self.local_machine_id.clone(),
+                0,
+            ));
         }
     }
 

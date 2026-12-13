@@ -3,12 +3,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokonomi_core::pricing::{
     CatalogParseError, PriceCatalog, merge_source_catalogs, parse_litellm_catalog,
-    parse_models_dev_catalog, select_active_catalog,
+    parse_models_dev_catalog,
 };
 
 use crate::config::home_dir;
@@ -46,7 +46,7 @@ pub enum FetchOutcome {
     Failed(String),
 }
 
-pub trait CatalogFetcher {
+pub trait CatalogFetcher: Sync {
     fn fetch(&self, url: &str, etag: Option<&str>, timeout: Duration) -> FetchOutcome;
 }
 
@@ -211,59 +211,148 @@ fn write_cached_source_atomic(path: &Path, data: &CachedSourceFile) -> Result<()
     Ok(())
 }
 
-fn is_fresh(cached: &CachedSourceFile, now: Timestamp) -> bool {
-    let ttl = SignedDuration::from_secs(i64::try_from(CACHE_TTL_SECS).unwrap_or(86_400));
-    let elapsed = now - cached.checked_at;
-    elapsed >= SignedDuration::ZERO && elapsed < ttl
+fn remaining(now: Timestamp, since: Timestamp, interval: Duration) -> Duration {
+    Duration::try_from(now - since)
+        .map(|age| interval.saturating_sub(age))
+        .unwrap_or_default()
 }
 
-fn refresh_single_source<F>(
-    path: &Path,
-    url: &str,
-    fetcher: &dyn CatalogFetcher,
-    now: Timestamp,
-    force: bool,
-    parser: F,
-) -> Result<(bool, bool), PricingCacheError>
-where
-    F: Fn(&str, Timestamp) -> Result<PriceCatalog, CatalogParseError>,
-{
-    let existing = read_cached_source(path);
-    if !force
-        && let Some(ref cached) = existing
-        && is_fresh(cached, now)
-    {
-        return Ok((false, false));
+const TTL: Duration = Duration::from_secs(CACHE_TTL_SECS);
+
+#[derive(Debug)]
+struct Source {
+    path: PathBuf,
+    data: Option<CachedSourceFile>,
+    retry: Option<(Timestamp, Duration)>,
+}
+
+impl Source {
+    fn load(path: PathBuf) -> Self {
+        Self {
+            data: read_cached_source(&path),
+            path,
+            retry: None,
+        }
     }
 
-    let etag = existing.as_ref().and_then(|c| c.etag.as_deref());
-    match fetcher.fetch(url, etag, FETCH_TIMEOUT) {
-        FetchOutcome::Updated { body, etag } => {
-            if let Ok(catalog) = parser(&body, now) {
+    fn delay(&self, now: Timestamp) -> Duration {
+        if let Some((last, delay)) = self.retry {
+            return remaining(now, last, delay);
+        }
+        self.data
+            .as_ref()
+            .map_or(Duration::ZERO, |data| remaining(now, data.checked_at, TTL))
+    }
+
+    fn refresh(
+        &mut self,
+        url: &str,
+        fetcher: &dyn CatalogFetcher,
+        now: Timestamp,
+        force: bool,
+        parser: fn(&str, Timestamp) -> Result<PriceCatalog, CatalogParseError>,
+    ) -> Result<(bool, bool), PricingCacheError> {
+        if !force && !self.delay(now).is_zero() {
+            return Ok((false, false));
+        }
+        let retry_delay = self.retry.map_or(Duration::from_secs(60), |(_, delay)| {
+            (delay * 2).min(Duration::from_secs(3600))
+        });
+        self.retry = Some((now, retry_delay));
+        let etag = self.data.as_ref().and_then(|data| data.etag.as_deref());
+        let updated = match fetcher.fetch(url, etag, FETCH_TIMEOUT) {
+            FetchOutcome::Updated { body, etag } => {
+                let Ok(catalog) = parser(&body, now) else {
+                    return Ok((false, false));
+                };
                 let record = CachedSourceFile {
                     checked_at: now,
                     etag,
                     catalog,
                 };
-                write_cached_source_atomic(path, &record)?;
-                Ok((true, true))
-            } else {
-                Ok((false, false))
+                write_cached_source_atomic(&self.path, &record)?;
+                self.data = Some(record);
+                true
             }
-        }
-        FetchOutcome::NotModified => {
-            if let Some(mut prev) = existing {
-                prev.checked_at = now;
-                if now > prev.catalog.generated_at {
-                    prev.catalog.generated_at = now;
-                }
-                write_cached_source_atomic(path, &prev)?;
-                Ok((false, true))
-            } else {
-                Ok((false, false))
+            FetchOutcome::NotModified => {
+                let Some(record) = &mut self.data else {
+                    return Ok((false, false));
+                };
+                record.checked_at = now;
+                record.catalog.generated_at = now;
+                write_cached_source_atomic(&self.path, record)?;
+                false
             }
+            FetchOutcome::Failed(_) => return Ok((false, false)),
+        };
+        self.retry = None;
+        Ok((updated, true))
+    }
+}
+
+#[derive(Debug)]
+pub struct PricingRefresh {
+    litellm: Source,
+    models_dev: Source,
+}
+
+impl PricingRefresh {
+    pub fn load(dir: &Path) -> Self {
+        Self {
+            litellm: Source::load(dir.join(LITELLM_CACHE_FILE)),
+            models_dev: Source::load(dir.join(MODELS_DEV_CACHE_FILE)),
         }
-        FetchOutcome::Failed(_) => Ok((false, false)),
+    }
+
+    pub fn catalog(&self) -> PriceCatalog {
+        merge_source_catalogs(
+            self.litellm.data.as_ref().map(|c| &c.catalog),
+            self.models_dev.data.as_ref().map(|c| &c.catalog),
+        )
+    }
+
+    pub fn refresh_due(&mut self, now: Timestamp, fetcher: &dyn CatalogFetcher) -> Duration {
+        let _ = self.refresh(&CatalogEndpoints::default(), fetcher, now, false);
+        self.litellm.delay(now).min(self.models_dev.delay(now))
+    }
+
+    fn refresh(
+        &mut self,
+        endpoints: &CatalogEndpoints,
+        fetcher: &dyn CatalogFetcher,
+        now: Timestamp,
+        force: bool,
+    ) -> Result<RefreshSummary, PricingCacheError> {
+        if !force && !self.litellm.delay(now).is_zero() && !self.models_dev.delay(now).is_zero() {
+            return Ok(RefreshSummary::default());
+        }
+        std::thread::scope(|scope| {
+            let litellm = scope.spawn(|| {
+                self.litellm.refresh(
+                    &endpoints.litellm_url,
+                    fetcher,
+                    now,
+                    force,
+                    parse_litellm_catalog,
+                )
+            });
+            let models_dev = self.models_dev.refresh(
+                &endpoints.models_dev_url,
+                fetcher,
+                now,
+                force,
+                parse_models_dev_catalog,
+            );
+            let (litellm_updated, litellm_ok) = litellm
+                .join()
+                .map_err(|_| PricingCacheError::UpdateFailed("pricing worker failed".into()))??;
+            let (models_dev_updated, mdev_ok) = models_dev?;
+            Ok(RefreshSummary {
+                litellm_updated,
+                models_dev_updated,
+                any_succeeded: litellm_ok || mdev_ok,
+            })
+        })
     }
 }
 
@@ -274,44 +363,9 @@ pub fn refresh_cached_catalog(
     now: Timestamp,
     force: bool,
 ) -> Result<RefreshSummary, PricingCacheError> {
-    let litellm_path = cache_dir.join(LITELLM_CACHE_FILE);
-    let mdev_path = cache_dir.join(MODELS_DEV_CACHE_FILE);
-
-    let (litellm_updated, litellm_ok) = refresh_single_source(
-        &litellm_path,
-        &endpoints.litellm_url,
-        fetcher,
-        now,
-        force,
-        parse_litellm_catalog,
-    )?;
-    let (models_dev_updated, mdev_ok) = refresh_single_source(
-        &mdev_path,
-        &endpoints.models_dev_url,
-        fetcher,
-        now,
-        force,
-        parse_models_dev_catalog,
-    )?;
-
-    Ok(RefreshSummary {
-        litellm_updated,
-        models_dev_updated,
-        any_succeeded: litellm_ok || mdev_ok,
-    })
+    PricingRefresh::load(cache_dir).refresh(endpoints, fetcher, now, force)
 }
 
-pub fn load_active_catalog(cache_dir: &Path, bundled: &PriceCatalog) -> PriceCatalog {
-    let litellm = read_cached_source(&cache_dir.join(LITELLM_CACHE_FILE));
-    let mdev = read_cached_source(&cache_dir.join(MODELS_DEV_CACHE_FILE));
-
-    if litellm.is_none() && mdev.is_none() {
-        return bundled.clone();
-    }
-
-    let merged = merge_source_catalogs(
-        litellm.as_ref().map(|c| &c.catalog),
-        mdev.as_ref().map(|c| &c.catalog),
-    );
-    select_active_catalog(bundled, Some(&merged))
+pub fn load_active_catalog(cache_dir: &Path) -> PriceCatalog {
+    PricingRefresh::load(cache_dir).catalog()
 }

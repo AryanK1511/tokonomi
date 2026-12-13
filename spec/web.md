@@ -31,7 +31,7 @@ The React SPA consumes the following Hub HTTP endpoints under `/api/v1/`:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/v1/overview` | Multi-machine total tokens, API-equivalent cost (`cost_nanodollars`), subscription plan comparison & ROI (`roi_bps`), burn-over-time series, active machine strip, unpriced models. |
+| `GET` | `/api/v1/overview` | Multi-machine total tokens, API-equivalent cost (`cost_nanodollars`), subscription plan comparison & ROI (`roi_bps`), burn-over-time series, active machine strip, unpriced models, and a separate note identifying auto-review estimates by target model and event count. |
 | `GET` | `/api/v1/attribution` | Aggregated breakdowns grouped by `machine`, `project`, `tool`, `model`, `subagent`, or `day` with date range and tool/machine/subagent filters. |
 | `GET` | `/api/v1/sessions` | Filterable, sortable session list with token totals, cost, subagent counts, project, and machine metadata. |
 | `GET` | `/api/v1/sessions/:machine_id/:session_id` | Session detail with parent/subagent tree and per-step token burn waterfall. |

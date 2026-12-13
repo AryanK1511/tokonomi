@@ -70,6 +70,7 @@ describe("Tokonomi Hub Web UI pages", () => {
     renderAppAt("/");
 
     expect(await screen.findByText("Overall Subscription ROI")).toBeInTheDocument();
+    expect(screen.getByText(/12 codex-auto-review events estimated using gpt-5.6-luna/i)).toBeInTheDocument();
     expect(screen.getByText(/Unpriced models detected/i)).toBeInTheDocument();
     expect(screen.getByText(/claude-experimental-preview-202612/i)).toBeInTheDocument();
     expect(screen.getByTestId("sse-indicator")).toHaveTextContent(/Live SSE|Connecting|Stream Offline/);

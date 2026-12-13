@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use tokonomi_agent::service::{
@@ -9,6 +10,7 @@ use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
 use crate::cli::{CliError, next_value};
 use crate::config::{configured_db_path, default_config_path, home_dir, resolve_hub_db_path};
+use crate::pricing_cache::{CurlCatalogFetcher, PricingRefresh, default_pricing_cache_dir};
 
 struct HubArgs {
     rest: Vec<String>,
@@ -59,6 +61,38 @@ pub(super) fn load_config(state: HubState, config: &Path) -> Result<HubState, Cl
         .map_err(|e| CliError::Args(format!("invalid config {}: {e}", config.display())))
 }
 
+pub(super) fn serve_with_pricing(hub: HubState) -> Result<(), CliError> {
+    let mut pricing = PricingRefresh::load(&default_pricing_cache_dir());
+    hub.set_price_catalog(pricing.catalog());
+    let state = hub.clone();
+    let (stop, shutdown) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            loop {
+                let started = Timestamp::now();
+                let delay = pricing.refresh_due(started, &CurlCatalogFetcher);
+                state.set_price_catalog(pricing.catalog());
+                loop {
+                    let elapsed = Duration::try_from(Timestamp::now() - started).unwrap_or(delay);
+                    let wait = delay.saturating_sub(elapsed);
+                    if wait.is_zero() {
+                        break;
+                    }
+                    if !matches!(
+                        shutdown.recv_timeout(wait.min(Duration::from_secs(60))),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        return;
+                    }
+                }
+            }
+        });
+        let result = tokonomi_hub::serve(hub);
+        drop(stop);
+        result.map_err(CliError::Hub)
+    })
+}
+
 pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
     let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
     run_hub_with(args, &OsServiceInstaller::new(home))
@@ -92,7 +126,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
         }
         ["serve"] => {
             let hub = load_config(open_hub(&db)?, &config)?;
-            tokonomi_hub::serve(hub)?;
+            serve_with_pricing(hub)?;
             Ok(String::new())
         }
         ["machine", "list"] => {

@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{TokenCounts, Tool, UsageEvent};
 
-use super::catalog::{PriceCatalog, bundled_price_catalog};
+use super::catalog::PriceCatalog;
 use super::cost::{event_picodollars, price_tokens, round_picodollars_to_nanodollars};
 use super::lookup::lookup_rate_card;
 use super::roi::compute_roi_bps;
@@ -30,8 +31,26 @@ pub struct PricingReport {
     pub cost_by_model: BTreeMap<String, u64>,
     pub roi_bps_by_tool: BTreeMap<Tool, Option<u64>>,
     pub overall_roi_bps: Option<u64>,
+    #[serde(default)]
+    pub auto_review_estimates: BTreeMap<String, u64>,
     pub unpriced_models: BTreeSet<String>,
     pub unpriced_events: u64,
+}
+
+fn auto_review_model(timestamp: Timestamp) -> &'static str {
+    use jiff::{civil::date, tz::TimeZone};
+    let day = TimeZone::UTC.to_datetime(timestamp).date();
+    [
+        (date(2026, 7, 30), "gpt-5.6-luna"),
+        (date(2026, 3, 5), "gpt-5.4"),
+        (date(2026, 2, 5), "gpt-5.3-codex"),
+        (date(2025, 12, 11), "gpt-5.2-codex"),
+        (date(2025, 11, 13), "gpt-5.1-codex"),
+        (date(2025, 9, 15), "gpt-5-codex"),
+    ]
+    .into_iter()
+    .find_map(|(start, model)| (day >= start).then_some(model))
+    .unwrap_or("gpt-5")
 }
 
 pub fn price_events(
@@ -44,12 +63,31 @@ pub fn price_events(
     let mut total_picos: u128 = 0;
     let mut tool_picos: BTreeMap<Tool, u128> = BTreeMap::new();
     let mut model_picos: BTreeMap<String, u128> = BTreeMap::new();
+    let mut rates = BTreeMap::new();
+    let mut resolve = |model| {
+        *rates
+            .entry(model)
+            .or_insert_with(|| lookup_rate_card(model, catalog))
+    };
 
     for event in events {
         tools_present.insert(event.tool);
         tool_picos.entry(event.tool).or_insert(0);
 
-        match lookup_rate_card(&event.model, catalog) {
+        let card = resolve(event.model.as_str()).or_else(|| {
+            if event.tool != Tool::Codex || event.model != "codex-auto-review" {
+                return None;
+            }
+            let target = auto_review_model(event.timestamp);
+            let rate = resolve(target)?;
+            let count = report
+                .auto_review_estimates
+                .entry(target.to_owned())
+                .or_default();
+            *count = count.saturating_add(1);
+            Some(rate)
+        });
+        match card {
             Some(card) => {
                 let picos = event_picodollars(&event.tokens, card);
                 total_picos = total_picos.saturating_add(picos);
@@ -101,8 +139,11 @@ pub fn price_events(
     report
 }
 
-pub fn price_summaries(summaries: &[ModelUsageSummary], config: &PricingConfig) -> PricingReport {
-    let catalog = bundled_price_catalog();
+pub fn price_summaries(
+    summaries: &[ModelUsageSummary],
+    catalog: &PriceCatalog,
+    config: &PricingConfig,
+) -> PricingReport {
     let mut grouped: BTreeMap<(Tool, String), (TokenCounts, u64)> = BTreeMap::new();
     let mut tools_present = BTreeSet::new();
 
@@ -121,7 +162,7 @@ pub fn price_summaries(summaries: &[ModelUsageSummary], config: &PricingConfig) 
     }
 
     for ((tool, model), (tokens, event_count)) in grouped {
-        match lookup_rate_card(&model, &catalog) {
+        match lookup_rate_card(&model, catalog) {
             Some(card) => {
                 let cost = price_tokens(&tokens, &card.base);
                 report.total_cost_nanodollars = report.total_cost_nanodollars.saturating_add(cost);

@@ -519,7 +519,7 @@ proptest! {
 
 // Covers: R-API-11
 #[tokio::test]
-async fn hub_uses_bundled_catalog_supports_runtime_replacement_and_zero_floats() -> TestResult {
+async fn hub_starts_unpriced_supports_runtime_replacement_and_zero_floats() -> TestResult {
     let mut prod_src = String::new();
     collect_prod_rs(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -531,7 +531,7 @@ async fn hub_uses_bundled_catalog_supports_runtime_replacement_and_zero_floats()
     );
 
     let hub = ApiHarness::new(None)?;
-    assert!(!hub.state.price_catalog().models.is_empty());
+    assert!(hub.state.price_catalog().models.is_empty());
 
     let (_, secret) = hub
         .enroll_with_meta("pricing-host", None, None, None)
@@ -550,7 +550,6 @@ async fn hub_uses_bundled_catalog_supports_runtime_replacement_and_zero_floats()
     )?;
     hub.ingest(&secret, json!([ev])).await?;
 
-    // Initially unpriced in bundled catalog
     let (status, _, before) = hub
         .json_req("GET", "/api/v1/overview?range=all", &[], None)
         .await?;
@@ -1035,6 +1034,8 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
 
     let mut body = response.into_body();
 
+    state.set_price_catalog(fixed_catalog("test-model", 1_000_000, 2_000_000));
+
     // Trigger machine_heartbeat
     let hb_req = Request::builder()
         .method("POST")
@@ -1086,6 +1087,7 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
     while tokio::time::Instant::now() < deadline {
         if collected.contains("machine_heartbeat")
             && collected.contains("usage_updated")
+            && collected.contains(r#""event_count":0"#)
             && collected.contains("config_changed")
             && collected.contains("ping")
         {
@@ -1103,6 +1105,8 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
     assert!(collected.contains("machine_heartbeat"), "{collected}");
     assert!(collected.contains(&m1), "{collected}");
     assert!(collected.contains("usage_updated"), "{collected}");
+    assert!(collected.contains(r#""event_count":0"#), "{collected}");
+    assert!(collected.contains(r#""event_count":1"#), "{collected}");
     assert!(collected.contains("config_changed"), "{collected}");
     assert!(collected.contains("ping"), "{collected}");
     Ok(())
@@ -1681,5 +1685,36 @@ fn serve_runs_until_sigterm_then_exits_cleanly() -> TestResult {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(handle.join().map_err(|_| "serve panicked")?, Ok(()));
+    Ok(())
+}
+
+// Covers: R-API-12
+#[tokio::test]
+async fn overview_reports_auto_review_estimates_separately_from_unpriced_events() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (_, secret) = hub
+        .enroll_with_meta("review-host", None, None, None)
+        .await?;
+    hub.state
+        .set_price_catalog(fixed_catalog("gpt-5.6-luna", 200_000, 1_200_000));
+    let ev = event_json(
+        Tool::Codex,
+        "review",
+        "k1",
+        "codex-auto-review",
+        T0,
+        1_000_000,
+        0,
+        None,
+        Some("parent"),
+        true,
+    )?;
+    hub.ingest(&secret, json!([ev])).await?;
+    let (_, _, v) = hub
+        .json_req("GET", "/api/v1/overview?range=all", &[], None)
+        .await?;
+    assert_eq!(v["auto_review_estimates"]["gpt-5.6-luna"], 1);
+    assert_eq!(v["unpriced_events"], 0);
+    assert_eq!(v["total_api_cost_nanodollars"], 200_000_000);
     Ok(())
 }

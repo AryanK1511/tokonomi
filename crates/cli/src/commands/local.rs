@@ -7,8 +7,7 @@ use jiff::tz::TimeZone;
 use tokonomi_core::config::resolve_plan_prices;
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::pricing::{
-    PricingConfig, bundled_price_catalog, compute_roi_bps, format_usd_from_nanodollars,
-    price_events,
+    PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_events,
 };
 use tokonomi_store::error::StoreError;
 use tokonomi_store::store::{QueryFilter, SubagentFilter};
@@ -16,9 +15,7 @@ use tokonomi_store::unified::TokonomiStore;
 
 use crate::cli::{CliError, take_value};
 use crate::config::{default_config_path, default_db_path, load_config};
-use crate::pricing_cache::{
-    CatalogEndpoints, CatalogFetcher, load_active_catalog, refresh_cached_catalog,
-};
+use crate::pricing_cache::CatalogFetcher;
 use crate::report::breakdown::{GroupBy, LocalJsonReport, build_breakdowns};
 use crate::report::text::render_text_report;
 use crate::scanner::{agent_sources, scan_into_store};
@@ -207,10 +204,9 @@ pub(crate) fn run_local(
         let _ = scan_into_store(&mut store, &sources)?;
     }
 
-    let endpoints = CatalogEndpoints::default();
-    let _ = refresh_cached_catalog(cache_dir, &endpoints, fetcher, now, false);
-    let bundled = bundled_price_catalog();
-    let catalog = load_active_catalog(cache_dir, &bundled);
+    let mut sources = crate::pricing_cache::PricingRefresh::load(cache_dir);
+    sources.refresh_due(now, fetcher);
+    let catalog = sources.catalog();
 
     let (mut since, mut until) = match parsed.month {
         Some((y, m)) => {
@@ -267,6 +263,7 @@ pub(crate) fn run_local(
         plan_price_nanodollars,
         plan_price_usd: format_usd_from_nanodollars(plan_price_nanodollars),
         roi_bps,
+        auto_review_estimates: pricing_report.auto_review_estimates,
         unpriced_models: pricing_report.unpriced_models.into_iter().collect(),
         unpriced_events: pricing_report.unpriced_events,
         breakdowns,

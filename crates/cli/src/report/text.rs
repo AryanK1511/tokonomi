@@ -50,6 +50,14 @@ pub(crate) fn render_text_report(report: &LocalJsonReport) -> String {
         );
     }
 
+    for (model, count) in &report.auto_review_estimates {
+        let unit = if *count == 1 { "event" } else { "events" };
+        let _ = writeln!(
+            out,
+            "Estimated API cost for {count} codex-auto-review {unit} using {model} rates."
+        );
+    }
+
     if !report.unpriced_models.is_empty() {
         let _ = writeln!(out);
         let _ = writeln!(

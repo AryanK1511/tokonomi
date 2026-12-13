@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use jiff::Timestamp;
-use tokonomi_core::pricing::bundled_price_catalog;
 
 use crate::cli::CliError;
 use crate::pricing_cache::{
@@ -31,8 +30,7 @@ pub(crate) fn run_pricing(
                         .to_owned(),
                 )));
             }
-            let bundled = bundled_price_catalog();
-            let active = load_active_catalog(cache_dir, &bundled);
+            let active = load_active_catalog(cache_dir);
             Ok(format!(
                 "Pricing catalog up to date ({} models; litellm_updated={}, models_dev_updated={})\n",
                 active.models.len(),

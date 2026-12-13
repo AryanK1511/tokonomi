@@ -200,6 +200,12 @@ export function OverviewPage() {
         }
       />
 
+      {Object.entries(data?.auto_review_estimates ?? {}).map(([model, count]) => (
+        <p key={model} className="text-xs text-[var(--text-secondary)]">
+          {formatInteger(count)} codex-auto-review {count === 1 ? "event" : "events"} estimated using {model} rates.
+        </p>
+      ))}
+
       {data && data.unpriced_models.length > 0 && (
         <div
           role="alert"

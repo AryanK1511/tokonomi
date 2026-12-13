@@ -43,6 +43,8 @@ pub(crate) struct BreakdownRow {
     pub(crate) event_count: u64,
     pub(crate) cost_nanodollars: u64,
     pub(crate) cost_usd: String,
+    #[serde(rename = "isFallback")]
+    pub(crate) is_fallback: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) plan_price_nanodollars: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +62,7 @@ pub(crate) struct LocalJsonReport {
     pub(crate) plan_price_nanodollars: u64,
     pub(crate) plan_price_usd: String,
     pub(crate) roi_bps: Option<u64>,
+    pub(crate) auto_review_estimates: BTreeMap<String, u64>,
     pub(crate) unpriced_models: Vec<String>,
     pub(crate) unpriced_events: u64,
     pub(crate) breakdowns: Vec<BreakdownRow>,
@@ -94,6 +97,7 @@ pub(crate) fn build_breakdowns(
                     tokens,
                     event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
+                    is_fallback: !rep.auto_review_estimates.is_empty(),
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: plan_price,
                     roi_bps,
@@ -120,6 +124,7 @@ pub(crate) fn build_breakdowns(
                     tokens,
                     event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
+                    is_fallback: !rep.auto_review_estimates.is_empty(),
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: None,
                     roi_bps: None,
@@ -148,6 +153,7 @@ pub(crate) fn build_breakdowns(
                     tokens,
                     event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
+                    is_fallback: !rep.auto_review_estimates.is_empty(),
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: None,
                     roi_bps: None,
@@ -175,6 +181,7 @@ pub(crate) fn build_breakdowns(
                     tokens,
                     event_count: u64::try_from(group_events.len()).unwrap_or(u64::MAX),
                     cost_nanodollars: rep.total_cost_nanodollars,
+                    is_fallback: !rep.auto_review_estimates.is_empty(),
                     cost_usd: format_usd_from_nanodollars(rep.total_cost_nanodollars),
                     plan_price_nanodollars: None,
                     roi_bps: None,

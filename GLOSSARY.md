@@ -56,10 +56,6 @@ _Avoid_: Price entry, rate row
 A read-only, timestamped collection of **Rate Cards** keyed by model ID.
 _Avoid_: Price table, pricing database
 
-**Bundled Catalog**:
-The compiled-in **Price Catalog** snapshot shipped inside the binary as an offline baseline.
-_Avoid_: Built-in table, default prices
-
 **Cached Catalog**:
 The on-disk **Price Catalog** refreshed from upstream LiteLLM and `models.dev` feeds with HTTP `ETag` metadata.
 _Avoid_: Local cache, downloaded prices

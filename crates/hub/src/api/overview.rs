@@ -85,6 +85,7 @@ struct OverviewResponseDto {
     by_tool: Vec<ToolRoiSummaryDto>,
     burn_series: Vec<BurnPointDto>,
     machines: Vec<MachineSummaryDto>,
+    auto_review_estimates: BTreeMap<String, u64>,
     unpriced_models: Vec<String>,
     unpriced_events: u64,
 }
@@ -237,6 +238,7 @@ pub(crate) async fn overview_route(
         by_tool,
         burn_series,
         machines,
+        auto_review_estimates: report.auto_review_estimates,
         unpriced_models: report.unpriced_models.into_iter().collect(),
         unpriced_events: report.unpriced_events,
     };

@@ -716,6 +716,7 @@ class HubFixture {
       machines: this.machines,
       unpriced_models: ["claude-experimental-preview-202612"],
       unpriced_events: 7,
+      auto_review_estimates: { "gpt-5.6-luna": 12 },
     };
   }
 

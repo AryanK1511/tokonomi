@@ -11,7 +11,7 @@ use tokonomi_cli::pricing_cache::{
     CatalogEndpoints, CatalogFetcher, FETCH_TIMEOUT, FetchOutcome, load_active_catalog,
     refresh_cached_catalog,
 };
-use tokonomi_core::pricing::{PriceCatalog, lookup_rate_card};
+use tokonomi_core::pricing::lookup_rate_card;
 
 const FIXTURE_LITELLM_JSON: &str = r#"{
   "claude-opus-5-5": {
@@ -506,11 +506,7 @@ fn pricing_auto_refresh_respects_ttl_etag_timeout_partial_updates_and_corrupt_fa
     assert!(!s_partial.models_dev_updated);
     assert!(s_partial.any_succeeded);
 
-    let empty_bundled = PriceCatalog {
-        generated_at: ts(1_000),
-        models: std::collections::BTreeMap::new(),
-    };
-    let active = load_active_catalog(&cache_dir, &empty_bundled);
+    let active = load_active_catalog(&cache_dir);
     assert_eq!(
         lookup_rate_card("claude-opus-5-5", &active).map(|c| c.base.input_micro_per_mtok),
         Some(20_000_000)
@@ -540,6 +536,8 @@ fn pricing_auto_refresh_respects_ttl_etag_timeout_partial_updates_and_corrupt_fa
         ts(1_796_800_000 + 100 * 3600),
     )?;
     assert!(out.contains("Tokonomi Local Summary"));
+    assert!(out.contains("unpriced events"));
+    assert!(load_active_catalog(&cache_dir).models.is_empty());
     Ok(())
 }
 
@@ -584,12 +582,117 @@ fn pricing_update_bypasses_ttl_and_errors_with_internet_guidance_when_all_fail()
         "expected actionable internet/re-run guidance, got: {err_msg}"
     );
 
-    let empty_bundled = PriceCatalog {
-        generated_at: ts(1_000),
-        models: std::collections::BTreeMap::new(),
-    };
-    let preserved = load_active_catalog(&cache_dir, &empty_bundled);
+    let preserved = load_active_catalog(&cache_dir);
     assert!(lookup_rate_card("claude-opus-5-5", &preserved).is_some());
     assert!(lookup_rate_card("gemini-4-neon", &preserved).is_some());
+    Ok(())
+}
+
+// Covers: R-API-21
+#[test]
+fn refresh_cycle_tracks_each_source_and_publishes_new_prices()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokonomi_cli::pricing_cache::PricingRefresh;
+    let dir = TempDir::new()?;
+    let ok = MockFetcher::ok_fixtures();
+    let mut cycle = PricingRefresh::load(dir.path());
+    assert!(cycle.catalog().models.is_empty());
+    let partial = MockFetcher::new(ok.litellm.clone(), FetchOutcome::Failed("offline".into()));
+    assert_eq!(cycle.refresh_due(ts(0), &partial), Duration::from_secs(60));
+    assert!(lookup_rate_card("claude-opus-5-5", &cycle.catalog()).is_some());
+    assert_eq!(cycle.refresh_due(ts(60), &ok), Duration::from_secs(86340));
+    assert_eq!(ok.recorded_calls().len(), 1);
+    assert!(ok.recorded_calls()[0].url.contains("models.dev"));
+    let mut cycle = PricingRefresh::load(dir.path());
+    assert_eq!(cycle.catalog(), load_active_catalog(dir.path()));
+    assert_eq!(cycle.refresh_due(ts(86399), &ok), Duration::from_secs(1));
+    assert_eq!(ok.recorded_calls().len(), 1);
+    let update = MockFetcher::new(
+        FetchOutcome::Updated {
+            body: FIXTURE_LITELLM_JSON.replace("0.000015", "0.000025"),
+            etag: None,
+        },
+        FetchOutcome::NotModified,
+    );
+    assert_eq!(
+        cycle.refresh_due(ts(86400), &update),
+        Duration::from_secs(60)
+    );
+    assert_eq!(update.recorded_calls().len(), 1);
+    assert_eq!(
+        lookup_rate_card("claude-opus-5-5", &cycle.catalog()).map(|c| c.base.input_micro_per_mtok),
+        Some(25_000_000)
+    );
+    assert_eq!(cycle.catalog(), load_active_catalog(dir.path()));
+    Ok(())
+}
+
+// Covers: R-API-21
+#[test]
+fn refresh_cycle_retains_stale_prices_and_resets_capped_backoff()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokonomi_cli::pricing_cache::PricingRefresh;
+    let dir = TempDir::new()?;
+    let ok = MockFetcher::ok_fixtures();
+    let fail = MockFetcher::new(
+        FetchOutcome::Failed("offline".into()),
+        FetchOutcome::Failed("offline".into()),
+    );
+    let mut cycle = PricingRefresh::load(dir.path());
+    assert_eq!(cycle.refresh_due(ts(0), &ok), Duration::from_secs(86400));
+    let original = cycle.catalog();
+    let mut now = 86400;
+    for delay in [60, 120, 240, 480, 960, 1920, 3600, 3600] {
+        assert_eq!(cycle.refresh_due(ts(now), &fail).as_secs(), delay);
+        assert_eq!(cycle.catalog(), original);
+        now += i64::try_from(delay)?;
+    }
+    assert_eq!(cycle.refresh_due(ts(now), &ok).as_secs(), 86400);
+    assert_eq!(cycle.refresh_due(ts(now + 86400), &fail).as_secs(), 60);
+    Ok(())
+}
+
+// Covers: R-CLI-1
+// Covers: R-CLI-2
+#[test]
+fn auto_review_estimates_are_labeled_and_keep_the_original_model()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    seed_sample_sources(dir.path())?;
+    let log = dir.path().join("codex/2026/12/09/rollout-1.jsonl");
+    std::fs::write(
+        &log,
+        std::fs::read_to_string(&log)?.replace("gpt-5.2-codex", "codex-auto-review"),
+    )?;
+    let cfg = write_config(dir.path())?;
+    let cfg = cfg.to_string_lossy();
+    let cache = dir.path().join("cache");
+    let fetcher = MockFetcher::new(
+        FetchOutcome::Updated {
+            body: FIXTURE_LITELLM_JSON.replace("gpt-5.2-codex", "gpt-5.6-luna"),
+            etag: None,
+        },
+        FetchOutcome::Failed("offline".into()),
+    );
+    let args = [
+        "tokonomi", "local", "--config", &cfg, "--tool", "codex", "--by", "model",
+    ];
+    let text = run_cli_with_fetcher(args, &cache, &fetcher, ts(1_796_810_600))?;
+    assert!(
+        text.contains("Estimated") && text.contains("gpt-5.6-luna"),
+        "{text}"
+    );
+    let out = run_cli_with_fetcher(
+        args.into_iter().chain(["--json"]),
+        &cache,
+        &fetcher,
+        ts(1_796_810_600),
+    )?;
+    let v: serde_json::Value = serde_json::from_str(&out)?;
+    assert_eq!(v["auto_review_estimates"]["gpt-5.6-luna"], 1);
+    assert_eq!(v["unpriced_events"], 0);
+    assert_eq!(v["breakdowns"][0]["isFallback"], true);
+    assert_eq!(v["breakdowns"][0]["key"], "codex-auto-review");
+    assert_eq!(v["total_cost_nanodollars"], 51_000_000);
     Ok(())
 }

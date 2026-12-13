@@ -6,9 +6,9 @@ use proptest::prelude::*;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::pricing::{
     CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, PricingConfig,
-    RateCard, TierMode, bundled_price_catalog, compute_roi_bps, format_usd_from_nanodollars,
-    lookup_rate_card, merge_source_catalogs, parse_litellm_catalog, parse_models_dev_catalog,
-    price_events, price_tokens, select_active_catalog,
+    RateCard, TierMode, compute_roi_bps, format_usd_from_nanodollars, lookup_rate_card,
+    merge_source_catalogs, parse_litellm_catalog, parse_models_dev_catalog, price_events,
+    price_tokens,
 };
 
 fn ts(secs: i64) -> Timestamp {
@@ -588,10 +588,7 @@ proptest! {
 
 // Covers: R-PR-7
 #[test]
-fn catalog_merge_prefers_litellm_and_select_active_prefers_newer_timestamp() {
-    let bundled_default = bundled_price_catalog();
-    assert!(!bundled_default.models.is_empty());
-
+fn catalog_merge_prefers_litellm_and_only_uses_available_sources() {
     let rate = |v: u64| RateCard {
         base: ModelRates {
             input_micro_per_mtok: v,
@@ -629,55 +626,9 @@ fn catalog_merge_prefers_litellm_and_select_active_prefers_newer_timestamp() {
         Some(2_000_000)
     );
 
-    let bundled = PriceCatalog {
-        generated_at: ts(5_000),
-        models: BTreeMap::from([
-            ("shared".to_owned(), rate(5_000_000)),
-            ("bundled-only".to_owned(), rate(3_000_000)),
-        ]),
-    };
-    let stale_cached = PriceCatalog {
-        generated_at: ts(4_000),
-        models: BTreeMap::from([
-            ("shared".to_owned(), rate(1_000_000)),
-            ("cached-only".to_owned(), rate(4_000_000)),
-        ]),
-    };
-    let active_when_stale = select_active_catalog(&bundled, Some(&stale_cached));
-    assert_eq!(
-        active_when_stale
-            .models
-            .get("shared")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(5_000_000)
-    );
-    assert_eq!(
-        active_when_stale
-            .models
-            .get("cached-only")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(4_000_000)
-    );
-
-    let newer_cached = PriceCatalog {
-        generated_at: ts(5_000),
-        models: BTreeMap::from([("shared".to_owned(), rate(7_000_000))]),
-    };
-    let active_when_newer = select_active_catalog(&bundled, Some(&newer_cached));
-    assert_eq!(
-        active_when_newer
-            .models
-            .get("shared")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(7_000_000)
-    );
-    assert_eq!(
-        active_when_newer
-            .models
-            .get("bundled-only")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(3_000_000)
-    );
+    assert_eq!(merge_source_catalogs(None, None).models.len(), 0);
+    assert_eq!(merge_source_catalogs(Some(&litellm), None), litellm);
+    assert_eq!(merge_source_catalogs(None, Some(&models_dev)), models_dev);
 }
 
 // Covers: R-PR-8
@@ -797,4 +748,65 @@ fn rejects_malformed_wrong_root_or_empty_upstream_catalogs() {
         parse_models_dev_catalog(r#"{"anthropic":{"models":{}}}"#, now),
         Err(CatalogParseError::EmptyCatalog)
     ));
+}
+
+// Covers: R-PR-10
+#[test]
+fn auto_review_uses_event_date_only_when_the_recorded_model_lacks_rates()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut catalog = PriceCatalog::default();
+    let config = PricingConfig::default();
+    let mut ev = make_event(
+        Tool::Codex,
+        "codex-auto-review",
+        "review",
+        TokenCounts {
+            input_tokens: 1000,
+            ..Default::default()
+        },
+    );
+    let mut events = vec![];
+    for (when, model, rate) in [
+        ("2025-09-14T23:59:59Z", "gpt-5", 1),
+        ("2025-09-15T00:00:00Z", "gpt-5-codex", 2),
+        ("2025-11-13T00:00:00Z", "gpt-5.1-codex", 3),
+        ("2025-12-11T00:00:00Z", "gpt-5.2-codex", 4),
+        ("2026-02-05T00:00:00Z", "gpt-5.3-codex", 5),
+        ("2026-03-05T00:00:00Z", "gpt-5.4", 6),
+        ("2026-07-30T01:59:59+02:00", "gpt-5.4", 6),
+        ("2026-07-30T00:00:00Z", "gpt-5.6-luna", 7),
+    ] {
+        ev.timestamp = when.parse()?;
+        catalog.models.insert(
+            model.into(),
+            RateCard {
+                base: ModelRates {
+                    input_micro_per_mtok: rate,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        events.push(ev.clone());
+    }
+    let report = price_events(&events, &catalog, &config);
+    assert_eq!(
+        report.cost_by_model,
+        BTreeMap::from([("codex-auto-review".into(), 34)])
+    );
+    assert_eq!(report.unpriced_events, 0);
+    let luna = catalog
+        .models
+        .remove("gpt-5.6-luna")
+        .ok_or("missing fixture")?;
+    assert_eq!(price_events(&events, &catalog, &config).unpriced_events, 1);
+    catalog.models.insert("gpt-5.6-luna".into(), luna);
+    ev.tool = Tool::ClaudeCode;
+    assert_eq!(price_events(&[ev], &catalog, &config).unpriced_events, 1);
+    catalog.models.insert("codex-auto-review".into(), luna);
+    assert_eq!(
+        price_events(&events, &catalog, &config).total_cost_nanodollars,
+        56
+    );
+    Ok(())
 }

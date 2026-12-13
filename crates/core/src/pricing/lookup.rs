@@ -1,6 +1,5 @@
-use super::catalog::{PriceCatalog, bundled_price_catalog};
-use super::rates::{ModelRates, RateCard};
-use super::report::PricingConfig;
+use super::catalog::PriceCatalog;
+use super::rates::RateCard;
 
 fn strip_known_provider_prefix(s: &str) -> &str {
     if let Some(rest) = s.strip_prefix("openrouter/") {
@@ -91,9 +90,4 @@ pub fn lookup_rate_card<'a>(model: &str, catalog: &'a PriceCatalog) -> Option<&'
     }
 
     None
-}
-
-pub fn lookup_rates(model: &str, _config: &PricingConfig) -> Option<ModelRates> {
-    let catalog = bundled_price_catalog();
-    lookup_rate_card(model, &catalog).map(|c| c.base)
 }
