@@ -18,12 +18,14 @@ pub fn redact_secrets(input: &str) -> String {
     }
 }
 
+const AUTHORIZATION: &str = r"(?i)(authorization:)[^\r\n]*";
+
 const BUILTIN_LAYER_PATTERNS: [(&str, &str); 5] = [
     (
         r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
         "[REDACTED]",
     ),
-    (r"(?i)(authorization:)[^\r\n]*", "$1 [REDACTED]"),
+    (AUTHORIZATION, "$1 [REDACTED]"),
     (
         r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@",
         "${1}[REDACTED]@",
@@ -90,6 +92,31 @@ fn replace_keeping_newlines(re: &BytesRegex, input: &[u8], template: &str) -> Ve
     .into_owned()
 }
 
+// Consume escaped quotes and backslashes as pairs, stopping at a JSON delimiter or line break.
+#[expect(clippy::expect_used, reason = "compile-time constant pattern")]
+static JSON_AUTHORIZATION: LazyLock<BytesRegex> = LazyLock::new(|| {
+    BytesRegex::new(r#"((?i:authorization:))(?:[^"\\]|\\[^rn])*"#)
+        .expect("valid JSON authorization pattern")
+});
+
+fn redact_headers(input: Vec<u8>, plain: &BytesRegex, replacement: &str) -> Vec<u8> {
+    if !plain.is_match(&input) {
+        return input;
+    }
+    let mut out = Vec::with_capacity(input.len());
+    for line in input.split_inclusive(|b| *b == b'\n') {
+        let re = if plain.is_match(line)
+            && serde_json::from_slice::<&serde_json::value::RawValue>(line).is_ok()
+        {
+            &*JSON_AUTHORIZATION
+        } else {
+            plain
+        };
+        out.extend_from_slice(&re.replace_all(line, replacement.as_bytes()));
+    }
+    out
+}
+
 fn redact_trace_pass(input: &[u8], builtins: bool, extra: &[BytesRegex]) -> Vec<u8> {
     let mut out = match TOKONOMI_SECRET_BYTES.as_ref() {
         Some(re) => replace_keeping_newlines(re, input, REDACTED),
@@ -100,7 +127,11 @@ fn redact_trace_pass(input: &[u8], builtins: bool, extra: &[BytesRegex]) -> Vec<
     }
     out = redact_trace_secrets(&out);
     for (re, replacement) in BUILTIN_LAYERS_BYTES.iter() {
-        out = replace_keeping_newlines(re, &out, replacement);
+        out = if re.as_str() == AUTHORIZATION {
+            redact_headers(out, re, replacement)
+        } else {
+            replace_keeping_newlines(re, &out, replacement)
+        };
     }
     for re in extra {
         out = replace_keeping_newlines(re, &out, REDACTED);
@@ -127,4 +158,42 @@ pub fn redact_trace_bytes(input: &[u8], policy: &RedactionPolicy) -> Vec<u8> {
         current = next;
     }
     current
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Tool;
+    use crate::trace::{TraceDocKind, extract_trace_docs};
+
+    // Covers: R-LFT-10, R-STOR-17, R-STOR-32
+    #[test]
+    fn authorization_preserves_jsonl_turns() {
+        let input = concat!(
+            r#"{"type":"user","message":{"content":"Authorization: Bearer samplevalue"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"content":"Authorization: Basic \"hidden\" \\n tail\r\nnext"},"keep": "\u0061"}"#,
+            "\r\n",
+            r#"{"type":"user","message":{"content":"unchanged"}}"#,
+            "\nAuthorization: Basic \"hidden\" \\n tail\nplain\n",
+        );
+        let policy = RedactionPolicy {
+            enabled: true,
+            extra_patterns: vec![],
+        };
+        let out = redact_trace_bytes(input.as_bytes(), &policy);
+        let expected = input
+            .replace("Bearer samplevalue", REDACTED)
+            .replace(r#"Basic \"hidden\" \\n tail"#, REDACTED)
+            .replace(r#"Basic "hidden" \n tail"#, REDACTED);
+        assert_eq!(String::from_utf8_lossy(&out), expected);
+        assert_eq!(count_newlines(&out), count_newlines(input.as_bytes()));
+        assert_eq!(redact_trace_bytes(&out, &policy), out);
+        let docs = extract_trace_docs(Tool::ClaudeCode, &out);
+        assert_eq!(docs.len(), 3);
+        assert_eq!(docs[0].kind, TraceDocKind::Prompt);
+        assert_eq!(docs[1].kind, TraceDocKind::Reply);
+        assert_eq!(docs[1].text, "Authorization: [REDACTED]\r\nnext");
+        assert_eq!(docs[2].text, "unchanged");
+    }
 }
