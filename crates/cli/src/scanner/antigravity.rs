@@ -73,8 +73,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("conversation.db");
         let staging = dir.path().join("replacement.db");
+        let store_path = dir.path().join("store.db");
         let mut sc = Scanner {
-            store: &mut TokonomiStore::open_in_memory()?,
+            store: &mut TokonomiStore::open(&store_path)?,
             hook: &mut |_| {},
         };
         // Protobuf field 1.4.2 records one input token.
@@ -106,9 +107,20 @@ mod tests {
             assert_eq!(cursor.last_row_idx, idx);
             assert_eq!(scan_antigravity_db(&mut sc, &path)?.events_upserted, 0);
         }
-        Connection::open(&path)?.execute(insert, [1])?;
+        Connection::open(&store_path)?.execute_batch(
+            "CREATE TRIGGER reject_cursor_write BEFORE INSERT ON source_cursors
+             BEGIN SELECT RAISE(ABORT, 'unexpected cursor write'); END;",
+        )?;
+        assert_eq!(scan_antigravity_db(&mut sc, &path)?.events_upserted, 0);
+        Connection::open(&store_path)?.execute_batch("DROP TRIGGER reject_cursor_write")?;
+
+        // A negative index emits an event without advancing the empty cursor.
+        Connection::open(&path)?.execute(insert, [-1])?;
         assert_eq!(scan_antigravity_db(&mut sc, &path)?.events_upserted, 1);
         assert_eq!(sc.store.list_local_unsynced_events(10)?.len(), 3);
+        Connection::open(&path)?.execute(insert, [1])?;
+        assert_eq!(scan_antigravity_db(&mut sc, &path)?.events_upserted, 2);
+        assert_eq!(sc.store.list_local_unsynced_events(10)?.len(), 4);
         Ok(())
     }
 }
