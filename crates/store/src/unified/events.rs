@@ -279,3 +279,48 @@ impl TokonomiStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokonomi_core::model::TokenCounts;
+
+    // Covers: R-ST-1, R-ST-5
+    #[test]
+    fn acknowledgements_count_only_unchanged_unsynced_events() -> Result<(), StoreError> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let sent = ["a", "b", "changed", "synced"].map(|id| UsageEvent {
+            event_id: id.to_owned(),
+            tool: Tool::Codex,
+            model: "model".to_owned(),
+            session_id: "session".to_owned(),
+            is_subagent: false,
+            subagent_id: None,
+            timestamp: Timestamp::UNIX_EPOCH,
+            tokens: TokenCounts::default(),
+            project: None,
+            parent_session_id: None,
+        });
+        let cursor = SourceCursor::default();
+        store.commit_local_scan_batch(&cursor, &sent)?;
+        let mut changed = sent[2].clone();
+        changed.tokens.output_tokens = 5;
+        store.commit_local_scan_batch(&cursor, std::slice::from_ref(&changed))?;
+        store.mark_local_events_synced(
+            std::slice::from_ref(&sent[3].event_id),
+            Timestamp::UNIX_EPOCH,
+        )?;
+
+        for expected in [2, 0] {
+            assert_eq!(
+                store.acknowledge_local_events(&sent, Timestamp::UNIX_EPOCH)?,
+                expected
+            );
+            assert_eq!(
+                store.list_local_unsynced_events(sent.len())?,
+                std::slice::from_ref(&changed)
+            );
+        }
+        Ok(())
+    }
+}
