@@ -153,3 +153,115 @@ impl TokonomiStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now_us() -> i64 {
+        jiff::Timestamp::now().as_microsecond()
+    }
+
+    #[test]
+    fn open_creates_nested_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/b/store.db");
+        let store = TokonomiStore::open(&path).unwrap();
+        assert!(path.is_file());
+        assert!(!store.local_machine_id().unwrap().is_empty());
+    }
+
+    #[test]
+    fn peek_handles_missing_foreign_and_real_databases() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let missing = dir.path().join("missing.db");
+        assert_eq!(peek_local_machine_id(&missing).unwrap(), None);
+        assert!(!missing.exists());
+
+        let empty = dir.path().join("empty.db");
+        Connection::open(&empty).unwrap();
+        assert_eq!(peek_local_machine_id(&empty).unwrap(), None);
+
+        let old = dir.path().join("old.db");
+        let conn = Connection::open(&old).unwrap();
+        conn.execute_batch(MIGRATIONS_TABLE_SQL).unwrap();
+        conn.execute(
+            "INSERT INTO __diesel_schema_migrations (version) VALUES ('0')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(peek_local_machine_id(&old).unwrap(), None);
+
+        let real = dir.path().join("real.db");
+        let store = TokonomiStore::open(&real).unwrap();
+        assert_eq!(
+            peek_local_machine_id(&real).unwrap(),
+            Some(store.local_machine_id().unwrap())
+        );
+    }
+
+    #[test]
+    fn debug_hides_path_and_connection() {
+        let store = TokonomiStore::open_in_memory().unwrap();
+        assert_eq!(format!("{store:?}"), "TokonomiStore { .. }");
+    }
+
+    #[test]
+    fn local_machine_created_with_current_time() {
+        let before = now_us();
+        let store = TokonomiStore::open_in_memory().unwrap();
+        let after = now_us();
+        let created = store.local_machine_record().unwrap().created_at_us;
+        assert!(created >= before && created <= after, "{created}");
+    }
+
+    #[test]
+    fn update_local_machine_seen_persists_metadata() {
+        let mut store = TokonomiStore::open_in_memory().unwrap();
+        store
+            .update_local_machine_seen("host-1", "linux", "arm64", "9.9.9", 1_234)
+            .unwrap();
+        let rec = store.local_machine_record().unwrap();
+        assert_eq!(rec.hostname, "host-1");
+        assert_eq!(rec.os.as_deref(), Some("linux"));
+        assert_eq!(rec.arch.as_deref(), Some("arm64"));
+        assert_eq!(rec.agent_version.as_deref(), Some("9.9.9"));
+        assert_eq!(rec.last_seen_at_us, Some(1_234));
+    }
+
+    #[test]
+    fn pragma_readbacks_reflect_connection_state() {
+        let store = TokonomiStore::open_in_memory().unwrap();
+        assert_eq!(store.synchronous_mode().unwrap(), 1);
+        assert!(store.foreign_keys_enabled().unwrap());
+
+        store
+            .conn
+            .pragma_update(None, "synchronous", "FULL")
+            .unwrap();
+        store
+            .conn
+            .pragma_update(None, "foreign_keys", "OFF")
+            .unwrap();
+        assert_eq!(store.synchronous_mode().unwrap(), 2);
+        assert!(!store.foreign_keys_enabled().unwrap());
+    }
+
+    #[test]
+    fn data_version_changes_after_other_connection_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = TokonomiStore::open(&path).unwrap();
+        let before = store.data_version().unwrap();
+        assert_eq!(store.data_version().unwrap(), before);
+
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute("UPDATE machines SET hostname = 'changed'", [])
+            .unwrap();
+        let after = store.data_version().unwrap();
+        assert!(after > before, "{before} -> {after}");
+    }
+}
