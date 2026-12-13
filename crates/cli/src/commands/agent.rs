@@ -4,15 +4,15 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use tokonomi_agent::auth::{
-    AgentAuthError, HubClient, HubTransport, default_credentials_path, load_credentials,
+    AgentAuthError, CurlHubTransport, EnrollOptions, HubClient, HubTransport,
+    default_credentials_path, enroll_with_local_machine_id, load_credentials,
 };
 use tokonomi_agent::lifecycle::collect_agent_status;
 use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
-use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
 use tokonomi_agent::service::{ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_agent::syncer::{EventSyncer, SyncOutcome, SystemJitterRng};
 use tokonomi_agent::trace_capturer::TraceCapturer;
-use tokonomi_agent::trace_source::{extract_jsonl_source_metadata, session_id_for};
+use tokonomi_agent::trace_source::session_id_for;
 use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
@@ -20,15 +20,16 @@ use tokonomi_agent::watcher::{
 use tokonomi_core::blob::LocalFsBlobStore;
 use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_core::parsers::codex::is_codex_archived_path;
-use tokonomi_store::error::StoreError;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::unified::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
     LocalConfig, SourcesConfig, default_config_path, default_db_path, home_dir, load_config,
-    resolve_sources,
 };
-use crate::scanner::{ScanStats, collect_files_with_ext, scan_paths_with, scan_sources_with};
+use crate::scanner::{
+    ProjectAttribution, agent_sources, collect_files_with_ext, scan_into_store, scan_paths_with,
+    scan_sources_with,
+};
 use crate::watcher::plan_watch_directories;
 
 pub type TransportFactory<'a> = &'a dyn Fn() -> Box<dyn HubTransport>;
@@ -73,13 +74,6 @@ struct AgentEnv {
     credentials_path: PathBuf,
 }
 
-pub(crate) fn agent_sources(config: &LocalConfig) -> SourcesConfig {
-    resolve_sources(
-        &config.sources,
-        &home_dir().unwrap_or_else(|| PathBuf::from(".")),
-    )
-}
-
 fn load_env(args: &AgentArgs) -> Result<AgentEnv, CliError> {
     let config = load_config(args.config_path.as_deref(), &default_config_path())?;
     Ok(AgentEnv {
@@ -92,80 +86,6 @@ fn load_env(args: &AgentArgs) -> Result<AgentEnv, CliError> {
         config_path: args.config_path.clone().unwrap_or_else(default_config_path),
         config,
     })
-}
-
-/// Attributes each Usage Event and trace source to a Project at capture time, letting
-/// subagent sessions without a cwd inherit their parent session's Project.
-pub(crate) struct ProjectAttribution {
-    resolver: ProjectResolver,
-    tracker: SessionProjectTracker,
-}
-
-impl ProjectAttribution {
-    pub(crate) fn new() -> Self {
-        Self {
-            resolver: ProjectResolver::new(home_dir()),
-            tracker: SessionProjectTracker::new(),
-        }
-    }
-
-    pub(crate) fn hydrate(&mut self, store: &TokonomiStore) -> Result<(), StoreError> {
-        let local = store.local_machine_id()?;
-        for session in store.list_sessions(Some(&local))? {
-            if let (Some(project), None) = (session.project, self.tracker.get(&session.session_id))
-            {
-                self.tracker
-                    .record_session_project(&session.session_id, project);
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn attribute(&mut self, event: &mut UsageEvent) {
-        let cwd = event.project.take();
-        event.project = self.tracker.resolve_for_session(
-            &event.session_id,
-            event.parent_session_id.as_deref(),
-            cwd.as_deref().map(Path::new),
-            &mut self.resolver,
-        );
-    }
-
-    fn jsonl_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
-        let session_id = session_id_for(tool, path);
-        if let Some(project) = self.tracker.get(&session_id) {
-            return Some(project.to_owned());
-        }
-        let meta = extract_jsonl_source_metadata(tool, path);
-        let parent = meta
-            .parent_session_id
-            .as_deref()
-            .or(meta.session_id.as_deref());
-        if let Some(project) = self.tracker.resolve_for_session(
-            &session_id,
-            parent,
-            meta.cwd.as_deref().map(Path::new),
-            &mut self.resolver,
-        ) {
-            return Some(project);
-        }
-        let owned = self.tracker.get(meta.session_id.as_deref()?)?.to_owned();
-        self.tracker
-            .record_session_project(&session_id, owned.clone());
-        Some(owned)
-    }
-}
-
-/// Scans `sources` into the unified store with capture-time Project attribution.
-pub(crate) fn scan_into_store(
-    store: &mut TokonomiStore,
-    sources: &SourcesConfig,
-) -> Result<ScanStats, CliError> {
-    let mut attribution = ProjectAttribution::new();
-    attribution.hydrate(store)?;
-    Ok(scan_sources_with(store, sources, &mut |e| {
-        attribution.attribute(e);
-    })?)
 }
 
 struct AgentRunContext {
@@ -533,6 +453,114 @@ pub(crate) fn run_agent_subcommand(
     })
 }
 
+fn run_agent_enroll(
+    args: &[String],
+    transport: &dyn HubTransport,
+    credentials_path: &Path,
+    local_machine_id: Option<&str>,
+) -> Result<String, CliError> {
+    let mut positional = Vec::new();
+    let mut allow_insecure_http = false;
+    let mut force = false;
+    let mut hostname = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--allow-insecure-http" => allow_insecure_http = true,
+            "--force" => force = true,
+            "--hostname" => hostname = Some(next_value(&mut it, "--hostname")?),
+            other if other.starts_with("--") => {
+                return Err(CliError::Args(format!(
+                    "unknown argument for `tokonomi agent enroll`: {other}"
+                )));
+            }
+            other => positional.push(other.to_owned()),
+        }
+    }
+    let [hub_url, join_token] = positional.as_slice() else {
+        return Err(CliError::Args(
+            "usage: tokonomi agent enroll <hub_url> <join_token> [--allow-insecure-http] [--force] [--hostname <name>]"
+                .to_owned(),
+        ));
+    };
+    let hostname = hostname.unwrap_or_else(system_hostname);
+    let credentials = enroll_with_local_machine_id(
+        transport,
+        &EnrollOptions {
+            hub_url,
+            join_token,
+            hostname: &hostname,
+            credentials_path,
+            allow_insecure_http,
+            force,
+        },
+        local_machine_id,
+    )?;
+    Ok(format!(
+        "Enrolled as machine {}; credentials saved to {}\n",
+        credentials.machine_id,
+        credentials_path.display()
+    ))
+}
+
+pub(crate) fn run_agent(args: &[String]) -> Result<String, CliError> {
+    let home = crate::config::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    run_agent_with(
+        args,
+        &|| Box::new(CurlHubTransport),
+        &tokonomi_agent::service::OsServiceInstaller::new(home),
+    )
+}
+
+pub fn run_agent_with(
+    args: &[String],
+    transport: TransportFactory<'_>,
+    installer: &dyn tokonomi_agent::service::ServiceInstaller,
+) -> Result<String, CliError> {
+    if let Some((first, rest)) = args.split_first() {
+        if first == "enroll" {
+            let local_machine_id = peek_local_machine_id(&default_db_path()).ok().flatten();
+            return run_agent_enroll(
+                rest,
+                transport().as_ref(),
+                &default_credentials_path(),
+                local_machine_id.as_deref(),
+            );
+        }
+        if let Some(result) = run_agent_subcommand(first, rest, transport, installer) {
+            return result;
+        }
+    }
+    let mut config_path: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--config" => config_path = Some(PathBuf::from(next_value(&mut it, "--config")?)),
+            "--once" => {}
+            other => {
+                return Err(CliError::Args(format!(
+                    "unknown argument for `tokonomi agent`: {other}"
+                )));
+            }
+        }
+    }
+
+    let default_cfg = default_config_path();
+    let config = load_config(config_path.as_deref(), &default_cfg)?;
+    let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
+    let mut store = TokonomiStore::open(&db_path)?;
+    let sources = agent_sources(&config);
+    let plan = plan_watch_directories(&sources);
+    let stats = scan_into_store(&mut store, &sources)?;
+    Ok(format!(
+        "Scanned {} files ({} events); watching {} directories ({} missing)\n",
+        stats.files_scanned,
+        stats.events_upserted,
+        plan.watched.len(),
+        plan.missing.len()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,5 +823,157 @@ mod tests {
         projects.sort();
         assert_eq!(projects, ["/blocked/ag", "/blocked/codex"]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod enroll_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use crate::agent_auth::HubResponse;
+
+    #[derive(Default)]
+    struct RecordingTransport(Mutex<Vec<String>>);
+
+    impl HubTransport for RecordingTransport {
+        fn post(
+            &self,
+            _url: &str,
+            _bearer: Option<&str>,
+            body: &str,
+        ) -> Result<HubResponse, String> {
+            self.0.lock().unwrap().push(body.to_owned());
+            Ok(HubResponse {
+                status: 201,
+                body: r#"{"machine_id":"m_test","machine_secret":"tks_abc"}"#.to_owned(),
+            })
+        }
+    }
+
+    fn run_agent_enroll(
+        args: &[String],
+        transport: &dyn HubTransport,
+        credentials_path: &Path,
+    ) -> Result<String, CliError> {
+        super::run_agent_enroll(args, transport, credentials_path, None)
+    }
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    fn sent_hostname(transport: &RecordingTransport) -> String {
+        let bodies = transport.0.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+        body["hostname"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn agent_enroll_parses_flags_and_writes_credentials() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("credentials.json");
+        let transport = RecordingTransport::default();
+        let out = run_agent_enroll(
+            &args(&[
+                "http://hub.example.com",
+                "tkj_x",
+                "--hostname",
+                "box",
+                "--allow-insecure-http",
+            ]),
+            &transport,
+            &path,
+        )
+        .unwrap();
+        assert!(
+            out.contains("m_test") && out.contains(&path.display().to_string()),
+            "{out}"
+        );
+        assert_eq!(sent_hostname(&transport), "box");
+        assert!(path.exists());
+
+        let again = run_agent_enroll(
+            &args(&["https://hub.example.com", "tkj_x"]),
+            &transport,
+            &path,
+        );
+        assert!(again.is_err());
+        let forced = run_agent_enroll(
+            &args(&["https://hub.example.com", "tkj_x", "--force"]),
+            &transport,
+            &path,
+        );
+        assert!(forced.is_ok());
+    }
+
+    #[test]
+    fn agent_enroll_defaults_hostname_to_system_hostname() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let transport = RecordingTransport::default();
+        run_agent_enroll(
+            &args(&["https://hub.example.com", "tkj_x"]),
+            &transport,
+            &dir.path().join("credentials.json"),
+        )
+        .unwrap();
+        let expected = std::process::Command::new("hostname")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned());
+        assert_eq!(sent_hostname(&transport), expected);
+        assert_ne!(expected, "");
+    }
+
+    #[test]
+    fn agent_enroll_rejects_unknown_flags_and_wrong_arity() {
+        let transport = RecordingTransport::default();
+        let path = Path::new("/nonexistent/credentials.json");
+        let err = run_agent_enroll(&args(&["https://h", "tkj_x", "--bogus"]), &transport, path)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown argument") && err.contains("--bogus"),
+            "{err}"
+        );
+        let err = run_agent_enroll(&args(&["https://h"]), &transport, path)
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("usage"), "{err}");
+        assert!(
+            run_agent_enroll(
+                &args(&["https://h", "tkj_x", "--hostname"]),
+                &transport,
+                path
+            )
+            .is_err()
+        );
+        assert!(transport.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agent_scans_configured_sources_and_rejects_unknown_flags() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = dir.path().join("config.json");
+        std::fs::write(
+            &cfg,
+            serde_json::json!({
+                "db_path": dir.path().join("t.sqlite"),
+                "sources": { "claude_code": { "projects_dirs": [dir.path().join("missing")] },
+                    "codex": { "sessions_dirs": [dir.path().join("missing")] }, "antigravity": { "conversations_dirs": [] } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out = run_agent(&args(&["--config", &cfg.display().to_string(), "--once"])).unwrap();
+        assert!(out.starts_with("Scanned 0 files"), "{out}");
+        let err = run_agent(&args(&["--bogus"])).unwrap_err().to_string();
+        assert!(
+            err.contains("unknown argument for `tokonomi agent`"),
+            "{err}"
+        );
     }
 }

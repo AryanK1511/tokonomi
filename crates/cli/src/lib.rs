@@ -1,9 +1,11 @@
-pub mod agent_cmd;
+pub mod agent_cmd {
+    pub use crate::commands::agent::TransportFactory;
+}
 pub use tokonomi_agent::auth as agent_auth;
 pub mod cli;
+mod commands;
 pub mod config;
-#[cfg(feature = "hub")]
-mod hub_cmd;
 pub mod pricing_cache;
+mod report;
 pub mod scanner;
 pub mod watcher;
