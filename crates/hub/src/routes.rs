@@ -1,10 +1,15 @@
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post};
+use tokonomi_core::trace::MAX_LINE_BYTES;
 
 use crate::config::{get_config_route, put_config_route};
 use crate::enrollment::{create_join_token_route, enroll_route, revoke_machine_route};
 use crate::ingest::{heartbeat_route, ingest_route, trace_chunks_route};
 use crate::{HubState, api, sse};
+
+// Allow a maximum line, its LF and headroom for zstd framing and expansion.
+const TRACE_BODY_LIMIT: usize = MAX_LINE_BYTES + 1 + 1024 * 1024;
 
 // shortcut: Diesel calls run on the async worker behind one mutex; move to spawn_blocking if Hub latency matters.
 pub fn router(state: HubState) -> Router {
@@ -32,11 +37,97 @@ pub fn router(state: HubState) -> Router {
         .route("/api/v1/agent/enroll", post(enroll_route))
         .route("/api/v1/agent/heartbeat", post(heartbeat_route))
         .route("/api/v1/agent/ingest", post(ingest_route))
-        .route("/api/v1/agent/traces/chunks", post(trace_chunks_route))
+        .route(
+            "/api/v1/agent/traces/chunks",
+            post(trace_chunks_route).layer(DefaultBodyLimit::max(TRACE_BODY_LIMIT)),
+        )
         .route(
             "/api/v1/config",
             get(get_config_route).put(put_config_route),
         )
         .fallback(api::spa_fallback_route)
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use tokonomi_core::trace::compress_redacted_chunk;
+    use tower::ServiceExt;
+
+    // Covers: R-HUB-3, R-STOR-12, R-STOR-30
+    #[tokio::test]
+    async fn only_trace_uploads_accept_large_bodies() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            Arc::new(crate::SystemClock),
+            Arc::new(Mutex::new(Vec::<u8>::new())),
+        )?;
+        let token = state.create_join_token(None)?;
+        let app = router(state.clone());
+        let enrollment = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/agent/enroll")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"join_token":token.join_token,"hostname":"box"}).to_string(),
+                    ))?,
+            )
+            .await?;
+        let credentials: Value =
+            serde_json::from_slice(&to_bytes(enrollment.into_body(), 8192).await?)?;
+        let secret = credentials["machine_secret"]
+            .as_str()
+            .ok_or("missing secret")?;
+
+        let mut raw = br#"{"type":"user","message":{"role":"user","content":""#.to_vec();
+        let mut seed = 42u32;
+        for _ in 0..(4 * 1024 * 1024) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            raw.push(b'A' + (seed >> 27) as u8);
+        }
+        raw.extend_from_slice(b"\"}}\n");
+        let encoded = compress_redacted_chunk(&raw)?;
+        assert!(encoded.compressed.len() > 2 * 1024 * 1024);
+        let request = |path, body| {
+            Request::post(path)
+                .header("authorization", format!("Bearer {secret}"))
+                .header("content-type", "application/zstd")
+                .header("x-tokonomi-tool", "claude_code")
+                .header("x-tokonomi-session-id", "session")
+                .header("x-tokonomi-source-hash", "a".repeat(64))
+                .header("x-tokonomi-seq", "0")
+                .header("x-tokonomi-sha256", &encoded.sha256)
+                .body(Body::from(body))
+        };
+        let path = "/api/v1/agent/traces/chunks";
+        // At the limit, the mismatched checksum must reach ingest validation.
+        let limit = 17 * 1024 * 1024 + 1;
+        let response = app
+            .clone()
+            .oneshot(request(path, vec![0u8; limit])?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        for (uri, size) in [
+            (path, limit + 1),
+            ("/api/v1/agent/ingest", 2 * 1024 * 1024 + 1),
+        ] {
+            let response = app.clone().oneshot(request(uri, vec![0u8; size])?).await?;
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        assert!(state.store().list_trace_chunks(None)?.is_empty());
+        let response = app.oneshot(request(path, encoded.compressed)?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.store().list_trace_chunks(None)?[0].sha256,
+            encoded.sha256
+        );
+        Ok(())
+    }
 }

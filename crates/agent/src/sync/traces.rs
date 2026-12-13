@@ -180,6 +180,17 @@ impl TraceSyncer {
                         )?;
                         outcome.chunks_uploaded += 1;
                     }
+                    Ok(resp) if resp.status == 413 => {
+                        outcome.chunks_skipped += 1;
+                        outcome.warnings.push(format!(
+                            "skipping trace chunk {}: hub responded HTTP 413 (payload too large), chunk remains queued",
+                            chunk.blob_key
+                        ));
+                        let Some(remote) = client.policy().filter(|p| p.traces) else {
+                            return Ok(outcome);
+                        };
+                        filter = resolve_effective_sync_filter(capture, sync, remote);
+                    }
                     Err(AgentAuthError::ReEnrollRequired) => {
                         outcome.stopped = true;
                         return Ok(outcome);
@@ -270,7 +281,7 @@ mod tests {
         Ok(())
     }
 
-    struct TighteningHub(&'static str);
+    struct TighteningHub(&'static str, std::cell::Cell<bool>);
 
     impl HubTransport for TighteningHub {
         fn post(&self, _: &str, _: Option<&str>, _: &str) -> Result<HubResponse, String> {
@@ -299,6 +310,19 @@ mod tests {
             };
             assert_eq!(raw, format!("{expected}\n").as_bytes());
             assert!(headers.contains(&("X-Tokonomi-Sha256", sha256_hex(body))));
+            if session.1 == "unavailable" {
+                return Ok(HubResponse {
+                    status: 500,
+                    body: String::new(),
+                });
+            }
+            if session.1 == "large" {
+                assert!(!self.1.replace(true), "retried 413 in the same drain");
+                return Ok(HubResponse {
+                    status: 413,
+                    body: String::new(),
+                });
+            }
             Ok(HubResponse {
                 status: 200,
                 body: self.0.into(),
@@ -416,7 +440,11 @@ mod tests {
                     machine_id: "m".into(),
                     machine_secret: "tks_1".into(),
                 };
-                let mut client = HubClient::new(creds, Box::new(TighteningHub(response)), false)?;
+                let mut client = HubClient::new(
+                    creds,
+                    Box::new(TighteningHub(response, Default::default())),
+                    false,
+                )?;
                 client.post(AgentEndpoint::Heartbeat, "{}")?;
                 let out = TraceSyncer::new(Instant::now()).drain_once(
                     &mut store,
@@ -438,6 +466,83 @@ mod tests {
         Ok(())
     }
 
+    fn drain_with_failure(
+        failing: &str,
+    ) -> Result<(TraceSyncOutcome, Vec<String>), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open_in_memory()?;
+        let capture = CapturePolicy::default();
+        let mut capturer = TraceCapturer::new();
+        let mut now = Timestamp::now();
+        for project in ["first", "private", failing, "last"] {
+            now += jiff::SignedDuration::from_hours(1);
+            let path = dir.path().join(format!("{project}.jsonl"));
+            std::fs::write(&path, "ticket42\n")?;
+            capturer.capture_jsonl_file(
+                &mut store,
+                &blobs,
+                &capture,
+                Tool::ClaudeCode,
+                &path,
+                Some(project),
+                now,
+            )?;
+        }
+        let creds = Credentials {
+            hub_url: "https://hub.example.com".into(),
+            machine_id: "m".into(),
+            machine_secret: "tks_1".into(),
+        };
+        let mut client = HubClient::new(
+            creds,
+            Box::new(TighteningHub(
+                r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#,
+                Default::default(),
+            )),
+            false,
+        )?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        let out = TraceSyncer::new(Instant::now()).drain_once(
+            &mut store,
+            &blobs,
+            &mut client,
+            &capture,
+            &SyncPolicy::default(),
+            false,
+            now,
+            &mut |_| {},
+        )?;
+        let pending = store
+            .list_local_unsynced_chunks(4)?
+            .into_iter()
+            .map(|chunk| chunk.session_id)
+            .collect();
+        Ok((out, pending))
+    }
+
+    #[test]
+    fn refreshes_exclusions_and_redaction_between_trace_uploads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (out, pending) = drain_with_failure("large")?;
+        assert_eq!(out.chunks_uploaded, 2);
+        assert_eq!(out.chunks_skipped, 1);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("413"));
+        assert_eq!(pending, ["private", "large"]);
+        Ok(())
+    }
+
+    #[test]
+    fn server_error_stops_trace_drain() -> Result<(), Box<dyn std::error::Error>> {
+        let (out, pending) = drain_with_failure("unavailable")?;
+        assert_eq!(out.chunks_uploaded, 1);
+        assert_eq!(out.chunks_skipped, 0);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("500"));
+        assert_eq!(pending, ["private", "unavailable", "last"]);
+        Ok(())
+    }
     // Covers: R-LFT-16, R-LFT-18
     #[test]
     fn refreshes_exclusions_and_redaction_across_trace_pages()
@@ -496,6 +601,7 @@ mod tests {
             creds,
             Box::new(TighteningHub(
                 r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#,
+                Default::default(),
             )),
             false,
         )?;
