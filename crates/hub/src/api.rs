@@ -902,12 +902,12 @@ pub(crate) async fn sessions_route(
             .collect(),
         Err(err) => return error_response(&store_err(err)),
     };
-    let all_events = match state.store.query_usage_events(&UsageQueryFilter::default()) {
+    let events = match state.store.usage_events_for_sessions(&sessions) {
         Ok(evs) => evs,
         Err(err) => return error_response(&store_err(err)),
     };
     let mut events_by_session: BTreeMap<(String, Tool, String), Vec<UsageEvent>> = BTreeMap::new();
-    for row in all_events {
+    for row in events {
         events_by_session
             .entry((row.machine_id, row.event.tool, row.event.session_id.clone()))
             .or_default()
