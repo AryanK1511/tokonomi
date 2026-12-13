@@ -156,22 +156,26 @@ impl EventSyncer {
             let policy = client.policy().cloned();
             let (endpoint, body, event_ids) = if let Some(remote) = &policy {
                 let filter = resolve_effective_sync_filter(capture, sync, remote);
+                if !filter.sync_usage {
+                    break;
+                }
                 let mut batch = Vec::new();
-                while filter.sync_usage && batch.len() < MAX_INGEST_BATCH {
+                'pages: loop {
                     let page = store.list_local_unsynced_events_after(
                         cursor.as_ref().map(|(ts, id)| (*ts, id.as_str())),
                         MAX_INGEST_BATCH,
                     )?;
-                    let Some(last) = page.last() else { break };
-                    cursor = Some((last.timestamp, last.event_id.clone()));
-                    let remaining = MAX_INGEST_BATCH - batch.len();
-                    batch.extend(
-                        page.into_iter()
-                            .filter(|e| filter.allows_usage(e.tool, e.project.as_deref()))
-                            .take(remaining),
-                    );
-                    if batch.len() == MAX_INGEST_BATCH {
-                        cursor = batch.last().map(|e| (e.timestamp, e.event_id.clone()));
+                    if page.is_empty() {
+                        break;
+                    }
+                    for e in page {
+                        cursor = Some((e.timestamp, e.event_id.clone()));
+                        if filter.allows_usage(e.tool, e.project.as_deref()) {
+                            batch.push(e);
+                            if batch.len() == MAX_INGEST_BATCH {
+                                break 'pages;
+                            }
+                        }
                     }
                 }
                 if batch.is_empty() {
@@ -435,6 +439,61 @@ mod tests {
             let body: serde_json::Value = serde_json::from_str(&request.1)?;
             assert_eq!(body["events"][0]["event_id"], expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_exclusions_cap_batches_at_limit_in_order() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let events: Vec<_> = (0..2 * MAX_INGEST_BATCH + 2)
+            .map(|i| UsageEvent {
+                tool: if i % 2 == 0 {
+                    Tool::ClaudeCode
+                } else {
+                    Tool::Codex
+                },
+                ..event(&format!("{i:05}"))
+            })
+            .collect();
+        store.commit_local_scan_batch(&SourceCursor::default(), &events)?;
+        let claude_only = r#"{"collection_policy":{"tools":["claude_code"]}}"#;
+        let (mut hub, seen) = client(&[(200, claude_only); 3])?;
+        let outcome = EventSyncer::new().drain_once(
+            &mut store,
+            &mut hub,
+            &CapturePolicy::default(),
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::UNIX_EPOCH,
+            &mut ZeroRng,
+        )?;
+        assert_eq!(
+            outcome,
+            SyncOutcome::Synced {
+                batches_sent: 2,
+                events_synced: 501
+            }
+        );
+        let seen = seen.lock().map_err(|e| e.to_string())?;
+        let ids: Vec<Vec<String>> = seen
+            .iter()
+            .skip(1)
+            .map(|(_, body)| {
+                let v: serde_json::Value = serde_json::from_str(body)?;
+                Ok(v["events"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|e| e["event_id"].as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default())
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        assert_eq!(ids[0].len(), MAX_INGEST_BATCH);
+        assert_eq!(ids[0][0], "00000");
+        assert_eq!(ids[0][MAX_INGEST_BATCH - 1], "00998");
+        assert_eq!(ids[1], vec!["01000".to_owned()]);
         Ok(())
     }
 
