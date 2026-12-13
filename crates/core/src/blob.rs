@@ -123,3 +123,28 @@ impl ChunkBlobStore for LocalFsBlobStore {
         Ok(self.path_for(key)?.is_file())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-STOR-21, R-STOR-22
+    #[test]
+    fn put_preserves_exact_bytes_across_replays_and_conflicts() -> Result<(), BlobError> {
+        let dir = std::env::temp_dir().join(format!("tokonomi-blob-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let blobs = LocalFsBlobStore::new(&dir);
+        let key = crate::trace::blob_key("m_local", Tool::Codex, &"a".repeat(64), 0);
+        let bytes = b"\x00\xfftrace";
+        blobs.put(&key, bytes)?;
+        assert_eq!(fs::read(dir.join(&key))?, bytes);
+        blobs.put(&key, bytes)?;
+        assert!(matches!(
+            blobs.put(&key, b"other"),
+            Err(BlobError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(dir.join(&key))?, bytes);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

@@ -300,3 +300,96 @@ impl TokonomiStore {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokonomi_core::blob::LocalFsBlobStore;
+    use tokonomi_core::trace::blob_key;
+
+    // Covers: R-LFT-11, R-LFT-12
+    #[test]
+    fn capture_validates_identity_and_preserves_committed_bytes() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let mut store = TokonomiStore::open_in_memory()?;
+        let tool = Tool::Codex;
+        let cursor = crate::effective_trace_cursor(tool, "log", None, None, 4, 1);
+        let next = TraceCursor {
+            next_seq: 1,
+            byte_offset: 4,
+            ..cursor.clone()
+        };
+        let key = blob_key(&store.local_machine_id()?, tool, &cursor.source_hash, 0);
+        let chunk = NewLocalTraceChunk {
+            tool,
+            session_id: "session".into(),
+            source_hash: cursor.source_hash.clone(),
+            seq: 0,
+            sha256: tokonomi_core::model::sha256_hex(b"data"),
+            blob_key: key.clone(),
+            compressed_bytes: 4,
+            parser_version: 1,
+            captured_at_us: 1,
+            project: None,
+        };
+        let invalid = [
+            NewLocalTraceChunk {
+                blob_key: blob_key(&store.local_machine_id()?, tool, &cursor.source_hash, 1),
+                ..chunk.clone()
+            },
+            NewLocalTraceChunk {
+                source_hash: "b".repeat(64),
+                ..chunk.clone()
+            },
+            NewLocalTraceChunk {
+                seq: 1,
+                ..chunk.clone()
+            },
+        ];
+        for bad in invalid {
+            let saved = store.get_trace_cursor("log")?;
+            assert!(matches!(
+                store.commit_trace_capture(
+                    saved.as_ref(),
+                    &cursor,
+                    &next,
+                    &blobs,
+                    &[(bad, b"data".to_vec())]
+                ),
+                Err(StoreError::Blob(BlobError::InvalidKey(_)))
+            ));
+            assert_eq!(store.get_trace_cursor("log")?.as_ref(), Some(&cursor));
+            assert!(store.list_trace_chunks(None)?.is_empty());
+            assert!(!blobs.exists(&key)?);
+        }
+        store.commit_trace_capture(
+            Some(&cursor),
+            &cursor,
+            &next,
+            &blobs,
+            &[(chunk.clone(), b"data".to_vec())],
+        )?;
+        let rows = store.list_trace_chunks(None)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].blob_key, key);
+        assert_eq!(rows[0].sha256, chunk.sha256);
+        assert_eq!(store.get_trace_cursor("log")?, Some(next.clone()));
+
+        let conflict = [(chunk, b"oops".to_vec())];
+        assert!(matches!(
+            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &conflict),
+            Err(StoreError::Other(_))
+        ));
+        assert_eq!(store.get_trace_cursor("log")?, Some(next.clone()));
+        // A lagging cursor cannot authorize replacing an existing row.
+        store.put_trace_cursor(&cursor)?;
+        assert!(matches!(
+            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &conflict),
+            Err(StoreError::Blob(BlobError::AlreadyExists(_)))
+        ));
+        assert_eq!(store.list_trace_chunks(None)?, rows);
+        assert_eq!(blobs.get(&key)?, Some(b"data".to_vec()));
+        Ok(())
+    }
+}
