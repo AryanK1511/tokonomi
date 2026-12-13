@@ -14,11 +14,13 @@ use tokonomi_core::trace::{
     blob_key, compress_redacted_chunk, export_antigravity_rows, should_flush_tail,
     split_jsonl_chunks,
 };
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::{TraceCursor, effective_trace_cursor};
-use tokonomi_store::unified::{NewLocalTraceChunk, PurgeReport, TokonomiStore};
+use tokonomi_store::StoreError;
+use tokonomi_store::{NewLocalTraceChunk, PurgeReport, TokonomiStore};
+use tokonomi_store::{TraceCursor, effective_trace_cursor};
 
-use crate::capture::source::{file_identity, rows_after, session_id_for, table_has_column};
+use tokonomi_core::fs::file_identity;
+
+use crate::capture::source::{rows_after, session_id_for, table_has_column};
 
 const TRACE_PARSER_VERSION: i64 = 1;
 const SECONDS_PER_DAY: i64 = 86_400;

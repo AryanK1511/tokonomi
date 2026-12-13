@@ -8,8 +8,8 @@ use serde_json::json;
 use thiserror::Error;
 use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
 
-use tokonomi_store::error::StoreError;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::StoreError;
+use tokonomi_store::TokonomiStore;
 
 use crate::auth::{AgentAuthError, AgentEndpoint, HubClient, heartbeat_payload};
 use crate::sync::backoff::{BackoffState, JitterRng};
@@ -211,7 +211,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
     use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-    use tokonomi_store::store::SourceCursor;
+    use tokonomi_store::SourceCursor;
 
     struct ZeroRng;
     impl JitterRng for ZeroRng {

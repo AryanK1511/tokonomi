@@ -1,16 +1,17 @@
 use std::collections::VecDeque;
 use std::error::Error;
 use std::path::PathBuf;
+#[cfg(feature = "hub")]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tempfile::TempDir;
+use tokonomi_agent::auth::{AgentEndpoint, Credentials, HubClient, HubResponse, HubTransport};
 use tokonomi_agent::service::{ServiceError, ServiceInstaller, ServicePlatform, ServiceSpec};
-use tokonomi_cli::agent_auth::{AgentEndpoint, Credentials, HubClient, HubResponse, HubTransport};
 use tokonomi_cli::cli::run_agent_with;
 use tokonomi_core::model::Tool;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::TokonomiStore;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -238,6 +239,7 @@ impl ServiceInstaller for NoInstaller {
 }
 
 // Covers: R-CFG-11
+#[cfg(feature = "hub")]
 #[test]
 fn hub_refuses_to_start_on_invalid_config_and_leaves_file_untouched() -> TestResult {
     let dir = TempDir::new()?;

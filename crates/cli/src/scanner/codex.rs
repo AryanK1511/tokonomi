@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use tokonomi_core::parsers::codex::{CodexCheckpoint, is_codex_archived_path, parse_codex_bytes};
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::SourceCursor;
+use tokonomi_store::SourceCursor;
+use tokonomi_store::StoreError;
 
 use super::{ScanStats, Scanner, read_jsonl_tail};
 

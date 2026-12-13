@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -21,8 +20,6 @@ pub const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/api.json";
 
 const LITELLM_CACHE_FILE: &str = "litellm.json";
 const MODELS_DEV_CACHE_FILE: &str = "models_dev.json";
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogEndpoints {
@@ -192,23 +189,7 @@ fn write_cached_source_atomic(path: &Path, data: &CachedSourceFile) -> Result<()
     }
     let json = serde_json::to_vec(data)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("catalog.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
-
-    if let Err(err) = std::fs::write(&tmp_path, json) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    tokonomi_core::fs::write_atomic(path, &json)
 }
 
 fn remaining(now: Timestamp, since: Timestamp, interval: Duration) -> Duration {

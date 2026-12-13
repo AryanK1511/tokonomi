@@ -9,8 +9,8 @@ use serde_json::Value;
 use tokonomi_agent::syncer::{BackoffState, EventSyncer, JitterRng, SyncOutcome};
 use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_store::store::SourceCursor;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::SourceCursor;
+use tokonomi_store::TokonomiStore;
 
 struct FixedRng(u64);
 

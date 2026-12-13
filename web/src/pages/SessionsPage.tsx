@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   createColumnHelper,
   flexRender,
@@ -16,8 +15,8 @@ import {
   Search,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { hubApi } from "@/api/client";
-import type { SessionSummary } from "@/api/types";
+import { useMachinesQuery } from "@/api/hub/machines";
+import { type SessionSummary, useSessionsQuery } from "@/api/hub/sessions";
 import {
   HubUnavailableBanner,
   Input,
@@ -47,19 +46,12 @@ export function SessionsPage() {
     { id: "started_at", desc: true },
   ]);
 
-  const machinesQuery = useQuery({
-    queryKey: ["machines"],
-    queryFn: () => hubApi.getMachines(),
-  });
+  const machinesQuery = useMachinesQuery();
 
-  const sessionsQuery = useQuery({
-    queryKey: ["sessions", toolFilter, machineFilter, query],
-    queryFn: () =>
-      hubApi.getSessions({
-        tool: toolFilter,
-        machine_id: machineFilter,
-        q: query,
-      }),
+  const sessionsQuery = useSessionsQuery({
+    tool: toolFilter,
+    machine_id: machineFilter,
+    q: query,
   });
 
   const columns = useMemo(

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::Timestamp;
 use serde_json::Value;
@@ -53,23 +52,11 @@ pub fn initial_config_json(home: &Path) -> String {
 }
 
 pub fn create_config_no_clobber(path: &Path, contents: &str) -> std::io::Result<CreateOutcome> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = dir.join(tmp_name);
-    std::fs::write(&tmp, contents)?;
-    let linked = std::fs::hard_link(&tmp, path);
-    let _ = std::fs::remove_file(&tmp);
-    match linked {
-        Ok(()) => Ok(CreateOutcome::Created),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(CreateOutcome::AlreadyExists),
-        Err(e) => Err(e),
+    std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    if tokonomi_core::fs::create_no_clobber(path, contents.as_bytes())? {
+        Ok(CreateOutcome::Created)
+    } else {
+        Ok(CreateOutcome::AlreadyExists)
     }
 }
 

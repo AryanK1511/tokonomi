@@ -5,8 +5,8 @@ use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Text};
 use diesel::sqlite::SqliteConnection;
-use tokonomi_store::error::StoreError;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::StoreError;
+use tokonomi_store::TokonomiStore;
 
 use super::HubStore;
 use crate::HubStoreError;

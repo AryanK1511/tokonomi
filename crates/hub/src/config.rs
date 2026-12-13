@@ -9,10 +9,11 @@ use axum::http::header::{ETAG, IF_MATCH};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokonomi_core::config::{
     CollectionPolicy, ConfigError, HubConfig, default_tokonomi_config_json, parse_tokonomi_config,
 };
+use tokonomi_core::fs::{create_no_clobber, write_atomic};
+use tokonomi_core::model::sha256_hex;
 
 use crate::api::format_ts_us;
 use crate::sse::{EventBroadcaster, HubStreamEvent};
@@ -56,34 +57,6 @@ impl ConfigState {
     }
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
-}
-
-fn create_no_clobber(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".init-{}", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    std::fs::write(&tmp, bytes)?;
-    let linked = std::fs::hard_link(&tmp, path);
-    let _ = std::fs::remove_file(&tmp);
-    match linked {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(()),
-    }
-}
-
 pub(super) fn reload_config(
     config: &Mutex<ConfigState>,
     events: &EventBroadcaster,
@@ -99,7 +72,7 @@ pub(super) fn reload_config(
         let Ok(bytes) = std::fs::read(&path) else {
             return;
         };
-        let digest = hex_digest(&bytes);
+        let digest = sha256_hex(&bytes);
         if state.disk_digest.as_deref() == Some(digest.as_str()) {
             return;
         }
@@ -150,7 +123,7 @@ impl HubState {
         let (active, value) = parse_config(text)?;
         if let Ok(mut state) = self.config.lock() {
             state.path = Some(config_path.to_path_buf());
-            state.activate(active, value, hex_digest(&bytes));
+            state.activate(active, value, sha256_hex(&bytes));
         }
         Ok(self)
     }
@@ -215,7 +188,7 @@ impl HubState {
         text.push('\n');
         let (active, value) = parse_config(&text).map_err(std::io::Error::other)?;
         write_atomic(&path, text.as_bytes())?;
-        state.activate(active, value, hex_digest(text.as_bytes()));
+        state.activate(active, value, sha256_hex(text.as_bytes()));
         Ok(())
     }
 }
@@ -306,7 +279,7 @@ pub(super) async fn put_config_route(
         if let Err(err) = write_atomic(&path, text.as_bytes()) {
             return error_response(&store_err(err));
         }
-        let digest = hex_digest(text.as_bytes());
+        let digest = sha256_hex(text.as_bytes());
         config.activate(active, value, digest.clone());
         digest
     };

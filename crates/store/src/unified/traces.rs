@@ -3,9 +3,10 @@ use tokonomi_core::blob::ChunkBlobStore;
 use tokonomi_core::model::Tool;
 
 use super::connection::TokonomiStore;
-use super::schema::{limit_param, parse_tool, to_i64, to_u64};
+use super::schema::{limit_param, parse_tool};
+use crate::TraceCursor;
 use crate::error::StoreError;
-use crate::store::TraceCursor;
+use tokonomi_core::num::{to_i64, to_u64};
 
 const CHUNK_COLUMNS: &str = "machine_id, tool, session_id, source_hash, seq, sha256, blob_key, \
     compressed_bytes, parser_version, captured_at_us, project, synced_at_us, indexed_at_us";

@@ -2,13 +2,15 @@ use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use tokonomi_core::model::{UsageEvent, merge_events};
+use tokonomi_core::model::{SubagentFilter, Tool, UsageEvent, merge_events};
 
 use super::connection::TokonomiStore;
-use super::schema::{limit_param, parse_tool, to_i64, tokens_at};
+use super::schema::{limit_param, parse_tool, tokens_at};
 use super::sessions::refresh_session;
 use crate::error::StoreError;
-use crate::store::{QueryFilter, SourceCursor, SubagentFilter};
+use tokonomi_core::num::to_i64;
+
+use super::cursors::SourceCursor;
 
 const EVENT_COLUMNS: &str = "machine_id, event_id, tool, model, session_id, is_subagent, \
     subagent_id, project, parent_session_id, timestamp_us, input_tokens, output_tokens, \
@@ -31,6 +33,15 @@ fn row_to_event(row: &Row<'_>) -> rusqlite::Result<(String, UsageEvent)> {
             tokens: tokens_at(row, 10)?,
         },
     ))
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QueryFilter {
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
+    pub tool: Option<Tool>,
+    pub model: Option<String>,
+    pub subagents: SubagentFilter,
 }
 
 impl TokonomiStore {
@@ -166,11 +177,7 @@ impl TokonomiStore {
     }
 
     pub fn query_local_events(&self, filter: &QueryFilter) -> Result<Vec<UsageEvent>, StoreError> {
-        let subagent = match filter.subagents {
-            SubagentFilter::All => None,
-            SubagentFilter::OnlySubagents => Some(true),
-            SubagentFilter::ExcludeSubagents => Some(false),
-        };
+        let subagent = filter.subagents.is_subagent();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM usage_events
              WHERE machine_id = ?1

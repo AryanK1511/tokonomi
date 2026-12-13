@@ -30,47 +30,6 @@ pub(crate) fn format_ts_us(us: i64) -> String {
         .to_string()
 }
 
-pub(crate) fn is_project_excluded(project: Option<&str>, patterns: &[String]) -> bool {
-    let Some(raw_project) = project.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let proj_norm = normalize_project_path(raw_project);
-    for raw_pattern in patterns {
-        let trimmed = raw_pattern.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let stripped = trimmed.strip_suffix("/*").unwrap_or(trimmed);
-        let pat_norm = normalize_project_path(stripped);
-        if pat_norm.is_empty() {
-            continue;
-        }
-        if pat_norm == "/" {
-            if proj_norm.starts_with('/') {
-                return true;
-            }
-            continue;
-        }
-        if proj_norm
-            .strip_prefix(&pat_norm)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn normalize_project_path(path: &str) -> String {
-    let lower = path.to_ascii_lowercase();
-    let trimmed = lower.trim_end_matches('/');
-    if trimmed.is_empty() && lower.starts_with('/') {
-        "/".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 fn bad_request(message: impl Into<String>) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -140,45 +99,7 @@ mod tests {
     use super::overview::plan_display_for_tool;
     use super::sessions::{dominant_model, duration_ms};
     use super::traces::doc_kind_to_role;
-    use super::{
-        DAY_US, format_ts_us, is_project_excluded, parse_optional_tool, parse_range, ratio_bps,
-    };
-
-    #[test]
-    fn project_exclusion_handles_exact_prefix_glob_root_and_empty() {
-        let patterns = vec![
-            "/Users/Dev/Private".to_owned(),
-            "github.com/org/secret/*".to_owned(),
-            "  ".to_owned(),
-        ];
-        assert!(!is_project_excluded(None, &patterns));
-        assert!(!is_project_excluded(Some(""), &patterns));
-        assert!(!is_project_excluded(Some("   "), &patterns));
-        assert!(is_project_excluded(Some("/users/dev/private"), &patterns));
-        assert!(is_project_excluded(Some("/users/dev/private/"), &patterns));
-        assert!(is_project_excluded(
-            Some("/Users/Dev/Private/sub/dir"),
-            &patterns
-        ));
-        assert!(!is_project_excluded(Some("/Users/Dev/Private2"), &patterns));
-        assert!(is_project_excluded(
-            Some("GitHub.com/Org/Secret/repo"),
-            &patterns
-        ));
-        assert!(is_project_excluded(
-            Some("github.com/org/secret"),
-            &patterns
-        ));
-        assert!(!is_project_excluded(
-            Some("github.com/org/secret-2"),
-            &patterns
-        ));
-        assert!(is_project_excluded(Some("/anything"), &["/".to_owned()]));
-        assert!(!is_project_excluded(
-            Some("relative/path"),
-            &["/".to_owned()]
-        ));
-    }
+    use super::{DAY_US, format_ts_us, parse_optional_tool, parse_range, ratio_bps};
 
     #[test]
     fn range_and_ratio_and_machine_status_boundaries_are_exact() {

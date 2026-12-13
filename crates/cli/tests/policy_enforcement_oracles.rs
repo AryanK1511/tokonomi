@@ -6,9 +6,12 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokonomi_agent::auth::{Credentials, HubResponse, HubTransport};
+#[cfg(feature = "hub")]
 use tokonomi_agent::service::{
-    HUB_LAUNCHD_LABEL, HubServiceSpec, ServiceError, ServiceInstaller, ServicePlatform,
-    ServiceSpec, render_hub_launchd_plist, render_hub_systemd_unit,
+    HUB_LAUNCHD_LABEL, render_hub_launchd_plist, render_hub_systemd_unit,
+};
+use tokonomi_agent::service::{
+    HubServiceSpec, ServiceError, ServiceInstaller, ServicePlatform, ServiceSpec,
 };
 #[cfg(feature = "hub")]
 use tokonomi_cli::cli::run_hub_with;

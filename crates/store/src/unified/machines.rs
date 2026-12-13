@@ -1,11 +1,10 @@
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
+use tokonomi_core::ids::new_machine_id;
 
 use super::connection::TokonomiStore;
 use crate::error::StoreError;
 
-const MACHINE_ID_PREFIX: &str = "m_";
-const MACHINE_ID_BYTES: usize = 16;
 const DEFAULT_LOCAL_HOSTNAME: &str = "localhost";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,13 +25,6 @@ fn now_us() -> i64 {
     Timestamp::now().as_microsecond()
 }
 
-fn new_machine_id() -> Result<String, StoreError> {
-    let mut buf = [0u8; MACHINE_ID_BYTES];
-    getrandom::fill(&mut buf).map_err(|e| StoreError::Other(e.to_string()))?;
-    let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("{MACHINE_ID_PREFIX}{hex}"))
-}
-
 pub(super) fn ensure_local_machine(conn: &Connection) -> Result<String, StoreError> {
     let existing: Option<String> = conn
         .query_row(
@@ -44,7 +36,7 @@ pub(super) fn ensure_local_machine(conn: &Connection) -> Result<String, StoreErr
     if let Some(id) = existing {
         return Ok(id);
     }
-    let id = new_machine_id()?;
+    let id = new_machine_id().map_err(|e| StoreError::Other(e.to_string()))?;
     conn.execute(
         "INSERT INTO machines (machine_id, hostname, secret_hash, is_local, created_at_us)
          VALUES (?1, ?2, NULL, 1, ?3)",

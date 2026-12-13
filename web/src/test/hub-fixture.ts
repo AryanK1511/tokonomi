@@ -2,27 +2,29 @@ import type {
   AttributionGroupBy,
   AttributionResponse,
   AttributionRow,
-  BurnPoint,
+} from "@/api/hub/attribution";
+import type { HubConfigResponse, TokonomiConfig } from "@/api/hub/config";
+import type {
   CreateJoinTokenRequest,
   CreateJoinTokenResponse,
-  DeleteTracesRequest,
-  DeleteTracesResponse,
-  TokonomiConfig,
-  HubConfigResponse,
   MachineSummary,
-  OverviewResponse,
+} from "@/api/hub/machines";
+import type { BurnPoint, OverviewResponse, ToolRoiSummary } from "@/api/hub/overview";
+import type {
   SessionDetailResponse,
   SessionStep,
   SessionSummary,
   SessionTreeNode,
-  TokenCounts,
-  ToolId,
-  ToolRoiSummary,
+} from "@/api/hub/sessions";
+import type {
+  DeleteTracesRequest,
+  DeleteTracesResponse,
   TraceSearchHit,
   TraceSearchResponse,
   TraceSessionResponse,
   TraceTurn,
-} from "@/api/types";
+} from "@/api/hub/traces";
+import type { TokenCounts, ToolId } from "@/api/hub/types";
 import { NANODOLLARS_PER_USD, sumTokens } from "@/lib/format";
 import {
   providerForTool,
@@ -78,6 +80,7 @@ function makeInitialMachines(): MachineSummary[] {
       last_seen_at: new Date(now - 14_000).toISOString(),
       created_at: new Date(now - 26 * 86_400_000).toISOString(),
       revoked_at: null,
+      is_local: false,
       event_count_24h: 418,
       cost_nanodollars_30d: USD(482.64),
       active_tools: ["claude_code", "codex", "antigravity"],
@@ -92,6 +95,7 @@ function makeInitialMachines(): MachineSummary[] {
       last_seen_at: new Date(now - 42_000).toISOString(),
       created_at: new Date(now - 19 * 86_400_000).toISOString(),
       revoked_at: null,
+      is_local: false,
       event_count_24h: 264,
       cost_nanodollars_30d: USD(309.18),
       active_tools: ["claude_code", "codex"],
@@ -106,6 +110,7 @@ function makeInitialMachines(): MachineSummary[] {
       last_seen_at: new Date(now - 3 * 3_600_000).toISOString(),
       created_at: new Date(now - 41 * 86_400_000).toISOString(),
       revoked_at: null,
+      is_local: false,
       event_count_24h: 52,
       cost_nanodollars_30d: USD(96.42),
       active_tools: ["claude_code", "antigravity"],
@@ -435,14 +440,12 @@ function makeTraceTranscripts(): Record<string, TraceTurn[]> {
         model: "claude-opus-4-5",
         content:
           "Check deny.toml licenses before adding rust-embed. Avoid interpolate-folder-path since shellexpand pulls option-ext (MPL-2.0). Use build.rs cfg(tokonomi_has_web_dist) plus a compile-time placeholder/ folder so Rust CI passes with zero Node.js.",
-        tokens: { thinking_tokens: 4_820 },
       },
       {
         turn_index: 2,
         timestamp: new Date(now - 49 * 60_000).toISOString(),
         role: "tool_call",
         tool_name: "write_file",
-        language: "rust",
         content: `pub fn resolve_asset<S: AssetSource>(
     source: &S,
     request_path: &str,
@@ -465,7 +468,6 @@ function makeTraceTranscripts(): Record<string, TraceTurn[]> {
         timestamp: new Date(now - 47 * 60_000).toISOString(),
         role: "tool_result",
         tool_name: "run_command",
-        language: "bash",
         content: `$ scripts/hooks/verify.sh
 ==> cargo fmt --check
 ==> cargo clippy --workspace --all-targets -- -D warnings
@@ -483,7 +485,6 @@ verify: PASS`,
         model: "claude-opus-4-5",
         content:
           "Implemented `tokonomi-web-assets` with strict path traversal rejection, `/api/*` exclusion, deterministic MIME types, SHA-256 ETag conditional responses, and a self-contained HTML fallback when `web/dist/` is absent. All verification gates pass.",
-        tokens: { input_tokens: 14_200, output_tokens: 1_840, cache_read_tokens: 312_000 },
       },
     ],
     "mach-linux-02::sess-cx-7c1b80": [
@@ -499,7 +500,6 @@ verify: PASS`,
         timestamp: new Date(now - 134 * 60_000).toISOString(),
         role: "tool_call",
         tool_name: "edit_file",
-        language: "sql",
         content: `SELECT
   c.machine_id,
   c.session_id,
@@ -518,7 +518,6 @@ LIMIT 50;`,
         model: "gpt-5.3-codex",
         content:
           "Indexed the `trace_fts` virtual table with `porter unicode61` tokenization and covered `machine_id` filtering on the join key. Benchmarked 100k chunks at 6.4ms p99.",
-        tokens: { input_tokens: 22_100, output_tokens: 3_120, thinking_tokens: 9_400 },
       },
     ],
     "mach-mbp-01::sess-ag-44e9d2": [
@@ -534,7 +533,6 @@ LIMIT 50;`,
         timestamp: new Date(now - 232 * 60_000).toISOString(),
         role: "tool_call",
         tool_name: "write_file",
-        language: "typescript",
         content: `export async function saveHubConfig(config: TokonomiConfig, etag: string): Promise<HubConfigResponse> {
   const res = await fetch("/api/v1/config", {
     method: "PUT",
@@ -557,7 +555,6 @@ LIMIT 50;`,
         model: "gemini-2.5-pro",
         content:
           "Optimistic locking is active with `If-Match`. On `409 Conflict`, the UI preserves unsaved local edits and lets the operator reload remote `config.json` or force-apply.",
-        tokens: { input_tokens: 18_400, output_tokens: 2_610, thinking_tokens: 7_200 },
       },
     ],
   };
@@ -868,11 +865,9 @@ class HubFixture {
           turn_index: turn.turn_index,
           role: turn.role,
           snippet,
-          token_count:
-            (turn.tokens?.input_tokens ?? 0) +
-            (turn.tokens?.output_tokens ?? 0) +
-            (turn.tokens?.thinking_tokens ?? 0) +
-            (turn.tokens?.cache_read_tokens ?? 0),
+          source_hash: `src-${session.session_id}`,
+          seq: turn.turn_index,
+          token_count: sumTokens(session.tokens),
         });
       }
     }
@@ -900,6 +895,7 @@ class HubFixture {
       project: session.project,
       started_at: session.started_at,
       turn_count: turns.length,
+      skipped_chunks: 0,
       turns,
     };
   }

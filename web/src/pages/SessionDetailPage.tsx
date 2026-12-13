@@ -1,10 +1,8 @@
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
 import type { EChartsOption } from "echarts";
 import { ArrowLeft, FileSearch, GitBranch, Layers } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
-import { hubApi } from "@/api/client";
-import type { SessionTreeNode } from "@/api/types";
+import { type SessionTreeNode, useSessionDetailQuery } from "@/api/hub/sessions";
 import { EChart } from "@/components/charts/EChart";
 import {
   Button,
@@ -79,11 +77,7 @@ export function SessionDetailPage() {
   const { machineId = "", sessionId = "" } = useParams();
   const { theme } = useTheme();
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["session-detail", machineId, sessionId],
-    queryFn: () => hubApi.getSessionDetail(machineId, sessionId),
-    enabled: Boolean(machineId && sessionId),
-  });
+  const { data, isLoading, error, refetch } = useSessionDetailQuery(machineId, sessionId);
 
   const stepChartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";

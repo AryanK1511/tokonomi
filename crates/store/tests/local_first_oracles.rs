@@ -7,9 +7,9 @@ use tempfile::TempDir;
 use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, sha256_hex};
 use tokonomi_core::trace::{blob_key, compute_source_hash};
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::{SourceCursor, TraceCursor};
-use tokonomi_store::unified::{NewLocalTraceChunk, TokonomiStore};
+use tokonomi_store::StoreError;
+use tokonomi_store::{NewLocalTraceChunk, TokonomiStore};
+use tokonomi_store::{SourceCursor, TraceCursor};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

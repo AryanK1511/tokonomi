@@ -7,19 +7,6 @@ use serde_json::Value;
 use tokonomi_core::model::Tool;
 use tokonomi_core::parsers::claude::is_claude_subagent_path;
 
-pub(crate) fn file_identity(meta: &fs::Metadata) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        Some(format!("{}:{}", meta.dev(), meta.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        None
-    }
-}
-
 pub fn session_id_for(tool: Tool, path: &Path) -> String {
     let stem = path
         .file_stem()
@@ -135,7 +122,9 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
 mod tests {
     use super::*;
     use tempfile::TempDir;
+    use tokonomi_core::fs::file_identity;
 
+    #[cfg(unix)]
     #[test]
     fn file_identity_distinguishes_files() -> Result<(), Box<dyn std::error::Error>> {
         let dir = TempDir::new()?;

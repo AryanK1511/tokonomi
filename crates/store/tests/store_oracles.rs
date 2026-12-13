@@ -4,8 +4,8 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use tempfile::TempDir;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
-use tokonomi_store::store::{QueryFilter, SourceCursor, SubagentFilter, effective_jsonl_cursor};
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::TokonomiStore;
+use tokonomi_store::{QueryFilter, SourceCursor, SubagentFilter, effective_jsonl_cursor};
 
 fn make_event(
     tool: Tool,
@@ -434,7 +434,7 @@ fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::
     assert_eq!(remaining[1].event_id, e_day2_codex.event_id);
 
     let sub_only = store.query_local_events(&QueryFilter {
-        subagents: SubagentFilter::OnlySubagents,
+        subagents: SubagentFilter::Only,
         ..QueryFilter::default()
     })?;
     assert_eq!(sub_only.len(), 1);
@@ -527,7 +527,7 @@ fn query_events_filters_and_orders_deterministically_without_altering_tokens()
     let claude_main = store.query_local_events(&QueryFilter {
         tool: Some(Tool::ClaudeCode),
         model: Some("claude-sonnet-4-6".to_owned()),
-        subagents: SubagentFilter::ExcludeSubagents,
+        subagents: SubagentFilter::Exclude,
         ..QueryFilter::default()
     })?;
     assert_eq!(claude_main.len(), 2);

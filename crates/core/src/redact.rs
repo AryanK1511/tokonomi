@@ -6,7 +6,7 @@ use regex::bytes::{Captures, Regex as BytesRegex};
 use crate::config::RedactionPolicy;
 use crate::trace::redact_trace_secrets;
 
-const REDACTED: &str = "[REDACTED]";
+pub(crate) const REDACTED: &str = "[REDACTED]";
 
 static TOKONOMI_SECRET: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"tk[js]_[A-Za-z0-9_-]+").ok());

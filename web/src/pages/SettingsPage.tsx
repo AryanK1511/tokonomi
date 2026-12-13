@@ -1,4 +1,3 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
@@ -11,14 +10,17 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { ConfigConflictError, hubApi } from "@/api/client";
-import type {
-  HubConfigResponse,
-  HubSettings,
-  HubSubscription,
-  TokonomiConfig,
-  ToolId,
-} from "@/api/types";
+import {
+  ConfigConflictError,
+  getConfig,
+  type HubConfigResponse,
+  type HubSettings,
+  type HubSubscription,
+  type TokonomiConfig,
+  useConfigQuery,
+  useSaveConfigMutation,
+} from "@/api/hub/config";
+import type { ToolId } from "@/api/hub/types";
 import {
   Button,
   HubUnavailableBanner,
@@ -143,7 +145,6 @@ function upsertProviderSubscription(
 }
 
 export function SettingsPage() {
-  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("structured");
   const [draft, setDraft] = useState<TokonomiConfig | null>(null);
   const [rawText, setRawText] = useState("");
@@ -157,10 +158,7 @@ export function SettingsPage() {
   } | null>(null);
   const [newOverrideMachineId, setNewOverrideMachineId] = useState("");
 
-  const configQuery = useQuery({
-    queryKey: ["config"],
-    queryFn: () => hubApi.getConfig(),
-  });
+  const configQuery = useConfigQuery();
 
   useEffect(() => {
     const remote = configQuery.data;
@@ -173,14 +171,7 @@ export function SettingsPage() {
     }
   }, [configQuery.data, isDirty]);
 
-  const saveMutation = useMutation({
-    mutationFn: ({
-      nextConfig,
-      etag,
-    }: {
-      nextConfig: TokonomiConfig;
-      etag: string;
-    }) => hubApi.saveConfig(nextConfig, etag),
+  const saveMutation = useSaveConfigMutation({
     onSuccess: (res) => {
       setDraft(structuredClone(res.config));
       setRawText(res.raw_json);
@@ -190,8 +181,6 @@ export function SettingsPage() {
       setRawError(null);
       setSavedBanner(true);
       window.setTimeout(() => setSavedBanner(false), 2500);
-      queryClient.setQueryData(["config"], res);
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
     onError: (err) => {
       if (err instanceof ConfigConflictError) {
@@ -229,7 +218,7 @@ export function SettingsPage() {
   const handleSave = async (overrideEtag?: string) => {
     let targetEtag = overrideEtag ?? loadedEtag;
     if (overrideEtag === undefined && conflict && !conflict.latest) {
-      const latest = await hubApi.getConfig();
+      const latest = await getConfig();
       targetEtag = latest.etag;
     }
     if (activeTab === "raw") {
@@ -253,7 +242,7 @@ export function SettingsPage() {
   };
 
   const handleOverwriteRemote = async () => {
-    const etag = conflict?.latest?.etag ?? (await hubApi.getConfig()).etag;
+    const etag = conflict?.latest?.etag ?? (await getConfig()).etag;
     await handleSave(etag);
   };
 

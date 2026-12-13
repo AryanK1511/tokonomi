@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use tempfile::TempDir;
 use tokonomi_core::model::Tool;
-use tokonomi_store::antigravity_reader::read_antigravity_conversation_db;
+use tokonomi_store::read_antigravity_conversation_db;
 
 fn push_varint(buf: &mut Vec<u8>, mut val: u64) {
     loop {

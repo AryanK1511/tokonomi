@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use tokonomi_store::antigravity_reader::read_antigravity_conversation_db;
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::SourceCursor;
+use tokonomi_store::SourceCursor;
+use tokonomi_store::StoreError;
+use tokonomi_store::read_antigravity_conversation_db;
 
-use super::{ScanStats, Scanner, file_identity};
+use tokonomi_core::fs::file_identity;
+
+use super::{ScanStats, Scanner};
 
 fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
     if let Some(candidate) = db_path

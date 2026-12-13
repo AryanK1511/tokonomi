@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { HubStreamEvent } from "./types";
+import { hubKeys } from "./keys";
+import type { HubStreamEvent } from "./generated/HubStreamEvent";
 
 export type StreamStatus = "connected" | "connecting" | "offline";
 
@@ -51,14 +52,14 @@ export function useHubStream(): HubStreamState {
       });
 
       if (eventType === "usage_updated") {
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
-        void queryClient.invalidateQueries({ queryKey: ["attribution"] });
-        void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.overview() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.attribution() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.sessions() });
       } else if (eventType === "machine_heartbeat") {
-        void queryClient.invalidateQueries({ queryKey: ["machines"] });
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.machines() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.overview() });
       } else if (eventType === "config_changed") {
-        void queryClient.invalidateQueries({ queryKey: ["config"] });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.config() });
       }
     };
 

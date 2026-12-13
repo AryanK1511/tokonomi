@@ -1,6 +1,9 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
 use crate::model::ParseWarning;
+use crate::protobuf::read_varint;
 
 pub(super) const MAX_PROTO_DEPTH: usize = 64;
 
@@ -12,47 +15,35 @@ pub struct AntigravityExport {
     pub last_meta_idx: Option<i64>,
 }
 
-fn read_varint(buf: &mut &[u8]) -> Option<u64> {
-    let mut result = 0u64;
-    for shift in (0..64).step_by(7) {
-        let (&byte, rest) = buf.split_first()?;
-        *buf = rest;
-        result += u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(result);
-        }
-    }
-    None
-}
-
-fn read_bytes<'a>(buf: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
-    let (head, rest) = buf.split_at_checked(len)?;
-    *buf = rest;
+fn read_bytes<'a>(buf: &'a [u8], pos: &mut usize, len: usize) -> Option<&'a [u8]> {
+    let head = buf.get(*pos..pos.checked_add(len)?)?;
+    *pos += len;
     Some(head)
 }
 
-pub(super) fn decode_proto_tree(mut buf: &[u8], depth: usize) -> Option<Map<String, Value>> {
+pub(super) fn decode_proto_tree(buf: &[u8], depth: usize) -> Option<Map<String, Value>> {
     if depth > MAX_PROTO_DEPTH {
         return None;
     }
     let mut fields: Map<String, Value> = Map::new();
-    while !buf.is_empty() {
-        let tag = read_varint(&mut buf)?;
+    let mut pos = 0;
+    while pos < buf.len() {
+        let tag = read_varint(buf, &mut pos).ok()?;
         let field = tag >> 3;
         if field == 0 {
             return None;
         }
         let value = match tag & 7 {
-            0 => json!(read_varint(&mut buf)?),
+            0 => json!(read_varint(buf, &mut pos).ok()?),
             1 => json!(u64::from_le_bytes(
-                read_bytes(&mut buf, 8)?.try_into().ok()?
+                read_bytes(buf, &mut pos, 8)?.try_into().ok()?
             )),
             5 => json!(u32::from_le_bytes(
-                read_bytes(&mut buf, 4)?.try_into().ok()?
+                read_bytes(buf, &mut pos, 4)?.try_into().ok()?
             )),
             2 => {
-                let len = usize::try_from(read_varint(&mut buf)?).ok()?;
-                bytes_value(read_bytes(&mut buf, len)?, depth + 1)
+                let len = usize::try_from(read_varint(buf, &mut pos).ok()?).ok()?;
+                bytes_value(read_bytes(buf, &mut pos, len)?, depth + 1)
             }
             _ => return None,
         };
@@ -72,27 +63,8 @@ fn bytes_value(payload: &[u8], depth: usize) -> Value {
     }
     match std::str::from_utf8(payload) {
         Ok(s) => Value::String(s.to_owned()),
-        Err(_) => json!({ "b64": base64_encode(payload) }),
+        Err(_) => json!({ "b64": STANDARD.encode(payload) }),
     }
-}
-
-pub(super) fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for group in bytes.chunks(3) {
-        let mut padded = [0u8; 4];
-        padded[1..=group.len()].copy_from_slice(group);
-        let n = u32::from_be_bytes(padded);
-        for i in 0..4 {
-            if i <= group.len() {
-                let idx = usize::try_from((n >> (18 - 6 * i)) & 63).unwrap_or(0);
-                out.push(char::from(ALPHABET[idx]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 fn export_rows(
@@ -115,7 +87,7 @@ fn export_rows(
                     line: None,
                     message: format!("antigravity {table} row {idx}: malformed protobuf"),
                 });
-                json!({ "table": table, "idx": idx, "b64": base64_encode(blob) })
+                json!({ "table": table, "idx": idx, "b64": STANDARD.encode(blob) })
             }
         };
         export.bytes.extend(line.to_string().into_bytes());

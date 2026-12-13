@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{PricingConfig, price_events};
 use tokonomi_hub_store::{HubUsageEvent, UsageQueryFilter};
+use ts_rs::TS;
 
 use super::{bad_request, parse_optional_tool, parse_range, parse_subagent_filter, ratio_bps};
 use crate::{HubState, error_response, store_err};
@@ -42,7 +43,8 @@ pub(crate) struct AttributionQuery {
     subagents: Option<String>,
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
+#[derive(Copy, Clone, Eq, PartialEq, TS)]
+#[ts(rename = "AttributionGroupBy", rename_all = "lowercase")]
 enum AttributionDim {
     Machine,
     Project,
@@ -79,22 +81,27 @@ impl AttributionDim {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "ByToolNanodollars")]
 struct ByToolNanodollarsDto {
     claude_code: u64,
     codex: u64,
     antigravity: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "AttributionRow")]
 struct AttributionRowDto {
     key: String,
     label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     tool: Option<Tool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     machine_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     is_subagent: Option<bool>,
     tokens: TokenCounts,
     total_tokens: u64,
@@ -105,8 +112,10 @@ struct AttributionRowDto {
     by_tool_nanodollars: ByToolNanodollarsDto,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(export, rename = "AttributionResponse")]
 struct AttributionResponseDto {
+    #[ts(as = "AttributionDim")]
     group_by: &'static str,
     range: &'static str,
     total_cost_nanodollars: u64,

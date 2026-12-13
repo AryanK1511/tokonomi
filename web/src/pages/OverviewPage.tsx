@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import type { EChartsOption } from "echarts";
 import {
   AlertTriangle,
@@ -10,7 +9,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { hubApi } from "@/api/client";
+import { useOverviewQuery } from "@/api/hub/overview";
 import { EChart } from "@/components/charts/EChart";
 import {
   HubUnavailableBanner,
@@ -45,10 +44,7 @@ export function OverviewPage() {
   const [range, setRange] = useState<string>("30d");
   const { theme } = useTheme();
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["overview", range],
-    queryFn: () => hubApi.getOverview(range),
-  });
+  const { data, isLoading, error, refetch } = useOverviewQuery(range);
 
   const burnChartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";

@@ -5,13 +5,11 @@ use diesel::sql_types::{BigInt, Bool, Nullable, Text};
 use diesel::sqlite::{Sqlite, SqliteConnection};
 use jiff::Timestamp;
 use tokonomi_core::model::{TokenCounts, UsageEvent, merge_events};
-use tokonomi_store::unified::REFRESH_SESSION_SQL;
+use tokonomi_store::REFRESH_SESSION_SQL;
 
 use super::{HubStore, parse_tool, to_i64, to_u64};
 use crate::schema::usage_events;
-use crate::{
-    HubStoreError, HubUsageEvent, IngestOutcome, SessionRollup, SubagentFilter, UsageQueryFilter,
-};
+use crate::{HubStoreError, HubUsageEvent, IngestOutcome, SessionRollup, UsageQueryFilter};
 
 #[derive(Queryable, QueryableByName, Selectable)]
 #[diesel(table_name = usage_events)]
@@ -199,11 +197,7 @@ impl HubStore {
         &self,
         filter: &UsageQueryFilter,
     ) -> Result<Vec<HubUsageEvent>, HubStoreError> {
-        let subagent = match filter.subagents {
-            SubagentFilter::All => None,
-            SubagentFilter::Only => Some(true),
-            SubagentFilter::Exclude => Some(false),
-        };
+        let subagent = filter.subagents.is_subagent();
         let rows: Vec<HubEventRow> = diesel::sql_query(format!(
             "SELECT {EVENT_COLUMNS} FROM {}
              WHERE (?1 IS NULL OR timestamp_us >= ?1) AND (?2 IS NULL OR timestamp_us <= ?2)

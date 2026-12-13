@@ -9,8 +9,8 @@ use tokonomi_core::config::{
 use tokonomi_core::model::sha256_hex;
 use tokonomi_core::redact::redact_trace_bytes;
 use tokonomi_core::trace::{compress_redacted_chunk, decode_chunk, throttle_delay_us};
-use tokonomi_store::error::StoreError;
-use tokonomi_store::unified::{LocalTraceChunkRecord, TokonomiStore};
+use tokonomi_store::StoreError;
+use tokonomi_store::{LocalTraceChunkRecord, TokonomiStore};
 
 use crate::auth::{AgentAuthError, HubClient};
 

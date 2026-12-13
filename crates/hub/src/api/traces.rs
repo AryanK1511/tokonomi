@@ -6,11 +6,11 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokonomi_core::model::Tool;
 use tokonomi_hub_store::{
     SEARCH_LIMIT_CAP, SearchFilter, SessionRollup, TraceDeletion, TranscriptTurnKind,
 };
+use ts_rs::TS;
 
 use super::sessions::OptionalToolQuery;
 use super::{DAY_US, bad_request, format_ts_us, not_found, parse_optional_tool};
@@ -47,7 +47,8 @@ fn turn_kind_to_role(kind: TranscriptTurnKind) -> &'static str {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "TraceSearchHit")]
 struct TraceSearchHitDto {
     hit_id: String,
     machine_id: String,
@@ -60,9 +61,27 @@ struct TraceSearchHitDto {
     seq: u64,
     timestamp: Option<String>,
     turn_index: usize,
+    #[ts(type = r#""user" | "assistant" | "tool_call" | "tool_result" | "thinking""#)]
     role: &'static str,
     snippet: String,
     token_count: u64,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, rename = "TraceSearchResponse")]
+struct TraceSearchResponseDto {
+    query: String,
+    total_hits: usize,
+    elapsed_ms: u64,
+    hits: Vec<TraceSearchHitDto>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, rename = "DeleteTracesResponse")]
+struct DeleteTracesResponseDto {
+    deleted_chunks: u64,
+    deleted_sessions: u64,
+    usage_events_preserved: bool,
 }
 
 pub(crate) async fn trace_search_route(
@@ -159,29 +178,34 @@ pub(crate) async fn trace_search_route(
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     (
         StatusCode::OK,
-        Json(json!({
-            "query": q_text,
-            "total_hits": total_hits,
-            "elapsed_ms": elapsed_ms,
-            "hits": dto_hits,
-        })),
+        Json(TraceSearchResponseDto {
+            query: q_text,
+            total_hits,
+            elapsed_ms,
+            hits: dto_hits,
+        }),
     )
         .into_response()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "TraceTurn")]
 struct TraceTurnDto {
     turn_index: usize,
     timestamp: Option<String>,
+    #[ts(type = r#""user" | "assistant" | "tool_call" | "tool_result" | "thinking""#)]
     role: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     tool_name: Option<String>,
     content: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(export, rename = "TraceSessionResponse")]
 struct TraceSessionResponseDto {
     machine_id: String,
     machine_hostname: String,
@@ -271,8 +295,9 @@ pub(crate) async fn trace_session_route(
         .into_response()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(export, optional_fields)]
 struct DeleteTracesRequest {
     machine_id: Option<String>,
     project: Option<String>,
@@ -356,11 +381,11 @@ pub(crate) async fn delete_traces_route(
     match state.delete_traces(&target) {
         Ok(report) => (
             StatusCode::OK,
-            Json(json!({
-                "deleted_chunks": report.chunks_deleted,
-                "deleted_sessions": report.sessions_deleted,
-                "usage_events_preserved": true,
-            })),
+            Json(DeleteTracesResponseDto {
+                deleted_chunks: report.chunks_deleted,
+                deleted_sessions: report.sessions_deleted,
+                usage_events_preserved: true,
+            }),
         )
             .into_response(),
         Err(err) => error_response(&err),

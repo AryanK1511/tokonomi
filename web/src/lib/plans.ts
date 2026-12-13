@@ -1,4 +1,4 @@
-import type { ToolId } from "@/api/types";
+import type { ToolId } from "@/api/hub/types";
 import { NANODOLLARS_PER_USD } from "./format";
 
 export type ProviderId = "anthropic" | "openai" | "google";

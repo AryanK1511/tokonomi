@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokonomi_core::config::default_tokonomi_config_json;
 use tokonomi_core::pricing::PriceCatalog;
 use tokonomi_hub_store::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::TokonomiStore;
 
 use crate::HubStreamEvent;
 use crate::api::format_ts_us;

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigConflictError, hubApi } from "@/api/client";
+import { ConfigConflictError, getConfig, saveConfig } from "@/api/hub/config";
+import { createJoinToken, revokeMachine } from "@/api/hub/machines";
+import { deleteTraces } from "@/api/hub/traces";
 import { hubFixture } from "./hub-fixture";
 
-describe("hubApi HTTP contract", () => {
+describe("hub API HTTP contract", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -45,12 +47,12 @@ describe("hubApi HTTP contract", () => {
       );
     globalThis.fetch = fetchMock;
 
-    const loaded = await hubApi.getConfig();
+    const loaded = await getConfig();
     expect(loaded.revision).toBe("rev-1");
     expect(loaded.etag).toBe('"rev-1"');
     expect(loaded.error).toBeNull();
 
-    const saved = await hubApi.saveConfig(loaded.config, loaded.etag);
+    const saved = await saveConfig(loaded.config, loaded.etag);
     expect(saved.revision).toBe("rev-2");
     expect(saved.etag).toBe('"rev-2"');
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -74,7 +76,7 @@ describe("hubApi HTTP contract", () => {
     globalThis.fetch = fetchMock;
 
     await expect(
-      hubApi.saveConfig(remoteLatest.config, '"stale-etag"'),
+      saveConfig(remoteLatest.config, '"stale-etag"'),
     ).rejects.toBeInstanceOf(ConfigConflictError);
   });
 
@@ -91,7 +93,7 @@ describe("hubApi HTTP contract", () => {
     );
     globalThis.fetch = fetchMock;
 
-    const res = await hubApi.deleteTraces({
+    const res = await deleteTraces({
       machine_id: "mach-1",
       session_id: "sess-1",
     });
@@ -122,14 +124,14 @@ describe("hubApi HTTP contract", () => {
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     globalThis.fetch = fetchMock;
 
-    const token = await hubApi.createJoinToken({ machine_id: "mach-1" });
+    const token = await createJoinToken({ machine_id: "mach-1" });
     expect(token.join_token).toBe("tkj_abc123");
     expect(token.join_command).toBe(
       "tokonomi agent enroll https://hub.example.ts.net tkj_abc123",
     );
     expect(token.expires_at_us).toBe(expiresAtUs);
 
-    await hubApi.revokeMachine("mach-1");
+    await revokeMachine("mach-1");
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       "/api/v1/machines/mach-1",

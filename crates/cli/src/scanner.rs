@@ -3,11 +3,12 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use tokonomi_core::fs::file_identity;
 use tokonomi_core::model::{ParseWarning, UsageEvent};
 use tokonomi_core::parsers::codex::is_codex_archived_path;
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::{SourceCursor, effective_jsonl_cursor};
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::StoreError;
+use tokonomi_store::TokonomiStore;
+use tokonomi_store::{SourceCursor, effective_jsonl_cursor};
 
 use crate::config::SourcesConfig;
 
@@ -41,17 +42,6 @@ impl ScanStats {
         self.events_upserted = self.events_upserted.saturating_add(other.events_upserted);
         self.warnings.extend(other.warnings);
     }
-}
-
-#[cfg(unix)]
-fn file_identity(meta: &std::fs::Metadata) -> Option<String> {
-    use std::os::unix::fs::MetadataExt as _;
-    Some(format!("{}:{}", meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_identity(_meta: &std::fs::Metadata) -> Option<String> {
-    None
 }
 
 impl Scanner<'_> {

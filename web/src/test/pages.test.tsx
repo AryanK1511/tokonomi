@@ -2,50 +2,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppQueryClient, HubRoutes } from "@/App";
 import { ThemeProvider } from "@/lib/theme";
+import { hubFetchMock } from "./hub-fetch";
 import { hubFixture } from "./hub-fixture";
-
-vi.mock("@/api/client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/api/client")>();
-  const { hubFixture: f } = await import("./hub-fixture");
-  const found = <T,>(v: T | null, msg: string): T => {
-    if (!v) throw new actual.HttpError(404, msg);
-    return v;
-  };
-  return {
-    ...actual,
-    hubApi: {
-      getOverview: async (range = "30d") => f.getOverview(range),
-      getAttribution: async (groupBy: Parameters<typeof f.getAttribution>[0], range = "30d") =>
-        f.getAttribution(groupBy, range),
-      getSessions: async (filters?: Parameters<typeof f.getSessions>[0]) => {
-        const sessions = f.getSessions(filters);
-        return { sessions, total: sessions.length };
-      },
-      getSessionDetail: async (m: string, s: string) =>
-        found(f.getSessionDetail(m, s), "Session not found"),
-      searchTraces: async (q: string, filters?: Parameters<typeof f.searchTraces>[1]) =>
-        f.searchTraces(q, filters),
-      getTraceSession: async (m: string, s: string) =>
-        found(f.getTraceSession(m, s), "Trace transcript not found"),
-      deleteTraces: async (req: Parameters<typeof f.deleteTraces>[0]) => f.deleteTraces(req),
-      getMachines: async () => [...f.machines],
-      createJoinToken: async (req: Parameters<typeof f.createJoinToken>[0]) =>
-        f.createJoinToken(req),
-      revokeMachine: async (id: string) => f.revokeMachine(id),
-      getConfig: async () => f.getConfig(),
-      saveConfig: async (config: Parameters<typeof f.updateConfig>[0], ifMatch: string) => {
-        const result = f.updateConfig(config, ifMatch);
-        if (!result.ok) {
-          throw new actual.ConfigConflictError("hub.json was modified externally", result.latest);
-        }
-        return result.response;
-      },
-    },
-  };
-});
 
 function renderAppAt(initialRoute: string) {
   const queryClient = createAppQueryClient();
@@ -64,6 +25,11 @@ describe("Tokonomi Hub Web UI pages", () => {
   beforeEach(() => {
     hubFixture.reset();
     window.localStorage.clear();
+    vi.stubGlobal("fetch", hubFetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("renders Overview KPIs, subscription ROI cards, unpriced model warning, and SSE badge", async () => {
@@ -189,6 +155,8 @@ describe("Tokonomi Hub Web UI pages", () => {
     // Jump straight into Raw JSON tab.
     await user.click(screen.getByRole("button", { name: /Inspect Raw JSON/i }));
     const rawArea = await screen.findByLabelText("Raw config.json editor");
-    expect((rawArea as HTMLTextAreaElement).value).toContain("trailing comma");
+    expect(JSON.parse((rawArea as HTMLTextAreaElement).value)).toEqual(
+      hubFixture.getConfig().config,
+    );
   });
 });

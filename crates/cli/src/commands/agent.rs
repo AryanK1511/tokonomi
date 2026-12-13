@@ -20,7 +20,7 @@ use tokonomi_agent::watcher::{
 use tokonomi_core::blob::LocalFsBlobStore;
 use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_core::parsers::codex::is_codex_archived_path;
-use tokonomi_store::unified::{TokonomiStore, peek_local_machine_id};
+use tokonomi_store::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
@@ -30,7 +30,7 @@ use crate::scanner::{
     ProjectAttribution, agent_sources, collect_files_with_ext, scan_into_store, scan_paths_with,
     scan_sources_with,
 };
-use crate::watcher::plan_watch_directories;
+use tokonomi_agent::watcher::plan_watch_directories;
 
 pub type TransportFactory<'a> = &'a dyn Fn() -> Box<dyn HubTransport>;
 
@@ -791,9 +791,9 @@ mod tests {
             policy_client(Box::new(ExcludePolicy))?,
         )?;
         ctx.store.commit_local_scan_batch(
-            &tokonomi_store::store::SourceCursor {
+            &tokonomi_store::SourceCursor {
                 source_path: "/seed".to_owned(),
-                ..tokonomi_store::store::SourceCursor::default()
+                ..tokonomi_store::SourceCursor::default()
             },
             &[UsageEvent {
                 event_id: "ag-e1".to_owned(),
@@ -831,7 +831,7 @@ mod enroll_tests {
     use super::*;
     use std::sync::Mutex;
 
-    use crate::agent_auth::HubResponse;
+    use tokonomi_agent::auth::HubResponse;
 
     #[derive(Default)]
     struct RecordingTransport(Mutex<Vec<String>>);

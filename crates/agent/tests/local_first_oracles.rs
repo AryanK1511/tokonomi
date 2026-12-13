@@ -20,8 +20,8 @@ use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::config::{CapturePolicy, RedactionPolicy, SyncPolicy};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, sha256_hex};
 use tokonomi_core::trace::{CHUNK_TARGET_BYTES, blob_key, decode_chunk, encode_chunk};
-use tokonomi_store::store::SourceCursor;
-use tokonomi_store::unified::{NewLocalTraceChunk, TokonomiStore};
+use tokonomi_store::SourceCursor;
+use tokonomi_store::{NewLocalTraceChunk, TokonomiStore};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -538,7 +538,7 @@ fn trace_syncer_uploads_only_local_unsynced_chunks_in_order_with_backfill_thrott
     blobs.put(&remote_key, &zst_b)?;
 
     store.commit_local_trace_batch(
-        &tokonomi_store::store::TraceCursor {
+        &tokonomi_store::TraceCursor {
             source_path: "/logs/s1.jsonl".to_owned(),
             file_id: Some("1:1".to_owned()),
             byte_offset: 100,
@@ -640,7 +640,7 @@ fn trace_syncer_streams_verbatim_when_policy_matches_and_reredacts_in_memory_whe
     blobs.put(&key, &local_zst)?;
 
     store.commit_local_trace_batch(
-        &tokonomi_store::store::TraceCursor {
+        &tokonomi_store::TraceCursor {
             source_path: "/logs/r.jsonl".to_owned(),
             file_id: Some("1:1".to_owned()),
             byte_offset: 50,
@@ -753,7 +753,7 @@ fn trace_syncer_warns_and_skips_missing_or_corrupt_local_blobs_without_stalling(
     blobs.put(&key_good, &good_zst)?;
 
     store.commit_local_trace_batch(
-        &tokonomi_store::store::TraceCursor {
+        &tokonomi_store::TraceCursor {
             source_path: "/logs/c.jsonl".to_owned(),
             file_id: Some("1:1".to_owned()),
             byte_offset: 100,

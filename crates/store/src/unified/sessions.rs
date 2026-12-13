@@ -2,8 +2,9 @@ use rusqlite::{Connection, Row, params};
 use tokonomi_core::model::{TokenCounts, Tool};
 
 use super::connection::TokonomiStore;
-use super::schema::{parse_tool, to_u64, tokens_at};
+use super::schema::{parse_tool, tokens_at};
 use crate::error::StoreError;
+use tokonomi_core::num::to_u64;
 
 pub const REFRESH_SESSION_SQL: &str = "
 INSERT INTO sessions (machine_id, tool, session_id, project, parent_session_id, is_subagent,

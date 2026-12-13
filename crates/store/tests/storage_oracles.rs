@@ -4,8 +4,8 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::trace::compute_source_hash;
-use tokonomi_store::store::{SourceCursor, TraceCursor, effective_trace_cursor};
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::TokonomiStore;
+use tokonomi_store::{SourceCursor, TraceCursor, effective_trace_cursor};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

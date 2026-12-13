@@ -6,7 +6,7 @@
 
 ## Crate Boundaries
 
-- **`crates/agent` (`tokonomi-agent`)**: synchronous runtime (no tokio) holding the **Agent**-side auth client (re-exported as `tokonomi_cli::agent_auth`), source configuration and live `config.json` reload, the `notify` watcher, the **Project** resolver, `TraceCapturer` (local capture into the **Tokonomi Store** and **Trace Archive**), the local trace retention sweep, `EventSyncer` and `TraceSyncer` scoped to the **Local Machine**, status reporting, enroll and heartbeat telemetry, `ShutdownSignal`, and the `launchd`/`systemd --user` `ServiceInstaller`.
+- **`crates/agent` (`tokonomi-agent`)**: synchronous runtime (no tokio) holding the **Agent**-side auth client, source configuration and live `config.json` reload, the `notify` watcher, the **Project** resolver, `TraceCapturer` (local capture into the **Tokonomi Store** and **Trace Archive**), the local trace retention sweep, `EventSyncer` and `TraceSyncer` scoped to the **Local Machine**, status reporting, enroll and heartbeat telemetry, `ShutdownSignal`, and the `launchd`/`systemd --user` `ServiceInstaller`.
 - **`crates/cli` (`tokonomi-cli`, binary `tokonomi`)**: argument parsing and wiring for `tokonomi agent run`, `status`, `resync`, and `install-service`, including OS signal wiring.
 
 ## Requests

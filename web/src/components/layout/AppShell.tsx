@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { NavLink } from "react-router-dom";
-import type { HubStreamState } from "@/api/stream";
+import type { HubStreamState } from "@/api/hub/stream";
 import { formatRelativeTime } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";

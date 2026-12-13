@@ -9,9 +9,9 @@ use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::pricing::{
     PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_events,
 };
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::{QueryFilter, SubagentFilter};
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::StoreError;
+use tokonomi_store::TokonomiStore;
+use tokonomi_store::{QueryFilter, SubagentFilter};
 
 use crate::cli::{CliError, take_value};
 use crate::config::{default_config_path, default_db_path, load_config};
@@ -176,9 +176,9 @@ fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
         ));
     }
     parsed.subagents = if subagents_only {
-        SubagentFilter::OnlySubagents
+        SubagentFilter::Only
     } else if exclude_subagents {
-        SubagentFilter::ExcludeSubagents
+        SubagentFilter::Exclude
     } else {
         SubagentFilter::All
     };

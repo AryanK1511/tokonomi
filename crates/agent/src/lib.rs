@@ -1,3 +1,6 @@
+//! Watches tool logs, resolves projects, captures traces and syncs usage to a Hub.
+//! Behavior: spec/agent.md
+
 pub mod auth;
 pub mod capture;
 pub mod config;

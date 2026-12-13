@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use regex::bytes::{Captures, Regex};
 
-const REDACTED: &[u8] = b"[REDACTED]";
+const REDACTED: &[u8] = crate::redact::REDACTED.as_bytes();
 
 #[expect(clippy::expect_used, reason = "patterns are compile-time constants")]
 fn pattern(re: &str) -> Regex {

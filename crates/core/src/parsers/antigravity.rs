@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use crate::model::{
     ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
 };
+use crate::protobuf::{VarintError, read_varint};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AntigravityRowContext {
@@ -29,24 +30,14 @@ fn proto_err(msg: impl Into<String>) -> ParseWarning {
     }
 }
 
-fn read_varint(buf: &[u8], pos: &mut usize) -> Result<u64, ParseWarning> {
-    let mut result: u64 = 0;
-    let mut shift: u32 = 0;
-    for _ in 0..10 {
-        let &byte = buf
-            .get(*pos)
-            .ok_or_else(|| proto_err("truncated protobuf varint"))?;
-        *pos += 1;
-        if shift == 63 && byte > 1 {
-            return Err(proto_err("protobuf varint overflow"));
-        }
-        result |= u64::from(byte & 0x7F) << shift;
-        if (byte & 0x80) == 0 {
-            return Ok(result);
-        }
-        shift += 7;
+impl From<VarintError> for ParseWarning {
+    fn from(err: VarintError) -> Self {
+        proto_err(match err {
+            VarintError::Truncated => "truncated protobuf varint",
+            VarintError::Overflow => "protobuf varint overflow",
+            VarintError::Unterminated => "unterminated protobuf varint",
+        })
     }
-    Err(proto_err("unterminated protobuf varint"))
 }
 
 fn read_field<'a>(buf: &'a [u8], pos: &mut usize) -> Result<(u64, WireValue<'a>), ParseWarning> {

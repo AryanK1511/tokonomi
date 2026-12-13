@@ -1,5 +1,4 @@
 import * as Collapsible from "@radix-ui/react-collapsible";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bot,
@@ -14,8 +13,13 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { hubApi } from "@/api/client";
-import type { TraceTurn } from "@/api/types";
+import { useMachinesQuery } from "@/api/hub/machines";
+import {
+  type TraceTurn,
+  useDeleteTracesMutation,
+  useTraceSearchQuery,
+  useTraceSessionQuery,
+} from "@/api/hub/traces";
 import { CodeBlock } from "@/components/code/CodeBlock";
 import {
   Button,
@@ -30,7 +34,6 @@ import {
   ALL_TOOLS,
   formatInteger,
   formatRelativeTime,
-  formatTokens,
   shortProjectName,
   TOOL_META,
 } from "@/lib/format";
@@ -145,9 +148,7 @@ function VirtualizedTranscript({
           const isOpen = !collapsed[turn.turn_index];
           const isHighlighted = highlightedTurn === turn.turn_index;
           const isCodeBlock =
-            turn.role === "tool_call" ||
-            turn.role === "tool_result" ||
-            Boolean(turn.language);
+            turn.role === "tool_call" || turn.role === "tool_result";
 
           return (
             <div key={turn.turn_index} data-index={vItem.index}>
@@ -193,7 +194,7 @@ function VirtualizedTranscript({
                   {isCodeBlock ? (
                     <CodeBlock
                       code={turn.content}
-                      language={turn.language ?? (turn.role === "tool_result" ? "bash" : "text")}
+                      language={turn.role === "tool_result" ? "bash" : "text"}
                     />
                   ) : (
                     <p className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-primary)]">
@@ -201,22 +202,6 @@ function VirtualizedTranscript({
                     </p>
                   )}
 
-                  {turn.tokens && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-3 font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
-                      {turn.tokens.input_tokens ? (
-                        <span>in {formatTokens(turn.tokens.input_tokens)}</span>
-                      ) : null}
-                      {turn.tokens.output_tokens ? (
-                        <span>out {formatTokens(turn.tokens.output_tokens)}</span>
-                      ) : null}
-                      {turn.tokens.thinking_tokens ? (
-                        <span>think {formatTokens(turn.tokens.thinking_tokens)}</span>
-                      ) : null}
-                      {turn.tokens.cache_read_tokens ? (
-                        <span>cache {formatTokens(turn.tokens.cache_read_tokens)}</span>
-                      ) : null}
-                    </div>
-                  )}
                 </Collapsible.Content>
               </Collapsible.Root>
             </div>
@@ -228,7 +213,6 @@ function VirtualizedTranscript({
 }
 
 export function TracesPage() {
-  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
   const [toolFilter, setToolFilter] = useState("all");
@@ -245,18 +229,11 @@ export function TracesPage() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
 
-  const machinesQuery = useQuery({
-    queryKey: ["machines"],
-    queryFn: () => hubApi.getMachines(),
-  });
+  const machinesQuery = useMachinesQuery();
 
-  const searchQuery = useQuery({
-    queryKey: ["traces-search", query, toolFilter, machineFilter],
-    queryFn: () =>
-      hubApi.searchTraces(query, {
-        tool: toolFilter,
-        machine_id: machineFilter,
-      }),
+  const searchQuery = useTraceSearchQuery(query, {
+    tool: toolFilter,
+    machine_id: machineFilter,
   });
 
   const effectiveSelected = useMemo(() => {
@@ -270,23 +247,9 @@ export function TracesPage() {
     };
   }, [selected, searchQuery.data]);
 
-  const transcriptQuery = useQuery({
-    queryKey: [
-      "trace-session",
-      effectiveSelected?.machineId,
-      effectiveSelected?.sessionId,
-    ],
-    queryFn: () =>
-      hubApi.getTraceSession(
-        effectiveSelected!.machineId,
-        effectiveSelected!.sessionId,
-      ),
-    enabled: Boolean(effectiveSelected),
-  });
+  const transcriptQuery = useTraceSessionQuery(effectiveSelected);
 
-  const deleteMutation = useMutation({
-    mutationFn: (req: { machine_id?: string; session_id?: string }) =>
-      hubApi.deleteTraces(req),
+  const deleteMutation = useDeleteTracesMutation({
     onSuccess: (res) => {
       setDeleteDialogOpen(false);
       setSelected(null);
@@ -294,9 +257,6 @@ export function TracesPage() {
       setDeleteNotice(
         `Deleted ${res.deleted_chunks} trace chunks across ${res.deleted_sessions} session(s). Usage events & subscription ROI were preserved.`,
       );
-      void queryClient.invalidateQueries({ queryKey: ["traces-search"] });
-      void queryClient.invalidateQueries({ queryKey: ["trace-session"] });
-      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
   });
 

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
 use tokonomi_agent::trace_source::{extract_jsonl_source_metadata, session_id_for};
 use tokonomi_core::model::{Tool, UsageEvent};
-use tokonomi_store::error::StoreError;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::StoreError;
+use tokonomi_store::TokonomiStore;
 
 use super::{ScanStats, scan_sources_with};
 use crate::cli::CliError;

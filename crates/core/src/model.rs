@@ -4,9 +4,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use ts_rs::TS;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(rename = "ToolId")]
 pub enum Tool {
     ClaudeCode,
     Codex,
@@ -40,7 +42,7 @@ impl FromStr for Tool {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct TokenCounts {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -94,6 +96,25 @@ impl TokenCounts {
             cache_write_1h_tokens: self
                 .cache_write_1h_tokens
                 .saturating_add(other.cache_write_1h_tokens),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentFilter {
+    #[default]
+    All,
+    Only,
+    Exclude,
+}
+
+impl SubagentFilter {
+    pub fn is_subagent(self) -> Option<bool> {
+        match self {
+            Self::All => None,
+            Self::Only => Some(true),
+            Self::Exclude => Some(false),
         }
     }
 }

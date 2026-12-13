@@ -3,10 +3,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use proptest::prelude::*;
 use tempfile::TempDir;
+use tokonomi_agent::watcher::{Debouncer, RescanReason, RescanTracker, plan_watch_directories};
 use tokonomi_cli::config::{SourcesConfig, WatcherConfig};
 use tokonomi_cli::scanner::scan_sources;
-use tokonomi_cli::watcher::{Debouncer, RescanReason, RescanTracker, plan_watch_directories};
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::TokonomiStore;
 
 // Covers: R-WT-1
 #[test]

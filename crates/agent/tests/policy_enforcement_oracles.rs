@@ -15,8 +15,8 @@ use tokonomi_agent::service::{
 use tokonomi_agent::syncer::{EventSyncer, JitterRng, SyncOutcome};
 use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_store::store::SourceCursor;
-use tokonomi_store::unified::TokonomiStore;
+use tokonomi_store::SourceCursor;
+use tokonomi_store::TokonomiStore;
 
 const POLICY_EXCLUDE_SECRET: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":["github.com/acme/secret","github.com/blocked/*"],"exclude_trace_projects":["github.com/acme/no-traces"],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
 

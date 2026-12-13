@@ -9,6 +9,7 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::MissedTickBehavior;
+use ts_rs::TS;
 
 use crate::HubState;
 use crate::api::format_ts_us;
@@ -17,16 +18,21 @@ const STREAM_BROADCAST_CAPACITY: usize = 256;
 const CLIENT_CHANNEL_CAPACITY: usize = 64;
 pub(crate) const DEFAULT_SSE_PING_INTERVAL: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct HubStreamEvent {
     #[serde(rename = "type")]
+    #[ts(type = r#""usage_updated" | "machine_heartbeat" | "config_changed" | "ping""#)]
     pub event_type: String,
     pub timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub machine_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub event_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub revision: Option<String>,
 }
 

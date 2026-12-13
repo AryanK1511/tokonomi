@@ -5,10 +5,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-use serde_json::json;
 use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_core::pricing::{PriceCatalog, PricingConfig, price_events};
 use tokonomi_hub_store::{MachineRecord, UsageQueryFilter};
+use ts_rs::TS;
 
 use super::{DAY_US, format_ts_us};
 use crate::{HubState, error_response, store_err};
@@ -28,14 +28,16 @@ pub(super) fn machine_status(record: &MachineRecord, now_us: i64) -> &'static st
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, TS)]
+#[ts(rename = "MachineSummary")]
 pub(super) struct MachineSummaryDto {
     machine_id: String,
     hostname: String,
     os: Option<String>,
     arch: Option<String>,
     agent_version: Option<String>,
-    pub(super) status: &'static str,
+    #[ts(type = r#""online" | "offline" | "revoked""#)]
+    pub(crate) status: &'static str,
     is_local: bool,
     last_seen_at: Option<String>,
     created_at: String,
@@ -43,6 +45,12 @@ pub(super) struct MachineSummaryDto {
     event_count_24h: u64,
     cost_nanodollars_30d: u64,
     active_tools: Vec<Tool>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, rename = "MachinesResponse")]
+struct MachinesResponseDto {
+    machines: Vec<MachineSummaryDto>,
 }
 
 pub(super) fn build_machine_summaries(
@@ -117,7 +125,7 @@ pub(crate) async fn machines_route(State(state): State<HubState>) -> Response {
     let now_us = state.clock.now_us();
     let catalog = state.price_catalog();
     match build_machine_summaries(&state, now_us, &catalog) {
-        Ok(machines) => (StatusCode::OK, Json(json!({ "machines": machines }))).into_response(),
+        Ok(machines) => (StatusCode::OK, Json(MachinesResponseDto { machines })).into_response(),
         Err(resp) => resp,
     }
 }

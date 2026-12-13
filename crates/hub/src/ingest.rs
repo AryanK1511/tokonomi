@@ -9,7 +9,7 @@ use tokonomi_core::config::CollectionPolicy;
 use tokonomi_core::model::UsageEvent;
 use tokonomi_hub_store::ChunkUpload;
 
-use crate::api::{format_ts_us, is_project_excluded};
+use crate::api::format_ts_us;
 use crate::auth::authenticated;
 use crate::sse::HubStreamEvent;
 use crate::{HubError, HubState, error_response, store_err};
@@ -110,10 +110,7 @@ pub(super) async fn ingest_route(
     let allowed: Vec<UsageEvent> = request
         .events
         .into_iter()
-        .filter(|e| {
-            policy.allows_tool(e.tool)
-                && !is_project_excluded(e.project.as_deref(), &policy.exclude_projects)
-        })
+        .filter(|e| policy.allows_tool(e.tool) && policy.allows_project(e.project.as_deref()))
         .collect();
     match state.store_events(&machine_id, &allowed) {
         Ok(()) => {

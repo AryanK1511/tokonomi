@@ -1,0 +1,95 @@
+import { hubFixture as f } from "./hub-fixture";
+
+type Handler = (
+  match: RegExpMatchArray,
+  query: URLSearchParams,
+  init: RequestInit | undefined,
+) => Response;
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+function orNotFound(body: unknown): Response {
+  return body ? json(body) : json({ error: "not found" }, 404);
+}
+
+function configPayload() {
+  const { config, revision, error } = f.getConfig();
+  return { config, revision, error };
+}
+
+function opt(query: URLSearchParams, key: string): string | undefined {
+  return query.get(key) ?? undefined;
+}
+
+const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
+  ["GET", /^\/api\/v1\/overview$/, (_, q) => json(f.getOverview(opt(q, "range")))],
+  [
+    "GET",
+    /^\/api\/v1\/attribution$/,
+    (_, q) =>
+      json(f.getAttribution(q.get("by") as Parameters<typeof f.getAttribution>[0], opt(q, "range"))),
+  ],
+  [
+    "GET",
+    /^\/api\/v1\/sessions$/,
+    (_, q) => {
+      const sessions = f.getSessions({
+        tool: opt(q, "tool"),
+        machine_id: opt(q, "machine_id"),
+        q: opt(q, "q"),
+      });
+      return json({ sessions, total: sessions.length });
+    },
+  ],
+  ["GET", /^\/api\/v1\/sessions\/([^/]+)\/([^/]+)$/, (m) => orNotFound(f.getSessionDetail(m[1], m[2]))],
+  [
+    "GET",
+    /^\/api\/v1\/traces\/search$/,
+    (_, q) =>
+      json(f.searchTraces(q.get("q") ?? "", { tool: opt(q, "tool"), machine_id: opt(q, "machine_id") })),
+  ],
+  ["GET", /^\/api\/v1\/traces\/sessions\/([^/]+)\/([^/]+)$/, (m) => orNotFound(f.getTraceSession(m[1], m[2]))],
+  ["DELETE", /^\/api\/v1\/traces$/, (_, __, init) => json(f.deleteTraces(JSON.parse(String(init?.body))))],
+  ["GET", /^\/api\/v1\/machines$/, () => json({ machines: [...f.machines] })],
+  [
+    "POST",
+    /^\/api\/v1\/join-tokens$/,
+    (_, __, init) => json(f.createJoinToken(JSON.parse(String(init?.body))), 201),
+  ],
+  [
+    "DELETE",
+    /^\/api\/v1\/machines\/([^/]+)$/,
+    (m) => {
+      f.revokeMachine(m[1]);
+      return new Response(null, { status: 204 });
+    },
+  ],
+  ["GET", /^\/api\/v1\/config$/, () => json(configPayload(), 200, { ETag: f.currentEtag() })],
+  [
+    "PUT",
+    /^\/api\/v1\/config$/,
+    (_, __, init) => {
+      const ifMatch = new Headers(init?.headers).get("If-Match") ?? "";
+      const result = f.updateConfig(JSON.parse(String(init?.body)), ifMatch);
+      if (!result.ok) return json(configPayload(), 409, { ETag: f.currentEtag() });
+      return json({ revision: result.response.revision }, 200, { ETag: result.response.etag });
+    },
+  ],
+];
+
+export async function hubFetchMock(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://hub.test");
+  const method = init?.method ?? "GET";
+  for (const [routeMethod, path, handler] of routes) {
+    const match = url.pathname.match(path);
+    if (match && routeMethod === method) {
+      return handler(match.map(decodeURIComponent) as RegExpMatchArray, url.searchParams, init);
+    }
+  }
+  return json({ error: `no fixture route for ${method} ${url.pathname}` }, 404);
+}

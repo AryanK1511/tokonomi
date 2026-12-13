@@ -1,4 +1,4 @@
-import type { TokenCounts, ToolId } from "@/api/types";
+import type { TokenCounts, ToolId } from "@/api/hub/types";
 
 export const NANODOLLARS_PER_USD = 1_000_000_000;
 

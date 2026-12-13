@@ -4,7 +4,7 @@ import * as TabsPrimitive from "@radix-ui/react-tabs";
 import { cva, type VariantProps } from "class-variance-authority";
 import { AlertTriangle, X } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
-import type { ToolId } from "@/api/types";
+import type { ToolId } from "@/api/hub/types";
 import { TOOL_META } from "@/lib/format";
 import { cn } from "@/lib/utils";
 

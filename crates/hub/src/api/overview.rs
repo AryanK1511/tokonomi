@@ -9,6 +9,7 @@ use tokonomi_core::config::{Subscription, provider_for_tool, resolve_plan_prices
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{PricingConfig, compute_roi_bps, price_events};
 use tokonomi_hub_store::UsageQueryFilter;
+use ts_rs::TS;
 
 use super::machines::{MachineSummaryDto, build_machine_summaries};
 use super::{bad_request, format_ts_us, parse_range, ratio_bps};
@@ -46,7 +47,8 @@ pub(crate) struct OverviewQuery {
     range: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "ToolRoiSummary")]
 struct ToolRoiSummaryDto {
     tool: Tool,
     plan_id: Option<String>,
@@ -59,7 +61,8 @@ struct ToolRoiSummaryDto {
     session_count: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "BurnPoint")]
 struct BurnPointDto {
     bucket: String,
     claude_code_nanodollars: u64,
@@ -69,7 +72,8 @@ struct BurnPointDto {
     total_tokens: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(export, rename = "OverviewResponse")]
 struct OverviewResponseDto {
     range: &'static str,
     generated_at: String,

@@ -3,8 +3,8 @@ use std::path::Path;
 use tokonomi_core::parsers::claude::{
     ClaudeParseContext, is_claude_subagent_path, parse_claude_tail,
 };
-use tokonomi_store::error::StoreError;
-use tokonomi_store::store::SourceCursor;
+use tokonomi_store::SourceCursor;
+use tokonomi_store::StoreError;
 
 use super::{ScanStats, Scanner, read_jsonl_tail};
 

@@ -1,3 +1,6 @@
+//! Serves Agent ingestion and the dashboard API, and manages Hub configuration.
+//! Behavior: spec/hub.md
+
 mod api;
 mod audit;
 mod auth;

@@ -16,7 +16,7 @@
 
 - **Join Token**: `tkj_` followed by 43 base64url characters (32 CSPRNG bytes, no padding).
 - **Machine Secret**: `tks_` followed by 43 base64url characters (32 CSPRNG bytes, no padding).
-- **Machine** ID: `m_` followed by 22 base64url characters (16 CSPRNG bytes, no padding).
+- **Machine** ID: `m_` followed by 22 base64url characters (16 CSPRNG bytes, no padding). Enrolled **Machines** and the **Local Machine** use the same format; an existing ID is never rewritten.
 
 ## Route Split
 
@@ -95,7 +95,7 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 ## Agent Telemetry & Policy Enforcement (`API`)
 
 - `R-API-9` [golden]: When `POST /api/v1/agent/enroll`, `POST /api/v1/agent/heartbeat`, `POST /api/v1/agent/ingest`, or `POST /api/v1/agent/traces/chunks` succeeds for a **Machine**, the **Hub** shall record `last_seen_at_us` and persist any non-empty `os`, `arch`, and `agent_version` telemetry supplied in enroll or heartbeat JSON bodies without clearing previously stored metadata when omitted.
-- `R-API-10` [golden, proptest]: When `POST /api/v1/agent/ingest` receives **Usage Events** whose non-empty `project` matches any entry of the **Machine**'s **Collection Policy** `exclude_projects` by case-insensitive exact match, `/`-delimited path prefix, or trailing `/*` pattern, the **Hub** shall discard those **Usage Events** and respond `200` with the current `collection_policy`, while storing events with empty, missing, or non-matching `project` values.
+- `R-API-10` [golden, proptest]: When `POST /api/v1/agent/ingest` receives **Usage Events** whose `project` is excluded by the **Machine**'s **Collection Policy** `exclude_projects` under the matching rules of `R-POL-1`, the **Hub** shall discard those **Usage Events** and respond `200` with the current `collection_policy`, while storing events with empty, missing, or non-matching `project` values.
 
 ## Hub Pricing Catalog, Overview & Attribution API (`API`)
 

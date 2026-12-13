@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use thiserror::Error;
-use tokonomi_store::error::StoreError;
+use tokonomi_store::StoreError;
 
-use crate::agent_auth::AgentAuthError;
 use crate::config::{ConfigError, default_config_path};
 use crate::pricing_cache::{
     CatalogFetcher, CurlCatalogFetcher, PricingCacheError, default_pricing_cache_dir,
 };
+use tokonomi_agent::auth::AgentAuthError;
 
 pub use crate::commands::agent::run_agent_with;
 #[cfg(feature = "hub")]

@@ -5,10 +5,10 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{PriceCatalog, PricingConfig, price_events};
 use tokonomi_hub_store::{SessionListFilter, SessionRollup};
+use ts_rs::TS;
 
 use super::{bad_request, format_ts_us, not_found, parse_optional_tool};
 use crate::{HubState, error_response, store_err};
@@ -20,7 +20,8 @@ pub(crate) struct SessionsQuery {
     q: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "SessionSummary")]
 struct SessionSummaryDto {
     machine_id: String,
     machine_hostname: String,
@@ -86,6 +87,13 @@ fn build_session_summary(
         subagent_count,
         has_traces,
     }
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, rename = "SessionsResponse")]
+struct SessionsResponseDto {
+    sessions: Vec<SessionSummaryDto>,
+    total: usize,
 }
 
 pub(crate) async fn sessions_route(
@@ -170,7 +178,10 @@ pub(crate) async fn sessions_route(
     let total = summaries.len();
     (
         StatusCode::OK,
-        Json(json!({ "sessions": summaries, "total": total })),
+        Json(SessionsResponseDto {
+            sessions: summaries,
+            total,
+        }),
     )
         .into_response()
 }
@@ -180,7 +191,8 @@ pub(crate) struct OptionalToolQuery {
     pub(super) tool: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "SessionStep")]
 struct SessionStepDto {
     event_id: String,
     timestamp: String,
@@ -196,7 +208,8 @@ struct SessionStepDto {
     cost_nanodollars: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "SessionTreeNode")]
 struct SessionTreeNodeDto {
     session_id: String,
     subagent_id: Option<String>,
@@ -212,7 +225,8 @@ struct SessionTreeNodeDto {
     children: Vec<SessionTreeNodeDto>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(export, rename = "SessionDetailResponse")]
 struct SessionDetailResponseDto {
     session: SessionSummaryDto,
     tree: SessionTreeNodeDto,

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { useHubStream } from "@/api/stream";
+import { useHubStream } from "@/api/hub/stream";
 import { AppShell } from "@/components/layout/AppShell";
 import { ThemeProvider } from "@/lib/theme";
 import { AttributionPage } from "@/pages/AttributionPage";
@@ -30,34 +30,16 @@ export function HubRoutes() {
   return (
     <AppShell stream={stream}>
       <Routes>
-        <Route
-          path="/"
-          element={<OverviewPage />}
-        />
-        <Route
-          path="/attribution"
-          element={<AttributionPage />}
-        />
-        <Route
-          path="/sessions"
-          element={<SessionsPage />}
-        />
+        <Route path="/" element={<OverviewPage />} />
+        <Route path="/attribution" element={<AttributionPage />} />
+        <Route path="/sessions" element={<SessionsPage />} />
         <Route
           path="/sessions/:machineId/:sessionId"
           element={<SessionDetailPage />}
         />
-        <Route
-          path="/traces"
-          element={<TracesPage />}
-        />
-        <Route
-          path="/machines"
-          element={<MachinesPage />}
-        />
-        <Route
-          path="/settings"
-          element={<SettingsPage />}
-        />
+        <Route path="/traces" element={<TracesPage />} />
+        <Route path="/machines" element={<MachinesPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>

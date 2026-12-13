@@ -1,0 +1,27 @@
+import type { QueryKey } from "@tanstack/react-query";
+import type { AttributionGroupBy } from "./generated/AttributionGroupBy";
+import type { SessionFilters } from "./sessions";
+import type { TraceFilters } from "./traces";
+
+function resource<P extends object>(name: string) {
+  return (params?: P): QueryKey =>
+    params ? ["hub", name, params] : ["hub", name];
+}
+
+export const hubKeys = {
+  all: ["hub"] as const,
+  overview: resource<{ range: string }>("overview"),
+  attribution: resource<{ groupBy: AttributionGroupBy; range: string }>(
+    "attribution",
+  ),
+  sessions: resource<SessionFilters>("sessions"),
+  sessionDetail: resource<{ machineId: string; sessionId: string }>(
+    "session-detail",
+  ),
+  traceSearch: resource<{ query: string } & TraceFilters>("trace-search"),
+  traceSession: resource<{ machineId?: string; sessionId?: string }>(
+    "trace-session",
+  ),
+  machines: resource<never>("machines"),
+  config: resource<never>("config"),
+};

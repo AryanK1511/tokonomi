@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   createColumnHelper,
   flexRender,
@@ -11,8 +10,11 @@ import {
 } from "@tanstack/react-table";
 import type { EChartsOption } from "echarts";
 import { ArrowUpDown, Search } from "lucide-react";
-import { hubApi } from "@/api/client";
-import type { AttributionGroupBy, AttributionRow } from "@/api/types";
+import {
+  type AttributionGroupBy,
+  type AttributionRow,
+  useAttributionQuery,
+} from "@/api/hub/attribution";
 import { EChart } from "@/components/charts/EChart";
 import {
   HubUnavailableBanner,
@@ -52,10 +54,7 @@ export function AttributionPage() {
   ]);
   const { theme } = useTheme();
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["attribution", groupBy, range],
-    queryFn: () => hubApi.getAttribution(groupBy, range),
-  });
+  const { data, isLoading, error, refetch } = useAttributionQuery(groupBy, range);
 
   const columns = useMemo(
     () => [

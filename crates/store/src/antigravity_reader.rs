@@ -11,6 +11,7 @@ use tokonomi_core::parsers::antigravity::{
 };
 
 use crate::error::StoreError;
+use crate::unified::table_exists;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AntigravityScanResult {
@@ -24,17 +25,6 @@ fn open_readonly(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_millis(5_000))?;
     Ok(conn)
-}
-
-fn table_exists(conn: &Connection, table: &str) -> Result<bool, StoreError> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
-            params![table],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
 }
 
 fn parse_summary_timestamp(raw: &str) -> Option<Timestamp> {

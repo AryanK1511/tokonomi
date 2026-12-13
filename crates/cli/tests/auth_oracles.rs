@@ -3,17 +3,22 @@ use std::error::Error;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "hub")]
 use axum::body::Body;
+#[cfg(feature = "hub")]
 use axum::http::{Request, StatusCode};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokonomi_cli::agent_auth::{
+use tokonomi_agent::auth::{
     AgentAuthError, AgentEndpoint, Credentials, EnrollOptions, HubClient, HubResponse,
     HubTransport, check_transport, default_credentials_path, enroll, load_credentials,
 };
+#[cfg(feature = "hub")]
 use tokonomi_cli::cli::run_cli;
+#[cfg(feature = "hub")]
 use tokonomi_hub::{AuditWriter, HubState, SystemClock, router};
+#[cfg(feature = "hub")]
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -407,11 +412,13 @@ fn hub_client_stops_after_401_and_asks_for_reenroll() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "hub")]
 fn open_hub(db: &Path) -> Result<HubState, Box<dyn Error>> {
     let audit: AuditWriter = Arc::new(Mutex::new(Vec::<u8>::new()));
     Ok(HubState::open(db, Arc::new(SystemClock), audit)?)
 }
 
+#[cfg(feature = "hub")]
 async fn post(
     state: &HubState,
     uri: &str,
@@ -440,6 +447,7 @@ async fn post(
     Ok((status, value))
 }
 
+#[cfg(feature = "hub")]
 fn token_in(output: &str) -> Option<String> {
     output
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
@@ -448,6 +456,7 @@ fn token_in(output: &str) -> Option<String> {
 }
 
 // Covers: R-AUTH-1
+#[cfg(feature = "hub")]
 #[tokio::test]
 async fn hub_token_create_cli_prints_usable_join_token() -> TestResult {
     let dir = TempDir::new()?;
@@ -473,6 +482,7 @@ async fn hub_token_create_cli_prints_usable_join_token() -> TestResult {
 }
 
 // Covers: R-AUTH-3, R-AUTH-14
+#[cfg(feature = "hub")]
 #[tokio::test]
 async fn hub_cli_targets_and_revokes_existing_machines_only() -> TestResult {
     let dir = TempDir::new()?;

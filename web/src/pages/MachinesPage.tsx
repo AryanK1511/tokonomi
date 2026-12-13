@@ -1,4 +1,3 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   Clock,
@@ -10,8 +9,13 @@ import {
   Terminal,
 } from "lucide-react";
 import { useState } from "react";
-import { hubApi } from "@/api/client";
-import type { CreateJoinTokenResponse, MachineSummary } from "@/api/types";
+import {
+  type CreateJoinTokenResponse,
+  type MachineSummary,
+  useCreateJoinTokenMutation,
+  useMachinesQuery,
+  useRevokeMachineMutation,
+} from "@/api/hub/machines";
 import {
   Button,
   HubUnavailableBanner,
@@ -28,34 +32,23 @@ import {
 } from "@/lib/format";
 
 export function MachinesPage() {
-  const queryClient = useQueryClient();
   const [joinModalOpen, setJoinModalOpen] = useState(false);
   const [joinResult, setJoinResult] = useState<CreateJoinTokenResponse | null>(null);
   const [rotateTarget, setRotateTarget] = useState<MachineSummary | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<MachineSummary | null>(null);
   const [copiedField, setCopiedField] = useState<"command" | "token" | null>(null);
 
-  const machinesQuery = useQuery({
-    queryKey: ["machines"],
-    queryFn: () => hubApi.getMachines(),
-  });
+  const machinesQuery = useMachinesQuery();
 
-  const createTokenMutation = useMutation({
-    mutationFn: (machineId?: string) =>
-      hubApi.createJoinToken(machineId ? { machine_id: machineId } : {}),
+  const createTokenMutation = useCreateJoinTokenMutation({
     onSuccess: (res) => {
       setJoinResult(res);
       setJoinModalOpen(true);
     },
   });
 
-  const revokeMutation = useMutation({
-    mutationFn: (machineId: string) => hubApi.revokeMachine(machineId),
-    onSuccess: () => {
-      setRevokeTarget(null);
-      void queryClient.invalidateQueries({ queryKey: ["machines"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
-    },
+  const revokeMutation = useRevokeMachineMutation({
+    onSuccess: () => setRevokeTarget(null),
   });
 
   const handleCopy = (value: string, field: "command" | "token") => {

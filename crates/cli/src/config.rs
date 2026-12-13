@@ -53,6 +53,7 @@ pub fn resolve_hub_db_path(
     )
 }
 
+#[cfg(feature = "hub")]
 pub(crate) fn configured_db_path(explicit_config: Option<&Path>) -> Option<PathBuf> {
     let path = explicit_config.map_or_else(default_config_path, Path::to_path_buf);
     load_config(Some(&path), &path).ok()?.db_path

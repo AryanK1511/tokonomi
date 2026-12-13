@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use rusqlite::Row;
 use tokonomi_core::model::{TokenCounts, Tool};
+use tokonomi_core::num::to_u64;
 
 pub const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
 
@@ -135,16 +136,8 @@ CREATE TABLE trace_cursors (
     source_hash TEXT NOT NULL
 );";
 
-pub(super) fn to_i64(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
-}
-
 pub(super) fn limit_param(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
-}
-
-pub(super) fn to_u64(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(0)
 }
 
 pub(super) fn parse_tool(raw: &str) -> rusqlite::Result<Tool> {

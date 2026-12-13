@@ -3,11 +3,11 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokonomi_core::ids::{new_machine_id, random_base64url};
 use tokonomi_hub_store::{Enrollment, EnrollmentOutcome};
+use ts_rs::TS;
 
 use crate::auth::digest;
 use crate::config::reload_config;
@@ -16,12 +16,11 @@ use crate::{HubError, HubState, error_response, store_err};
 const JOIN_TOKEN_TTL_US: i64 = 900_000_000;
 const JOIN_TOKEN_PREFIX: &str = "tkj_";
 const MACHINE_SECRET_PREFIX: &str = "tks_";
-const MACHINE_ID_PREFIX: &str = "m_";
 const SECRET_BYTES: usize = 32;
-const MACHINE_ID_BYTES: usize = 16;
 const MAX_HOSTNAME_BYTES: usize = 255;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, rename = "CreateJoinTokenResponse")]
 pub struct IssuedJoinToken {
     pub join_token: String,
     pub expires_at_us: i64,
@@ -39,22 +38,20 @@ enum EnrollOutcome {
     SelfEnrollment,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, TS)]
+#[ts(export, optional_fields)]
 #[serde(deny_unknown_fields)]
 struct CreateJoinTokenRequest {
     machine_id: Option<String>,
 }
 
-fn random_base64url(len: usize) -> Result<String, HubError> {
-    let mut buf = vec![0u8; len];
-    getrandom::fill(&mut buf).map_err(store_err)?;
-    Ok(URL_SAFE_NO_PAD.encode(buf))
-}
-
 impl HubState {
     pub fn create_join_token(&self, machine_id: Option<&str>) -> Result<IssuedJoinToken, HubError> {
         let now = self.clock.now_us();
-        let join_token = format!("{JOIN_TOKEN_PREFIX}{}", random_base64url(SECRET_BYTES)?);
+        let join_token = format!(
+            "{JOIN_TOKEN_PREFIX}{}",
+            random_base64url(SECRET_BYTES).map_err(store_err)?
+        );
         let expires_at_us = now.saturating_add(JOIN_TOKEN_TTL_US);
         self.store
             .create_join_token(&digest(&join_token), machine_id, now, expires_at_us)?;
@@ -91,8 +88,11 @@ impl HubState {
             self.audit("enroll", claimed_local_id, "self_enrollment_rejected");
             return Ok(EnrollOutcome::SelfEnrollment);
         }
-        let new_machine_id = format!("{MACHINE_ID_PREFIX}{}", random_base64url(MACHINE_ID_BYTES)?);
-        let machine_secret = format!("{MACHINE_SECRET_PREFIX}{}", random_base64url(SECRET_BYTES)?);
+        let new_machine_id = new_machine_id().map_err(store_err)?;
+        let machine_secret = format!(
+            "{MACHINE_SECRET_PREFIX}{}",
+            random_base64url(SECRET_BYTES).map_err(store_err)?
+        );
         let outcome = self.store.enroll_machine(
             Enrollment {
                 token_hash: &digest(join_token),
@@ -227,15 +227,16 @@ mod tests {
             json!({ "join_token": issued.join_token, "hostname": "laptop" }).to_string(),
         );
         let before = state.list_machines().unwrap().len();
-        let tmp = dir
-            .path()
-            .join(format!("config.json.tmp-{}", std::process::id()));
-        std::fs::create_dir(&tmp).unwrap();
+        let config_path = dir.path().join("config.json");
+        let backup_path = dir.path().join("config.backup.json");
+        std::fs::rename(&config_path, &backup_path).unwrap();
+        std::fs::create_dir(&config_path).unwrap();
         let failed = enroll_route(State(state.clone()), body.clone()).await;
         assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(state.list_machines().unwrap().len(), before);
 
-        std::fs::remove_dir(tmp).unwrap();
+        std::fs::remove_dir(&config_path).unwrap();
+        std::fs::rename(&backup_path, &config_path).unwrap();
         let retry = enroll_route(State(state.clone()), body).await;
         assert_eq!(retry.status(), StatusCode::CREATED);
         assert_eq!(state.list_machines().unwrap().len(), before + 1);

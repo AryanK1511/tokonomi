@@ -1,3 +1,6 @@
+//! Stores Hub machines, usage events, sessions and searchable traces.
+//! Behavior: spec/hub.md, spec/store.md
+
 mod hub;
 mod machines;
 pub mod schema;
@@ -10,6 +13,7 @@ use tokonomi_core::trace::TraceDocKind;
 pub use hub::HubStore;
 pub use machines::{Enrollment, EnrollmentOutcome, MachineCredential, MachineInfo};
 pub use tokonomi_core::blob::{BlobError, ChunkBlobStore, LocalFsBlobStore};
+pub use tokonomi_core::model::SubagentFilter;
 
 pub const SEARCH_LIMIT_CAP: usize = 200;
 
@@ -179,15 +183,6 @@ pub struct MachineRecord {
     pub last_seen_at_us: Option<i64>,
     pub created_at_us: i64,
     pub revoked_at_us: Option<i64>,
-}
-
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentFilter {
-    #[default]
-    All,
-    Only,
-    Exclude,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
