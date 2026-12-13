@@ -1,10 +1,9 @@
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use tokonomi_core::fs::file_identity;
-use tokonomi_core::model::{ParseWarning, UsageEvent};
+use tokonomi_core::model::{ParseWarning, Tool, UsageEvent};
 use tokonomi_core::parsers::codex::is_codex_archived_path;
 use tokonomi_store::StoreError;
 use tokonomi_store::TokonomiStore;
@@ -59,11 +58,8 @@ impl Scanner<'_> {
     }
 }
 
-pub(crate) fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
+fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
     let mut results = Vec::new();
-    if !root.exists() {
-        return results;
-    }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -123,30 +119,7 @@ pub fn scan_sources_with(
     sources: &SourcesConfig,
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    let sc = &mut Scanner { store, hook };
-    let mut totals = ScanStats::default();
-
-    for claude_dir in &sources.claude_projects_dirs {
-        for path in collect_files_with_ext(claude_dir, "jsonl") {
-            totals.merge(scan_claude_file(sc, &path)?);
-        }
-    }
-
-    for codex_dir in &sources.codex_sessions_dirs {
-        for path in collect_files_with_ext(codex_dir, "jsonl") {
-            if !is_codex_archived_path(&path) {
-                totals.merge(scan_codex_file(sc, &path)?);
-            }
-        }
-    }
-
-    for ag_dir in &sources.antigravity_dirs {
-        for path in collect_files_with_ext(ag_dir, "db") {
-            totals.merge(scan_antigravity_db(sc, &path)?);
-        }
-    }
-
-    Ok(totals)
+    scan_files(store, &source_files(sources, None), hook)
 }
 
 pub fn scan_paths(
@@ -163,63 +136,84 @@ pub fn scan_paths_with(
     changed_paths: &[PathBuf],
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    let sc = &mut Scanner { store, hook };
-    let mut totals = ScanStats::default();
-    let unique_paths: BTreeSet<&PathBuf> = changed_paths.iter().collect();
+    scan_files(store, &source_files(sources, Some(changed_paths)), hook)
+}
 
-    for path in unique_paths {
-        if !path.exists() {
-            continue;
-        }
-        if sources
-            .claude_projects_dirs
-            .iter()
-            .any(|dir| path.starts_with(dir))
-        {
-            if path.is_dir() {
-                for file in collect_files_with_ext(path, "jsonl") {
-                    totals.merge(scan_claude_file(sc, &file)?);
-                }
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                totals.merge(scan_claude_file(sc, path)?);
-            }
-            continue;
-        }
-
-        if sources
-            .codex_sessions_dirs
-            .iter()
-            .any(|dir| path.starts_with(dir))
-        {
-            if path.is_dir() {
-                for file in collect_files_with_ext(path, "jsonl") {
-                    if !is_codex_archived_path(&file) {
-                        totals.merge(scan_codex_file(sc, &file)?);
-                    }
-                }
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                && !is_codex_archived_path(path)
+pub(crate) fn source_files(
+    sources: &SourcesConfig,
+    changed: Option<&[PathBuf]>,
+) -> Vec<(Tool, PathBuf)> {
+    let mut files = Vec::new();
+    let groups = [
+        (Tool::ClaudeCode, &sources.claude_projects_dirs, "jsonl"),
+        (Tool::Codex, &sources.codex_sessions_dirs, "jsonl"),
+        (Tool::Antigravity, &sources.antigravity_dirs, "db"),
+    ];
+    let directory = |tool, dir: &Path, ext: &str| {
+        collect_files_with_ext(dir, ext)
+            .into_iter()
+            .map(move |file| (tool, file))
+    };
+    if let Some(paths) = changed {
+        for path in paths.iter().collect::<std::collections::BTreeSet<_>>() {
+            let Some((tool, root, ext)) = groups.iter().find_map(|&(tool, roots, ext)| {
+                roots
+                    .iter()
+                    .find(|root| path.starts_with(root))
+                    .map(|root| (tool, root, ext))
+            }) else {
+                continue;
+            };
+            if path
+                .components()
+                .skip(root.components().count())
+                .any(|c| c == std::path::Component::ParentDir)
+                || path
+                    .ancestors()
+                    .take_while(|p| *p != root)
+                    .any(Path::is_symlink)
             {
-                totals.merge(scan_codex_file(sc, path)?);
+                continue;
             }
-            continue;
-        }
-
-        if sources
-            .antigravity_dirs
-            .iter()
-            .any(|dir| path.starts_with(dir))
-        {
             if path.is_dir() {
-                for file in collect_files_with_ext(path, "db") {
-                    totals.merge(scan_antigravity_db(sc, &file)?);
-                }
-            } else if path.extension().and_then(|e| e.to_str()) == Some("db") {
-                totals.merge(scan_antigravity_db(sc, path)?);
+                files.extend(directory(tool, path, ext));
+            } else if path.is_file() && path.extension().is_some_and(|e| e == ext) {
+                files.push((tool, path.clone()));
+            }
+        }
+        files.sort();
+        files.dedup();
+    } else {
+        for (tool, roots, ext) in groups {
+            for root in roots {
+                files.extend(directory(tool, root, ext));
             }
         }
     }
+    files.retain(|(tool, path)| match tool {
+        Tool::ClaudeCode => true,
+        Tool::Codex => !is_codex_archived_path(path),
+        Tool::Antigravity => !path
+            .file_name()
+            .is_some_and(|n| n == "conversation_summaries.db"),
+    });
+    files
+}
 
+pub(crate) fn scan_files(
+    store: &mut TokonomiStore,
+    files: &[(Tool, PathBuf)],
+    hook: EventHook<'_>,
+) -> Result<ScanStats, StoreError> {
+    let sc = &mut Scanner { store, hook };
+    let mut totals = ScanStats::default();
+    for (tool, path) in files {
+        totals.merge(match tool {
+            Tool::ClaudeCode => scan_claude_file(sc, path)?,
+            Tool::Codex => scan_codex_file(sc, path)?,
+            Tool::Antigravity => scan_antigravity_db(sc, path)?,
+        });
+    }
     Ok(totals)
 }
 
@@ -227,6 +221,76 @@ pub fn scan_paths_with(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn changed_sources_filter_and_deduplicate_directory_and_file_events() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("codex");
+        let archive = root.join("archived_sessions");
+        std::fs::create_dir_all(&archive)?;
+        let active = root.join("active.jsonl");
+        let outside = tmp.path().join("disabled.jsonl");
+        let mut paths = vec![
+            root.clone(),
+            active.clone(),
+            active.clone(),
+            archive.join("old.jsonl"),
+            outside.clone(),
+            root.join("other.txt"),
+        ];
+        for path in &paths[1..] {
+            std::fs::write(path, "{}")?;
+        }
+        paths.push(root.join("missing.jsonl"));
+        paths.push(root.join("../disabled.jsonl"));
+        let sources = SourcesConfig {
+            codex_sessions_dirs: vec![root],
+            ..SourcesConfig::default()
+        };
+        assert_eq!(
+            source_files(&sources, Some(&paths)),
+            vec![(Tool::Codex, active)]
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_symlink_root_allows_only_real_descendants() -> std::io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let target = tmp.path().join("drive/sessions");
+        std::fs::create_dir_all(&target)?;
+        let root = tmp.path().join("sessions");
+        symlink(&target, &root)?;
+        let active = root.join("active.jsonl");
+        let outside = tmp.path().join("drive/outside.jsonl");
+        std::fs::write(&active, "{}")?;
+        std::fs::write(&outside, "{}")?;
+        let link = root.join("link.jsonl");
+        let linked_dir = root.join("linked");
+        symlink(&outside, &link)?;
+        symlink(tmp.path().join("drive"), &linked_dir)?;
+        let sources = SourcesConfig {
+            codex_sessions_dirs: vec![root.clone()],
+            ..SourcesConfig::default()
+        };
+        let expected = vec![(Tool::Codex, active.clone())];
+        assert_eq!(source_files(&sources, None), expected);
+        assert_eq!(
+            source_files(&sources, Some(std::slice::from_ref(&root))),
+            expected
+        );
+        let paths = [
+            active,
+            link,
+            linked_dir.join("outside.jsonl"),
+            linked_dir,
+            root.join("../outside.jsonl"),
+        ];
+        assert_eq!(source_files(&sources, Some(&paths)), expected);
+        Ok(())
+    }
 
     #[test]
     fn resumed_scans_preserve_offset_ids_and_codex_checkpoints()
@@ -239,6 +303,7 @@ mod tests {
         };
         let mut resumed = TokonomiStore::open_in_memory()?;
         let mut full = TokonomiStore::open_in_memory()?;
+        let mut incremental = TokonomiStore::open_in_memory()?;
         for (tool, prefix, record) in [
             (
                 "claude",
@@ -258,12 +323,25 @@ mod tests {
             write!(file, "{prefix}\n{record}")?;
             assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 0);
             writeln!(file)?;
+            let mut seen = Vec::new();
+            let stats = scan_paths_with(
+                &mut incremental,
+                &sources,
+                std::slice::from_ref(&path),
+                &mut |event| seen.push(event.tool),
+            )?;
+            assert_eq!(stats.events_upserted, 1);
+            assert_eq!(seen.len(), 1);
             let (_, tail) = read_jsonl_tail(&resumed, &path)?.unwrap();
             assert_eq!(tail, format!("{record}\n").as_bytes());
             assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 1);
             assert_eq!(scan_sources(&mut resumed, &sources)?.files_scanned, 0);
         }
         assert_eq!(scan_sources(&mut full, &sources)?.events_upserted, 2);
+        assert_eq!(
+            incremental.list_local_unsynced_events(10)?,
+            full.list_local_unsynced_events(10)?
+        );
         assert_eq!(
             resumed.list_local_unsynced_events(10)?,
             full.list_local_unsynced_events(10)?
