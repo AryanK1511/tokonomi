@@ -149,7 +149,7 @@ CREATE TABLE trace_cursors (
     source_hash TEXT NOT NULL
 );";
 
-const REFRESH_SESSION_SQL: &str = "
+pub const REFRESH_SESSION_SQL: &str = "
 INSERT INTO sessions (machine_id, tool, session_id, project, parent_session_id, is_subagent,
     first_event_us, last_event_us, event_count, input_tokens, output_tokens, thinking_tokens,
     cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
