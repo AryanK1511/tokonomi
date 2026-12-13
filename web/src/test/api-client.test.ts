@@ -16,6 +16,13 @@ describe("hub API HTTP contract", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["Bad input", { error: "Bad input" }])("preserves the error body %j", async (body) => {
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(text, { status: 400 }));
+
+    await expect(createJoinToken({})).rejects.toMatchObject({ status: 400, body });
+  });
+
   it("loads GET /api/v1/config with ETag and saves PUT /api/v1/config with If-Match", async () => {
     const sample = hubFixture.getConfig();
     const fetchMock = vi

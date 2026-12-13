@@ -47,8 +47,37 @@ pub(super) struct ConfigState {
     pub(super) error: Option<String>,
 }
 
+fn exclusion_warning(pattern: &str) -> Option<&'static str> {
+    let pattern = pattern.trim();
+    if pattern == "/" {
+        Some("use /* to exclude all absolute paths")
+    } else if pattern.ends_with('/') {
+        Some("remove the trailing slash to exclude the directory and its descendants")
+    } else if pattern.ends_with("/*") && pattern != "/*" {
+        Some("the wildcard excludes descendants only; remove /* to exclude the directory too")
+    } else {
+        None
+    }
+}
+
+fn warn_exclusions(machine: Option<&str>, patterns: &[String]) {
+    for (index, pattern) in patterns.iter().enumerate() {
+        if let Some(warning) = exclusion_warning(pattern) {
+            let scope =
+                machine.map_or_else(|| "hub".to_owned(), |id| format!("hub.machines[{id:?}]"));
+            eprintln!("warning: {scope}.logging.exclude_projects[{index}]: {warning}");
+        }
+    }
+}
+
 impl ConfigState {
     fn activate(&mut self, active: HubConfig, value: Value, digest: String) {
+        warn_exclusions(None, &active.logging.exclude_projects);
+        for (id, machine) in &active.machines {
+            if let Some(patterns) = &machine.logging.exclude_projects {
+                warn_exclusions(Some(id), patterns);
+            }
+        }
         self.active = active;
         self.active_value = value;
         self.revision = Some(digest.clone());
@@ -292,4 +321,29 @@ pub(super) async fn put_config_route(
         response.headers_mut().insert(ETAG, etag);
     }
     response
+}
+
+#[test]
+fn exclusion_migration_preserves_project_boundaries() {
+    for (pattern, project, excluded, warn) in [
+        ("/", "/work", false, true),
+        ("/*", "/work", true, false),
+        (" /work/private/ ", "/work/private/repo", false, true),
+        ("/work/private/*", "/work/private", false, true),
+        ("/work/private/*", "/work/private/repo", true, true),
+        ("/work/private", "/work/private", true, false),
+        ("/work/private", "/work/private/repo", true, false),
+        ("/work/private", "/work/private2", false, false),
+    ] {
+        let policy = CollectionPolicy {
+            exclude_projects: vec![pattern.to_owned()],
+            ..CollectionPolicy::default()
+        };
+        assert_eq!(exclusion_warning(pattern).is_some(), warn, "{pattern}");
+        assert_eq!(
+            !policy.allows_project(Some(project)),
+            excluded,
+            "{pattern} {project}"
+        );
+    }
 }
