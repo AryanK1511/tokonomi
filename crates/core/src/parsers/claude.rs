@@ -77,11 +77,23 @@ pub fn parse_claude_bytes(
     let start = usize::try_from(start_offset)
         .unwrap_or(bytes.len())
         .min(bytes.len());
+    parse_claude_tail(
+        &bytes[start..],
+        u64::try_from(start).unwrap_or(start_offset),
+        ctx,
+    )
+}
+
+pub fn parse_claude_tail(
+    bytes: &[u8],
+    base_offset: u64,
+    ctx: &ClaudeParseContext,
+) -> ParseOutput<()> {
     let mut events: Vec<UsageEvent> = Vec::new();
     let mut event_indices: BTreeMap<String, usize> = BTreeMap::new();
     let mut warnings: Vec<ParseWarning> = Vec::new();
 
-    let mut cursor = start;
+    let mut cursor = 0;
     let mut line_no: usize = 0;
 
     while let Some(rel_nl) = bytes[cursor..].iter().position(|&b| b == b'\n') {
@@ -183,7 +195,10 @@ pub fn parse_claude_bytes(
             (Some(msg_id), Some(req_id)) => format!("{msg_id}:{req_id}"),
             (Some(msg_id), None) => format!("{msg_id}:"),
             (None, Some(req_id)) => format!(":{req_id}"),
-            (None, None) => format!("offset:{line_start}"),
+            (None, None) => format!(
+                "offset:{}",
+                base_offset.saturating_add(u64::try_from(line_start).unwrap_or(u64::MAX))
+            ),
         };
 
         let timestamp = record
@@ -221,7 +236,7 @@ pub fn parse_claude_bytes(
     ParseOutput {
         events,
         warnings,
-        next_offset: u64::try_from(cursor).unwrap_or(start_offset),
+        next_offset: base_offset.saturating_add(u64::try_from(cursor).unwrap_or(u64::MAX)),
         checkpoint: (),
     }
 }
