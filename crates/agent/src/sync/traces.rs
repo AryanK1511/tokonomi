@@ -213,7 +213,9 @@ mod tests {
     use crate::capture::capturer::TraceCapturer;
     use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
 
-    struct TighteningHub;
+    struct TighteningHub {
+        large_seen: std::cell::Cell<bool>,
+    }
 
     impl HubTransport for TighteningHub {
         fn post(&self, _: &str, _: Option<&str>, _: &str) -> Result<HubResponse, String> {
@@ -242,7 +244,17 @@ mod tests {
             };
             assert_eq!(raw, format!("{expected}\n").as_bytes());
             assert!(headers.contains(&("X-Tokonomi-Sha256", sha256_hex(body))));
+            if session.1 == "unavailable" {
+                return Ok(HubResponse {
+                    status: 500,
+                    body: String::new(),
+                });
+            }
             if session.1 == "large" {
+                assert!(
+                    !self.large_seen.replace(true),
+                    "retried 413 in the same drain"
+                );
                 return Ok(HubResponse {
                     status: 413,
                     body: String::new(),
@@ -252,16 +264,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn refreshes_exclusions_and_redaction_between_trace_uploads()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn drain_with_failure(
+        failing: &str,
+    ) -> Result<(TraceSyncOutcome, Vec<String>), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open_in_memory()?;
         let capture = CapturePolicy::default();
         let mut capturer = TraceCapturer::new();
         let mut now = Timestamp::now();
-        for project in ["first", "private", "large", "last"] {
+        for project in ["first", "private", failing, "last"] {
             now += jiff::SignedDuration::from_hours(1);
             let path = dir.path().join(format!("{project}.jsonl"));
             std::fs::write(&path, "ticket42\n")?;
@@ -280,7 +292,13 @@ mod tests {
             machine_id: "m".into(),
             machine_secret: "tks_1".into(),
         };
-        let mut client = HubClient::new(creds, Box::new(TighteningHub), false)?;
+        let mut client = HubClient::new(
+            creds,
+            Box::new(TighteningHub {
+                large_seen: Default::default(),
+            }),
+            false,
+        )?;
         client.post(AgentEndpoint::Heartbeat, "{}")?;
         let out = TraceSyncer::new(Instant::now()).drain_once(
             &mut store,
@@ -292,14 +310,34 @@ mod tests {
             now,
             &mut |_| {},
         )?;
+        let pending = store
+            .list_local_unsynced_chunks(4)?
+            .into_iter()
+            .map(|chunk| chunk.session_id)
+            .collect();
+        Ok((out, pending))
+    }
+
+    #[test]
+    fn refreshes_exclusions_and_redaction_between_trace_uploads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (out, pending) = drain_with_failure("large")?;
         assert_eq!(out.chunks_uploaded, 2);
-        let pending = store.list_local_unsynced_chunks(3)?;
         assert_eq!(out.chunks_skipped, 1);
         assert_eq!(out.warnings.len(), 1);
         assert!(out.warnings[0].contains("413"));
-        assert_eq!(pending.len(), 2);
-        assert_eq!(pending[1].session_id, "large");
-        assert_eq!(pending[0].session_id, "private");
+        assert_eq!(pending, ["private", "large"]);
+        Ok(())
+    }
+
+    #[test]
+    fn server_error_stops_trace_drain() -> Result<(), Box<dyn std::error::Error>> {
+        let (out, pending) = drain_with_failure("unavailable")?;
+        assert_eq!(out.chunks_uploaded, 1);
+        assert_eq!(out.chunks_skipped, 0);
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("500"));
+        assert_eq!(pending, ["private", "unavailable", "last"]);
         Ok(())
     }
 }

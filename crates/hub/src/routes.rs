@@ -107,8 +107,15 @@ mod tests {
                 .body(Body::from(body))
         };
         let path = "/api/v1/agent/traces/chunks";
+        // At the limit, the mismatched checksum must reach ingest validation.
+        let limit = 17 * 1024 * 1024 + 1;
+        let response = app
+            .clone()
+            .oneshot(request(path, vec![0u8; limit])?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         for (uri, size) in [
-            (path, TRACE_BODY_LIMIT + 1),
+            (path, limit + 1),
             ("/api/v1/agent/ingest", 2 * 1024 * 1024 + 1),
         ] {
             let response = app.clone().oneshot(request(uri, vec![0u8; size])?).await?;
