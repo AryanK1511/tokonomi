@@ -113,10 +113,14 @@ pub(crate) async fn trace_search_route(
         .unwrap_or(SEARCH_LIMIT_CAP)
         .min(SEARCH_LIMIT_CAP);
 
-    let hits = match state.store.search_traces(&q_text, &filter, limit) {
-        Ok(h) => h,
-        Err(err) => return error_response(&store_err(err)),
-    };
+    let hits =
+        match state
+            .store
+            .search_transcript_turns(state.blobs.as_ref(), &q_text, &filter, limit)
+        {
+            Ok(h) => h,
+            Err(err) => return error_response(&store_err(err)),
+        };
     let hostnames: BTreeMap<String, String> = match state.store.list_machine_records() {
         Ok(recs) => recs
             .into_iter()
@@ -135,8 +139,7 @@ pub(crate) async fn trace_search_route(
 
     let dto_hits: Vec<TraceSearchHitDto> = hits
         .into_iter()
-        .enumerate()
-        .map(|(idx, hit)| {
+        .map(|(hit, turn_index, model)| {
             let host = hostnames
                 .get(&hit.machine_id)
                 .cloned()
@@ -155,18 +158,18 @@ pub(crate) async fn trace_search_route(
                     hit.tool.as_str(),
                     hit.source_hash,
                     hit.seq,
-                    idx
+                    hit.doc_ordinal
                 ),
                 machine_id: hit.machine_id,
                 machine_hostname: host,
                 session_id: hit.session_id,
                 tool: hit.tool,
                 project,
-                model: String::new(),
+                model: model.unwrap_or_default(),
                 source_hash: hit.source_hash,
                 seq: hit.seq,
                 timestamp: ts,
-                turn_index: idx,
+                turn_index,
                 role: doc_kind_to_role(hit.kind),
                 snippet: hit.snippet,
                 token_count: sess.map_or(0, |s| s.tokens.total()),

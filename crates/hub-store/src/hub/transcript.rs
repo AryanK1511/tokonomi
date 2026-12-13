@@ -1,21 +1,17 @@
 use diesel::prelude::*;
-use jiff::Timestamp;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use tokonomi_core::model::Tool;
+use tokonomi_core::trace::visit_trace_blocks;
 
 use super::indexing::load_chunk_text;
 use super::traces::ChunkRow;
 use super::{HubStore, parse_tool};
 use crate::schema::trace_chunks;
-use crate::{ChunkBlobStore, HubStoreError, SessionTranscript, TranscriptTurn, TranscriptTurnKind};
-
-fn json_timestamp_us(value: &Value) -> Option<i64> {
-    value
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<Timestamp>().ok())
-        .map(|t| t.as_microsecond())
-}
+use crate::{
+    ChunkBlobStore, HubStoreError, SearchFilter, SessionTranscript, TraceHit, TranscriptTurn,
+    TranscriptTurnKind,
+};
 
 fn json_value_text(value: &Value) -> String {
     match value {
@@ -51,7 +47,12 @@ fn push_turn(
     }
 }
 
-fn extract_claude_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<TranscriptTurn>) {
+fn extract_claude_turns(
+    line: &Value,
+    item: &Value,
+    ts: Option<i64>,
+    turns: &mut Vec<TranscriptTurn>,
+) {
     let role_kind = match line.get("type").and_then(Value::as_str) {
         Some("user") => TranscriptTurnKind::Prompt,
         Some("assistant") => TranscriptTurnKind::Reply,
@@ -65,95 +66,70 @@ fn extract_claude_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<Transcrip
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let Some(content) = message.get("content") else {
+    if let Some(text) = line["message"]["content"].as_str() {
+        push_turn(turns, role_kind, ts, model, None, text.to_owned());
         return;
-    };
-    match content {
-        Value::String(s) => push_turn(turns, role_kind, ts, model, None, s.clone()),
-        Value::Array(items) => {
-            for item in items {
-                match item.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        push_turn(
-                            turns,
-                            role_kind,
-                            ts,
-                            model.clone(),
-                            None,
-                            json_value_text(&item["text"]),
-                        );
-                    }
-                    Some("thinking") => {
-                        let text = item
-                            .get("thinking")
-                            .or_else(|| item.get("text"))
-                            .map(json_value_text)
-                            .unwrap_or_default();
-                        push_turn(
-                            turns,
-                            TranscriptTurnKind::Thinking,
-                            ts,
-                            model.clone(),
-                            None,
-                            text,
-                        );
-                    }
-                    Some("tool_use") => {
-                        let name = item
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        let input = item
-                            .get("input")
-                            .map(|v| {
-                                serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
-                            })
-                            .unwrap_or_default();
-                        let text = if input.is_empty() {
-                            name.clone().unwrap_or_default()
-                        } else {
-                            input
-                        };
-                        push_turn(
-                            turns,
-                            TranscriptTurnKind::ToolCall,
-                            ts,
-                            model.clone(),
-                            name,
-                            text,
-                        );
-                    }
-                    Some("tool_result") => {
-                        let tool_name = item
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        push_turn(
-                            turns,
-                            TranscriptTurnKind::ToolOutput,
-                            ts,
-                            None,
-                            tool_name,
-                            json_value_text(&item["content"]),
-                        );
-                    }
-                    _ => {}
-                }
-            }
+    }
+    match item.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            push_turn(
+                turns,
+                role_kind,
+                ts,
+                model,
+                None,
+                json_value_text(&item["text"]),
+            );
+        }
+        Some("thinking") => {
+            let text = item
+                .get("thinking")
+                .or_else(|| item.get("text"))
+                .map(json_value_text)
+                .unwrap_or_default();
+            push_turn(turns, TranscriptTurnKind::Thinking, ts, model, None, text);
+        }
+        Some("tool_use") => {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let input = item
+                .get("input")
+                .map(|v| serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()))
+                .unwrap_or_default();
+            let text = if input.is_empty() {
+                name.clone().unwrap_or_default()
+            } else {
+                input
+            };
+            push_turn(turns, TranscriptTurnKind::ToolCall, ts, model, name, text);
+        }
+        Some("tool_result") => {
+            let tool_name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            push_turn(
+                turns,
+                TranscriptTurnKind::ToolOutput,
+                ts,
+                model,
+                tool_name,
+                json_value_text(&item["content"]),
+            );
         }
         _ => {}
     }
 }
 
-fn extract_codex_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<TranscriptTurn>) {
-    if line.get("type").and_then(Value::as_str) != Some("response_item") {
-        return;
-    }
-    let Some(payload) = line.get("payload") else {
-        return;
-    };
+fn extract_codex_turns(payload: &Value, ts: Option<i64>, turns: &mut Vec<TranscriptTurn>) {
+    let model = payload["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
     match payload.get("type").and_then(Value::as_str) {
         Some("message") => {
             let kind = match payload.get("role").and_then(Value::as_str) {
@@ -165,7 +141,7 @@ fn extract_codex_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<Transcript
                 turns,
                 kind,
                 ts,
-                None,
+                model,
                 None,
                 json_value_text(&payload["content"]),
             );
@@ -177,7 +153,7 @@ fn extract_codex_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<Transcript
                 .or_else(|| payload.get("text"))
                 .map(json_value_text)
                 .unwrap_or_default();
-            push_turn(turns, TranscriptTurnKind::Thinking, ts, None, None, text);
+            push_turn(turns, TranscriptTurnKind::Thinking, ts, model, None, text);
         }
         Some("function_call") => {
             let name = payload
@@ -191,14 +167,14 @@ fn extract_codex_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<Transcript
             } else {
                 args
             };
-            push_turn(turns, TranscriptTurnKind::ToolCall, ts, None, name, text);
+            push_turn(turns, TranscriptTurnKind::ToolCall, ts, model, name, text);
         }
         Some("function_call_output") => {
             push_turn(
                 turns,
                 TranscriptTurnKind::ToolOutput,
                 ts,
-                None,
+                model,
                 None,
                 json_value_text(&payload["output"]),
             );
@@ -207,47 +183,98 @@ fn extract_codex_turns(line: &Value, ts: Option<i64>, turns: &mut Vec<Transcript
     }
 }
 
-fn collect_antigravity_turns(value: &Value, turns: &mut Vec<TranscriptTurn>) {
-    match value {
-        Value::String(s) => push_turn(
-            turns,
-            TranscriptTurnKind::Reply,
-            None,
-            None,
-            None,
-            s.clone(),
-        ),
-        Value::Array(items) => items
-            .iter()
-            .for_each(|v| collect_antigravity_turns(v, turns)),
-        Value::Object(map) => map
-            .values()
-            .for_each(|v| collect_antigravity_turns(v, turns)),
-        _ => {}
-    }
-}
-
-fn extract_transcript_turns(tool: Tool, raw: &[u8], turns: &mut Vec<TranscriptTurn>) {
-    for line_bytes in raw.split(|b| *b == b'\n') {
-        let Ok(line) = serde_json::from_slice::<Value>(line_bytes) else {
-            continue;
-        };
-        let ts = json_timestamp_us(&line);
+fn extract_transcript_turns(
+    tool: Tool,
+    raw: &[u8],
+    turns: &mut Vec<TranscriptTurn>,
+    mut indexed: impl FnMut(usize, &TranscriptTurn),
+) {
+    let mut ordinal = 0;
+    visit_trace_blocks(tool, raw, |line, item, ts, doc| {
+        let before = turns.len();
         match tool {
-            Tool::ClaudeCode => extract_claude_turns(&line, ts, turns),
-            Tool::Codex => extract_codex_turns(&line, ts, turns),
-            Tool::Antigravity => {
-                if line.get("table").and_then(Value::as_str) == Some("steps")
-                    && let Some(fields) = line.get("fields")
-                {
-                    collect_antigravity_turns(fields, turns);
-                }
-            }
+            Tool::ClaudeCode => extract_claude_turns(line, item, ts, turns),
+            Tool::Codex => extract_codex_turns(item, ts, turns),
+            Tool::Antigravity => push_turn(
+                turns,
+                TranscriptTurnKind::Reply,
+                None,
+                None,
+                None,
+                json_value_text(item),
+            ),
         }
-    }
+        if doc.is_some() {
+            if let Some(turn) = turns.get(before) {
+                indexed(ordinal, turn);
+            }
+            ordinal += 1;
+        }
+    });
 }
 
 impl HubStore {
+    pub fn search_transcript_turns(
+        &self,
+        blobs: &dyn ChunkBlobStore,
+        query: &str,
+        filter: &SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<(TraceHit, usize, Option<String>)>, HubStoreError> {
+        use trace_chunks::dsl as tc;
+        let hits = self.search_traces(query, filter, limit)?;
+        let mut positions = vec![None; hits.len()];
+        let mut sessions = BTreeMap::new();
+        for (rank, hit) in hits.iter().enumerate() {
+            sessions
+                .entry((&hit.machine_id, hit.tool, &hit.session_id))
+                .or_insert_with(BTreeMap::new)
+                .insert((hit.source_hash.as_str(), hit.seq, hit.doc_ordinal), rank);
+        }
+        // shortcut: late hits scan a session prefix once, persist chunk turn counts if this dominates search latency.
+        for ((machine, tool, session), targets) in sessions {
+            let Some((&(last_hash, last_seq, _), _)) = targets.last_key_value() else {
+                continue;
+            };
+            let rows = tc::trace_chunks
+                .filter(tc::machine_id.eq(machine))
+                .filter(tc::tool.eq(tool.as_str()))
+                .filter(tc::session_id.eq(session))
+                .filter(
+                    tc::source_hash.lt(last_hash).or(tc::source_hash
+                        .eq(last_hash)
+                        .and(tc::seq.le(super::to_i64(last_seq)))),
+                )
+                .order((tc::source_hash.asc(), tc::seq.asc()))
+                .select(ChunkRow::as_select())
+                .load(&mut *self.conn()?)?;
+            let mut offset = 0;
+            let mut turns = Vec::new();
+            for chunk in rows {
+                let Ok(raw) = load_chunk_text(blobs, &chunk) else {
+                    continue;
+                };
+                turns.clear();
+                extract_transcript_turns(tool, &raw, &mut turns, |ordinal, turn| {
+                    if let Some(&rank) = targets.get(&(
+                        chunk.source_hash.as_str(),
+                        super::to_u64(chunk.seq),
+                        ordinal,
+                    )) {
+                        positions[rank] = Some((offset + turn.turn_index, turn.model.clone()));
+                    }
+                });
+                offset += turns.len();
+            }
+        }
+        // A missing or corrupt hit chunk has no selectable transcript turn.
+        Ok(hits
+            .into_iter()
+            .zip(positions)
+            .filter_map(|(hit, pos)| pos.map(|(index, model)| (hit, index, model)))
+            .collect())
+    }
+
     pub fn read_session_transcript(
         &self,
         blobs: &dyn ChunkBlobStore,
@@ -280,7 +307,7 @@ impl HubStore {
         let mut skipped_chunks = 0u64;
         for chunk in rows.iter().filter(|c| c.tool == selected_tool_str) {
             match load_chunk_text(blobs, chunk) {
-                Ok(raw) => extract_transcript_turns(selected_tool, &raw, &mut turns),
+                Ok(raw) => extract_transcript_turns(selected_tool, &raw, &mut turns, |_, _| {}),
                 Err(_) => skipped_chunks = skipped_chunks.saturating_add(1),
             }
         }
@@ -299,16 +326,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ranked_hits_resolve_to_session_turns() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{ChunkUpload, LocalFsBlobStore, NewMachine};
+        use tokonomi_core::trace::{compute_source_hash, encode_chunk};
+        let dir = tempfile::tempdir()?;
+        let store = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let machine = "m_AAAAAAAAAAAAAAAAAAAAAA";
+        store.create_machine(&NewMachine {
+            machine_id: machine.into(),
+            hostname: "test".into(),
+            secret_hash: vec![1; 32],
+            created_at_us: 1,
+        })?;
+        let tool = Tool::ClaudeCode;
+        for (session, seq, raw) in [
+            (
+                "one",
+                1,
+                r#"{"type":"assistant","message":{"model":"actual","content":[{"type":"text","text":"repeat"},{"type":"thinking","thinking":"hidden"},{"type":"text","text":"repeat"},{"type":"text","text":"unique"}]}}"#,
+            ),
+            (
+                "two",
+                0,
+                r#"{"type":"user","message":{"content":"repeat in a much longer prompt"}}"#,
+            ),
+            ("one", 0, r#"{"type":"user","message":{"content":"intro"}}"#),
+        ] {
+            let encoded = encode_chunk(raw.as_bytes())?;
+            store.put_trace_chunk(
+                &blobs,
+                &ChunkUpload {
+                    machine_id: machine.into(),
+                    tool,
+                    session_id: session.into(),
+                    source_hash: compute_source_hash(tool, session, None, 1),
+                    seq,
+                    sha256: encoded.sha256,
+                    compressed: encoded.compressed,
+                    parser_version: 1,
+                },
+            )?;
+        }
+        store.index_pending(&blobs, 1)?;
+        let search = |q| store.search_transcript_turns(&blobs, q, &SearchFilter::default(), 200);
+        let hits = search("unique")?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1, 4);
+        assert_eq!(hits[0].2.as_deref(), Some("actual"));
+        let hits = search("repeat")?;
+        assert_eq!(
+            hits.iter()
+                .map(|(h, i, _)| (h.session_id.as_str(), *i))
+                .collect::<Vec<_>>(),
+            [("one", 1), ("one", 3), ("two", 0)]
+        );
+        for (hit, index, model) in hits {
+            let transcript = store
+                .read_session_transcript(&blobs, machine, &hit.session_id, Some(tool))?
+                .ok_or("missing transcript")?;
+            assert_eq!(transcript.turns[index].content, hit.snippet);
+            assert_eq!(transcript.turns[index].model, model);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_leaves_and_unindexed_blocks_keep_document_ordinals() {
+        for (tool, raw, expected) in [
+            (
+                Tool::Antigravity,
+                r#"{"table":"steps","fields":["","target"]}"#,
+                (1, 0),
+            ),
+            (
+                Tool::Codex,
+                concat!(
+                    r#"{"type":"response_item","payload":{"type":"reasoning","summary":"hidden"}}"#,
+                    "\n",
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":["unindexed"]}}"#,
+                    "\n",
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":"target"}}"#
+                ),
+                (0, 2),
+            ),
+        ] {
+            let mut positions = Vec::new();
+            extract_transcript_turns(tool, raw.as_bytes(), &mut Vec::new(), |ordinal, turn| {
+                positions.push((ordinal, turn.turn_index))
+            });
+            assert_eq!(positions, [expected]);
+        }
+    }
+
+    #[test]
     fn transcript_extractor_handles_codex_and_antigravity_formats() {
         let codex_raw = concat!(
             "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:00Z\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"Fix bug\"}]}}\n",
             "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:01Z\",\"payload\":{\"type\":\"reasoning\",\"summary\":[{\"text\":\"Check null\"}]}}\n",
             "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:02Z\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"arguments\":\"ls\"}}\n",
             "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:03Z\",\"payload\":{\"type\":\"function_call_output\",\"output\":\"Cargo.toml\"}}\n",
-            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:04Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Done\"}}\n",
+            "{\"type\":\"response_item\",\"timestamp\":\"2026-12-10T10:00:04Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"model\":\"explicit\",\"content\":\"Done\"}}\n",
         );
         let mut turns = Vec::new();
-        extract_transcript_turns(Tool::Codex, codex_raw.as_bytes(), &mut turns);
+        extract_transcript_turns(Tool::Codex, codex_raw.as_bytes(), &mut turns, |_, _| {});
         assert_eq!(turns.len(), 5);
         assert_eq!(turns[0].kind, TranscriptTurnKind::Prompt);
         assert_eq!(turns[1].kind, TranscriptTurnKind::Thinking);
@@ -316,13 +437,19 @@ mod tests {
         assert_eq!(turns[2].tool_name.as_deref(), Some("shell"));
         assert_eq!(turns[3].kind, TranscriptTurnKind::ToolOutput);
         assert_eq!(turns[4].kind, TranscriptTurnKind::Reply);
+        assert_eq!(turns[4].model.as_deref(), Some("explicit"));
 
         let agy_raw = concat!(
             "{\"table\":\"steps\",\"idx\":1,\"fields\":{\"1\":[\"Antigravity reply\"]}}\n",
             "{\"table\":\"gen_metadata\",\"idx\":1,\"fields\":{\"1\":[\"ignored\"]}}\n",
         );
         let mut agy_turns = Vec::new();
-        extract_transcript_turns(Tool::Antigravity, agy_raw.as_bytes(), &mut agy_turns);
+        extract_transcript_turns(
+            Tool::Antigravity,
+            agy_raw.as_bytes(),
+            &mut agy_turns,
+            |_, _| {},
+        );
         assert_eq!(agy_turns.len(), 1);
         assert_eq!(agy_turns[0].kind, TranscriptTurnKind::Reply);
         assert_eq!(agy_turns[0].content, "Antigravity reply");

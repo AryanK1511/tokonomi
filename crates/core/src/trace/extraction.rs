@@ -43,59 +43,32 @@ fn value_text(value: &Value) -> String {
     }
 }
 
-fn claude_docs(line: &Value, ts: Option<i64>, docs: &mut Vec<TraceDoc>) {
-    let role_kind = match line.get("type").and_then(Value::as_str) {
+fn claude_doc(line: &Value, item: &Value) -> Option<(TraceDocKind, String)> {
+    let role = match line["type"].as_str() {
         Some("user") => TraceDocKind::Prompt,
         Some("assistant") => TraceDocKind::Reply,
-        _ => return,
+        _ => return None,
     };
-    let Some(content) = line.get("message").and_then(|m| m.get("content")) else {
-        return;
-    };
-    let mut push = |kind, text: String| {
-        if !text.is_empty() {
-            docs.push(TraceDoc {
-                kind,
-                timestamp_us: ts,
-                text,
-            });
+    Some(match item["type"].as_str() {
+        Some("text") => (role, value_text(&item["text"])),
+        Some("tool_use") => {
+            let name = item["name"].as_str().unwrap_or("");
+            let input = item.get("input").map(Value::to_string).unwrap_or_default();
+            (TraceDocKind::ToolCall, format!("{name} {input}"))
         }
-    };
-    match content {
-        Value::String(s) => push(role_kind, s.clone()),
-        Value::Array(items) => {
-            for item in items {
-                match item.get("type").and_then(Value::as_str) {
-                    Some("text") => push(role_kind, value_text(&item["text"])),
-                    Some("tool_use") => {
-                        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-                        let input = item.get("input").map(Value::to_string).unwrap_or_default();
-                        push(TraceDocKind::ToolCall, format!("{name} {input}"));
-                    }
-                    Some("tool_result") => {
-                        push(TraceDocKind::ToolOutput, value_text(&item["content"]));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
-    }
+        Some("tool_result") => (TraceDocKind::ToolOutput, value_text(&item["content"])),
+        _ if line["message"]["content"].is_string() => (role, item.as_str()?.to_owned()),
+        _ => return None,
+    })
 }
 
-fn codex_docs(line: &Value, ts: Option<i64>, docs: &mut Vec<TraceDoc>) {
-    if line.get("type").and_then(Value::as_str) != Some("response_item") {
-        return;
-    }
-    let Some(payload) = line.get("payload") else {
-        return;
-    };
+fn codex_doc(payload: &Value) -> Option<(TraceDocKind, String)> {
     let doc = match payload.get("type").and_then(Value::as_str) {
         Some("message") => {
             let kind = match payload.get("role").and_then(Value::as_str) {
                 Some("user") => TraceDocKind::Prompt,
                 Some("assistant") => TraceDocKind::Reply,
-                _ => return,
+                _ => return None,
             };
             (kind, value_text(&payload["content"]))
         }
@@ -105,47 +78,108 @@ fn codex_docs(line: &Value, ts: Option<i64>, docs: &mut Vec<TraceDoc>) {
             (TraceDocKind::ToolCall, format!("{name} {args}"))
         }
         Some("function_call_output") => (TraceDocKind::ToolOutput, value_text(&payload["output"])),
-        _ => return,
+        _ => return None,
     };
-    if !doc.1.is_empty() {
-        docs.push(TraceDoc {
-            kind: doc.0,
-            timestamp_us: ts,
-            text: doc.1,
-        });
+    Some(doc)
+}
+
+fn visit_strings(value: &Value, visit: &mut impl FnMut(&Value)) {
+    match value {
+        Value::String(_) => visit(value),
+        Value::Array(items) => items.iter().for_each(|v| visit_strings(v, visit)),
+        Value::Object(map) => map.values().for_each(|v| visit_strings(v, visit)),
+        _ => {}
     }
 }
 
-fn collect_strings(value: &Value, docs: &mut Vec<TraceDoc>) {
-    match value {
-        Value::String(s) => docs.push(TraceDoc {
-            kind: TraceDocKind::Reply,
-            timestamp_us: None,
-            text: s.clone(),
-        }),
-        Value::Array(items) => items.iter().for_each(|v| collect_strings(v, docs)),
-        Value::Object(map) => map.values().for_each(|v| collect_strings(v, docs)),
-        _ => {}
+/// Visit transcript blocks in source order. Only Some documents consume an FTS ordinal.
+pub fn visit_trace_blocks(
+    tool: Tool,
+    jsonl: &[u8],
+    mut visit: impl FnMut(&Value, &Value, Option<i64>, Option<TraceDoc>),
+) {
+    for raw in jsonl.split(|b| *b == b'\n') {
+        let Ok(line) = serde_json::from_slice::<Value>(raw) else {
+            continue;
+        };
+        let ts = (tool != Tool::Antigravity)
+            .then(|| timestamp_us(&line))
+            .flatten();
+        let mut emit = |block: &Value, doc: Option<(TraceDocKind, String)>| {
+            let doc = doc
+                .filter(|(_, text)| !text.is_empty() || tool == Tool::Antigravity)
+                .map(|(kind, text)| TraceDoc {
+                    kind,
+                    text,
+                    timestamp_us: ts,
+                });
+            visit(&line, block, ts, doc);
+        };
+        match tool {
+            Tool::ClaudeCode => match &line["message"]["content"] {
+                Value::Array(items) => {
+                    for item in items {
+                        emit(item, claude_doc(&line, item));
+                    }
+                }
+                item @ Value::String(_) => emit(item, claude_doc(&line, item)),
+                _ => {}
+            },
+            Tool::Codex if line["type"] == "response_item" => {
+                let payload = &line["payload"];
+                emit(payload, codex_doc(payload));
+            }
+            Tool::Antigravity if line["table"] == "steps" => {
+                visit_strings(&line["fields"], &mut |item| {
+                    emit(item, Some((TraceDocKind::Reply, value_text(item))));
+                });
+            }
+            _ => {}
+        }
     }
 }
 
 pub fn extract_trace_docs(tool: Tool, jsonl: &[u8]) -> Vec<TraceDoc> {
     let mut docs = Vec::new();
-    for raw in jsonl.split(|b| *b == b'\n') {
-        let Ok(line) = serde_json::from_slice::<Value>(raw) else {
-            continue;
-        };
-        match tool {
-            Tool::ClaudeCode => claude_docs(&line, timestamp_us(&line), &mut docs),
-            Tool::Codex => codex_docs(&line, timestamp_us(&line), &mut docs),
-            Tool::Antigravity => {
-                if line.get("table").and_then(Value::as_str) == Some("steps")
-                    && let Some(fields) = line.get("fields")
-                {
-                    collect_strings(fields, &mut docs);
-                }
-            }
-        }
-    }
+    visit_trace_blocks(tool, jsonl, |_, _, _, doc| docs.extend(doc));
     docs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-STOR-32
+    #[test]
+    fn claude_indexes_standalone_strings_but_only_typed_blocks_in_arrays() {
+        let raw = br#"{"type":"user","message":{"content":"prompt"}}
+{"type":"assistant","message":{"content":["bare",{"type":"thinking","thinking":"hidden"},{"type":"text","text":"reply"}]}}"#;
+        let docs = extract_trace_docs(Tool::ClaudeCode, raw);
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].text, "prompt");
+        assert_eq!(docs[1].text, "reply");
+    }
+
+    // Covers: R-STOR-32
+    #[test]
+    fn only_antigravity_keeps_empty_strings_in_document_order() {
+        let raw = br#"{"type":"user","message":{"content":""}}"#;
+        assert!(extract_trace_docs(Tool::ClaudeCode, raw).is_empty());
+        let raw = br#"{"table":"steps","fields":["","later"]}"#;
+        let docs = extract_trace_docs(Tool::Antigravity, raw);
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].text, "");
+        assert_eq!(docs[1].text, "later");
+    }
+
+    // Covers: R-STOR-32
+    #[test]
+    fn codex_ignores_message_payloads_outside_response_items() {
+        let raw =
+            br#"{"type":"event_msg","payload":{"type":"message","role":"user","content":"ignored"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"indexed"}}"#;
+        let docs = extract_trace_docs(Tool::Codex, raw);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].text, "indexed");
+    }
 }

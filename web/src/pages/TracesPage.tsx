@@ -153,6 +153,7 @@ function VirtualizedTranscript({
           return (
             <div key={turn.turn_index} data-index={vItem.index}>
               <Collapsible.Root
+                aria-current={isHighlighted ? "true" : undefined}
                 open={isOpen}
                 onOpenChange={() => toggleTurn(turn.turn_index)}
                 className={cn(

@@ -7,6 +7,7 @@ use crate::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
 const SEARCH_SQL: &str = "
 SELECT trace_fts.machine_id AS machine_id, trace_fts.tool AS tool, trace_fts.session_id AS session_id,
     trace_fts.source_hash AS source_hash, trace_fts.seq AS seq, trace_fts.kind AS kind, trace_fts.timestamp_us AS timestamp_us,
+    trace_fts.doc_ordinal AS doc_ordinal,
     snippet(trace_fts, 0, '', '', '...', 32) AS snippet
 FROM trace_fts
 LEFT JOIN sessions s
@@ -23,6 +24,8 @@ LIMIT ?8";
 
 #[derive(QueryableByName)]
 struct HitRow {
+    #[diesel(sql_type = BigInt)]
+    doc_ordinal: i64,
     #[diesel(sql_type = Text)]
     machine_id: String,
     #[diesel(sql_type = Text)]
@@ -74,6 +77,8 @@ impl HubStore {
         rows.into_iter()
             .map(|r| {
                 Ok(TraceHit {
+                    doc_ordinal: usize::try_from(r.doc_ordinal)
+                        .map_err(|e| HubStoreError::Database(e.to_string()))?,
                     tool: parse_tool(&r.tool)?,
                     kind: serde_json::from_value(serde_json::Value::String(r.kind))
                         .map_err(|e| HubStoreError::Database(e.to_string()))?,
