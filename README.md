@@ -2,12 +2,21 @@
 
 ## Setting up your local development environment
 
-### Prerequisites
+### Start the Hub
 
-- [rustup](https://rustup.rs/) manages Rust and Cargo. This repo's [toolchain file](rust-toolchain.toml) selects stable Rust and includes rustfmt and Clippy.
-- [Cargo Nextest](https://nexte.st/docs/installation/pre-built-binaries/) is the test runner used by the verification script. With Homebrew, install it using `brew install cargo-nextest`.
-- Node.js and pnpm 12.28.0 are used for the web UI.
-- Install `just` with `brew install just` to use the development shortcuts.
+Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0 and [just](https://just.systems/). On macOS with Homebrew, you can install the web tools and task runner with `brew install node pnpm just`. The repo pins the Rust toolchain and pnpm version.
+
+From the repository root, run `just dev`. Once Cargo starts the Hub, open [http://127.0.0.1:7742](http://127.0.0.1:7742). Press `Ctrl+C` to stop it.
+
+This installs web dependencies, builds the UI, and starts `tokonomi hub serve`. The Hub scans and watches local logs by default, including trace capture. You don't need a separate Agent on this machine. Use `just dev --no-scan` to serve existing data without collecting more, or `just hub-scratch` to try the UI with an empty temporary store.
+
+### Edit and reload
+
+- **Frontend** — Keep the Hub running and run `just web-dev` in a second terminal. Open [http://localhost:5173](http://localhost:5173) for live reload. Vite proxies API requests to the Hub on port 7742.
+- **Rust** — Stop the Hub and run `just hub serve` to rebuild Rust and reuse the built UI. Run `just dev` again to include frontend changes.
+- **Settings** — The Hub creates `~/.config/tokonomi/config.json` and uses `~/.local/share/tokonomi/tokonomi.sqlite` by default. Changes to sources, watcher settings and capture policy apply on the next scan. Restart the Hub after changing `db_path` or `hub.local_collection`. Command-line flags take precedence.
+
+For a background service, use `tokonomi hub install-service` with optional `--no-scan`. Stop the foreground Hub first so the service can use the same port. Only a standalone Agent syncs to a remote Hub.
 
 ### Development shortcuts
 
@@ -19,7 +28,7 @@ Run `just` from the repo root to list the recipes.
 | `just agent --once` | Run one collection pass. Omit `--once` to keep watching. |
 | `just hub serve` | Start the Hub and collect local logs. Add `--no-scan` to serve existing data only. |
 | `just hub-scratch` | Start an empty Hub. Its temporary database and config are removed when it stops. |
-| `just web-install` then `just web-dev` | Install web dependencies and start Vite in a second terminal. |
+| `just web-dev` | Start Vite with live reload in a second terminal. |
 | `just build-hub` | Build the web UI and package it into the Rust build. |
 | `just test`, `just web-test`, `just verify` | Run the Rust tests, web tests, or Rust verification gate. |
 | `just migrate` | Apply the app's local-store migrations without scanning tool logs. |
@@ -63,46 +72,15 @@ After a Rust edit, rebuild before running the executable again, or use `cargo ru
 
 ### Run the tests
 
-From the repository root, run all Rust tests with Nextest:
+Run these checks from the repo root. Both `just verify` and `just test` use a temporary home so Rust tests cannot read your personal Tokonomi config.
 
 ```sh
-cargo nextest run --workspace
+just verify
+just web-test
+pnpm -C web typecheck
 ```
 
-Use `cargo nextest run -p tokonomi-store` to run just the Tokonomi Store tests. You can also use Rust's built-in runner with `cargo test --workspace` or `cargo test -p tokonomi-store`.
-
-Run the full Rust verification gate before submitting a change:
-
-```sh
-scripts/hooks/verify.sh
-```
-
-The gate checks formatting, runs Clippy and the Rust tests, and verifies links between spec requirements and tests. It uses `cargo test` when Nextest is unavailable.
-
-### Run the dashboard locally
-
-In one terminal at the repository root, start the Hub with a scratch database and config:
-
-```sh
-hub_dev_dir=$(mktemp -d)
-cargo run -p tokonomi-cli -- hub serve --no-scan --db "$hub_dev_dir/tokonomi.sqlite" --config "$hub_dev_dir/config.json"
-```
-
-To serve the dashboard over your own machine's data instead, run `cargo run -p tokonomi-cli -- hub serve`. The Hub watches local logs by default, so you can run it without a separate Agent. Set `hub.local_collection` to `false` in config.json or pass `--no-scan` to disable collection. For a background service, use `tokonomi hub install-service` with the same optional flag. Only a standalone Agent syncs to a remote Hub.
-
-The Hub reads `~/.local/share/tokonomi/tokonomi.sqlite` and `~/.config/tokonomi/config.json`, the same store and config that `local` and `agent run` write to. A store created before the unified Tokonomi Store schema is refused; move it aside and Tokonomi creates a new one. Pass `--db` and `--config` to use other paths.
-
-In a second terminal at the repository root, start Vite:
-
-```sh
-cd web
-pnpm install --frozen-lockfile
-pnpm run dev
-```
-
-Open [http://localhost:5173](http://localhost:5173). Keep both terminals running. Vite serves the dashboard and forwards API requests to the Hub on port 7742. Frontend edits reload in Vite. After a Rust server edit, stop the Hub with `Ctrl+C` and rerun the Hub command in the first terminal.
-
-From `web/`, run `pnpm test` for the web test suite. To embed the dashboard in the Hub binary, run `pnpm run build` in `web/`, then run `cargo build -p tokonomi-cli` from the repository root.
+The Rust gate checks formatting, Clippy, tests and spec links. It uses Cargo Nextest when installed (`brew install cargo-nextest`) and falls back to `cargo test`. `just web-test` installs the web dependencies before running the tests.
 
 ## License
 

@@ -3,6 +3,11 @@ set positional-arguments
 default:
     @just --list
 
+# Build the UI and start the Hub with local collection. Pass --no-scan to opt out.
+dev *args: web-build
+    @echo "Default Hub URL: http://127.0.0.1:7742  (Ctrl+C to stop)"
+    cargo run -p tokonomi-cli -- hub serve "$@"
+
 cli *args:
     cargo run -p tokonomi-cli -- "$@"
 
@@ -15,7 +20,8 @@ agent *args:
 hub *args:
     cargo run -p tokonomi-cli -- hub "$@"
 
-hub-scratch:
+# Run an empty Hub with a temporary config and database, without scanning local logs.
+hub-scratch: web-build
     #!/usr/bin/env bash
     set -euo pipefail
     scratch=$(mktemp -d)
@@ -34,25 +40,33 @@ fmt:
     cargo fmt --all
 
 test *args:
-    cargo nextest run --workspace "$@"
+    @just _test-home cargo nextest run --workspace "$@"
 
 verify:
-    scripts/hooks/verify.sh
+    @just _test-home scripts/hooks/verify.sh
+
+_test-home +command:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+    test_home=$(mktemp -d)
+    trap 'rm -rf -- "$test_home"' EXIT
+    HOME="$test_home" "$@"
 
 [working-directory('web')]
 web-install:
     pnpm install --frozen-lockfile
 
 [working-directory('web')]
-web-dev:
+web-dev: web-install
     pnpm run dev
 
 [working-directory('web')]
-web-test:
+web-test: web-install
     pnpm test
 
 [working-directory('web')]
-web-build:
+web-build: web-install
     pnpm run build
 
 migrate *args:
