@@ -47,6 +47,13 @@ static BUILTIN_LAYERS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         .collect()
 });
 
+pub fn contains_secret(input: &str) -> bool {
+    TOKONOMI_SECRET
+        .as_ref()
+        .is_some_and(|re| re.is_match(input))
+        || BUILTIN_LAYERS.iter().any(|(re, _)| re.is_match(input))
+}
+
 pub fn redact_with_policy(input: &str, policy: &RedactionPolicy) -> String {
     let mut out = redact_secrets(input);
     if !policy.enabled {

@@ -12,7 +12,8 @@ import {
 import { useEffect, useState } from "react";
 import {
   ConfigConflictError,
-  getConfig,
+  formatConfigJson,
+  parseConfigJson,
   type HubConfigResponse,
   type HubSettings,
   type HubSubscription,
@@ -20,7 +21,10 @@ import {
   useConfigQuery,
   useSaveConfigMutation,
 } from "@/api/hub/config";
-import type { ToolId } from "@/api/hub/types";
+import { useCatalog } from "@/components/integrations/Catalog";
+import { ToolAllowlist } from "@/components/integrations/ToolAllowlist";
+import { ModelPricing } from "@/components/integrations/ModelPricing";
+import { Link } from "react-router-dom";
 import {
   Button,
   HubUnavailableBanner,
@@ -34,8 +38,7 @@ import {
   TabsTrigger,
   ToolBadge,
 } from "@/components/ui/primitives";
-import { ALL_TOOLS, TOOL_META } from "@/lib/format";
-import { BUNDLED_PLAN_CATALOG, providerForTool } from "@/lib/plans";
+import { plansForProvider } from "@/lib/plans";
 
 function StringListEditor({
   label,
@@ -104,9 +107,8 @@ function StringListEditor({
 
 function getProviderSubscription(
   subscriptions: HubSubscription[],
-  tool: ToolId,
+  provider: string,
 ): HubSubscription {
-  const provider = providerForTool(tool);
   return (
     subscriptions.find((s) => s.provider === provider) ?? {
       provider,
@@ -117,22 +119,18 @@ function getProviderSubscription(
 
 function upsertProviderSubscription(
   subscriptions: HubSubscription[],
-  tool: ToolId,
+  provider: string,
   patch: Partial<Pick<HubSubscription, "plan" | "custom_monthly_usd">>,
 ): HubSubscription[] {
-  const provider = providerForTool(tool);
   const existingIdx = subscriptions.findIndex((s) => s.provider === provider);
-  const base =
-    existingIdx >= 0
-      ? { ...subscriptions[existingIdx] }
-      : { provider, plan: "free" };
+  const base = existingIdx >= 0 ? { ...subscriptions[existingIdx] } : { provider, plan: "free" };
   const updated: HubSubscription = {
     provider,
     plan: patch.plan ?? base.plan,
   };
   const customUsd =
     "custom_monthly_usd" in patch ? patch.custom_monthly_usd : base.custom_monthly_usd;
-  if (customUsd !== undefined && Number.isFinite(customUsd)) {
+  if (customUsd != null) {
     updated.custom_monthly_usd = customUsd;
   }
   const next = [...subscriptions];
@@ -144,7 +142,33 @@ function upsertProviderSubscription(
   return next;
 }
 
+function editableConfig(raw: TokonomiConfig): TokonomiConfig {
+  const config = structuredClone(raw);
+  const logging = config.hub?.logging;
+  return {
+    ...config,
+    subscriptions: config.subscriptions ?? [],
+    hub: {
+      ...config.hub,
+      server: config.hub?.server ?? { url: "http://127.0.0.1:7742" },
+      machines: config.hub?.machines ?? {},
+      logging: {
+        ...logging,
+        traces: logging?.traces ?? true,
+        exclude_projects: logging?.exclude_projects ?? [],
+        exclude_trace_projects: logging?.exclude_trace_projects ?? [],
+        redaction: {
+          enabled: logging?.redaction?.enabled ?? true,
+          extra_patterns: logging?.redaction?.extra_patterns ?? [],
+        },
+      },
+    },
+  };
+}
+
 export function SettingsPage() {
+  const catalog = useCatalog();
+  const defaultTools = catalog.tools.filter((t) => t.built_in).map((t) => t.id);
   const [activeTab, setActiveTab] = useState("structured");
   const [draft, setDraft] = useState<TokonomiConfig | null>(null);
   const [rawText, setRawText] = useState("");
@@ -164,7 +188,7 @@ export function SettingsPage() {
     const remote = configQuery.data;
     if (!remote) return;
     if (!isDirty) {
-      setDraft(structuredClone(remote.config));
+      setDraft(editableConfig(remote.config));
       setRawText(remote.raw_json);
       setLoadedEtag(remote.etag);
       setRawError(null);
@@ -173,7 +197,7 @@ export function SettingsPage() {
 
   const saveMutation = useSaveConfigMutation({
     onSuccess: (res) => {
-      setDraft(structuredClone(res.config));
+      setDraft(editableConfig(res.config));
       setRawText(res.raw_json);
       setLoadedEtag(res.etag);
       setIsDirty(false);
@@ -193,7 +217,7 @@ export function SettingsPage() {
     setDraft((prev) => {
       if (!prev) return prev;
       const next = updater(structuredClone(prev));
-      setRawText(JSON.stringify(next, null, 2));
+      setRawText(formatConfigJson(next));
       setRawError(null);
       setIsDirty(true);
       return next;
@@ -207,8 +231,8 @@ export function SettingsPage() {
     setRawText(value);
     setIsDirty(true);
     try {
-      const parsed = JSON.parse(value) as TokonomiConfig;
-      setDraft(parsed);
+      const parsed = parseConfigJson(value);
+      setDraft(editableConfig(parsed));
       setRawError(null);
     } catch (e) {
       setRawError((e as Error).message);
@@ -216,14 +240,10 @@ export function SettingsPage() {
   };
 
   const handleSave = async (overrideEtag?: string) => {
-    let targetEtag = overrideEtag ?? loadedEtag;
-    if (overrideEtag === undefined && conflict && !conflict.latest) {
-      const latest = await getConfig();
-      targetEtag = latest.etag;
-    }
+    const targetEtag = overrideEtag ?? loadedEtag;
     if (activeTab === "raw") {
       try {
-        const parsed = JSON.parse(rawText) as TokonomiConfig;
+        const parsed = parseConfigJson(rawText);
         setRawError(null);
         saveMutation.mutate({
           nextConfig: parsed,
@@ -242,7 +262,8 @@ export function SettingsPage() {
   };
 
   const handleOverwriteRemote = async () => {
-    const etag = conflict?.latest?.etag ?? (await getConfig()).etag;
+    const etag = conflict?.latest?.etag ?? (await configQuery.refetch()).data?.etag;
+    if (!etag) return;
     await handleSave(etag);
   };
 
@@ -251,7 +272,7 @@ export function SettingsPage() {
     setIsDirty(false);
     const refreshed = await configQuery.refetch();
     if (refreshed.data) {
-      setDraft(structuredClone(refreshed.data.config));
+      setDraft(editableConfig(refreshed.data.config));
       setRawText(refreshed.data.raw_json);
       setLoadedEtag(refreshed.data.etag);
       setRawError(null);
@@ -281,11 +302,11 @@ export function SettingsPage() {
         title="Settings"
         subtitle={
           remote
-            ? `Live-synced config.json · ETag ${loadedEtag}`
+            ? `Live-synced config.json · ETag ${loadedEtag.replaceAll('"', "").slice(0, 12)}`
             : "Live-synced config.json editor with ETag optimistic locking"
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {isDirty && (
               <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
                 Unsaved changes
@@ -297,11 +318,7 @@ export function SettingsPage() {
                 Saved
               </span>
             )}
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleReloadRemote()}
-            >
+            <Button variant="secondary" size="sm" onClick={() => void handleReloadRemote()}>
               <RefreshCw className="h-3.5 w-3.5" />
               Reload
             </Button>
@@ -318,6 +335,15 @@ export function SettingsPage() {
         }
       />
 
+      {saveMutation.error && !(saveMutation.error instanceof ConfigConflictError) && (
+        <p
+          role="alert"
+          className="break-words rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-[var(--status-err)]"
+        >
+          Could not save settings. {saveMutation.error.message}
+        </p>
+      )}
+
       {remote?.error && (
         <div
           role="alert"
@@ -330,20 +356,14 @@ export function SettingsPage() {
               <div className="font-semibold text-rose-300">
                 External config.json contains invalid JSON
               </div>
-              <p className="mt-1 font-mono text-[11px] text-rose-200/90">
-                {remote.error}
-              </p>
+              <p className="mt-1 font-mono text-[11px] text-rose-200/90">{remote.error}</p>
               <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Tokonomi preserved the broken file on disk without overwriting it. Inspect and fix
                 it in the Raw JSON tab or repair it locally and reload.
               </p>
             </div>
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setActiveTab("raw")}
-          >
+          <Button variant="secondary" size="sm" onClick={() => setActiveTab("raw")}>
             Inspect Raw JSON
           </Button>
         </div>
@@ -363,27 +383,19 @@ export function SettingsPage() {
               </div>
               <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Your local edits were kept intact. Remote ETag is now{" "}
-                <code className="font-mono text-[var(--text-primary)]">
+                <code className="break-all font-mono text-[var(--text-primary)]">
                   {conflict.latest?.etag ?? "updated"}
                 </code>{" "}
-                (loaded <code className="font-mono">{loadedEtag}</code>). Choose whether to reload
-                remote values or force-save your current draft.
+                (loaded <code className="break-all font-mono">{loadedEtag}</code>). Choose whether
+                to reload remote values or force-save your current draft.
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleReloadRemote()}
-            >
+            <Button variant="secondary" size="sm" onClick={() => void handleReloadRemote()}>
               Reload Remote
             </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => void handleOverwriteRemote()}
-            >
+            <Button variant="danger" size="sm" onClick={() => void handleOverwriteRemote()}>
               Overwrite Remote
             </Button>
           </div>
@@ -441,10 +453,17 @@ export function SettingsPage() {
                 Select your flat-rate plans or set a custom monthly USD override for exact ROI math.
               </p>
 
+              <Link
+                className="mt-2 inline-block text-xs font-medium underline underline-offset-4"
+                to="/integrations?tab=accounts"
+              >
+                Manage billing accounts and historical prices
+              </Link>
               <div className="mt-3.5 grid grid-cols-1 gap-3 lg:grid-cols-3">
-                {ALL_TOOLS.map((tool) => {
-                  const sub = getProviderSubscription(draft.subscriptions, tool);
-                  const plans = BUNDLED_PLAN_CATALOG[tool];
+                {catalog.tools.map(({ id: tool, subscription_provider: provider }) => {
+                  if (!provider) return null;
+                  const sub = getProviderSubscription(draft.subscriptions, provider);
+                  const plans = plansForProvider(catalog.plans, provider);
                   return (
                     <div
                       key={tool}
@@ -453,7 +472,7 @@ export function SettingsPage() {
                       <div className="flex items-center justify-between">
                         <ToolBadge tool={tool} />
                         <span className="text-[11px] text-[var(--text-muted)]">
-                          {TOOL_META[tool].provider}
+                          {catalog.byId.get(provider)?.name ?? provider}
                         </span>
                       </div>
 
@@ -470,11 +489,9 @@ export function SettingsPage() {
                           onChange={(e) =>
                             updateDraft((c) => ({
                               ...c,
-                              subscriptions: upsertProviderSubscription(
-                                c.subscriptions,
-                                tool,
-                                { plan: e.target.value },
-                              ),
+                              subscriptions: upsertProviderSubscription(c.subscriptions, provider, {
+                                plan: e.target.value,
+                              }),
                             }))
                           }
                           className="h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 text-xs text-[var(--text-primary)]"
@@ -499,20 +516,15 @@ export function SettingsPage() {
                           id={`custom-usd-${tool}`}
                           type="number"
                           min={0}
-                          step={1}
+                          step="any"
                           value={sub.custom_monthly_usd ?? ""}
                           onChange={(e) => {
                             const val = e.target.value.trim();
                             updateDraft((c) => ({
                               ...c,
-                              subscriptions: upsertProviderSubscription(
-                                c.subscriptions,
-                                tool,
-                                {
-                                  custom_monthly_usd:
-                                    val === "" ? undefined : Number(val),
-                                },
-                              ),
+                              subscriptions: upsertProviderSubscription(c.subscriptions, provider, {
+                                custom_monthly_usd: val === "" ? undefined : val,
+                              }),
                             }));
                           }}
                           placeholder="Use plan default"
@@ -524,6 +536,8 @@ export function SettingsPage() {
                 })}
               </div>
             </Panel>
+
+            <ModelPricing config={draft} onChange={updateDraft} />
 
             <Panel className="space-y-4 p-4">
               <div>
@@ -554,40 +568,16 @@ export function SettingsPage() {
                 />
               </div>
 
-              <div className="space-y-2">
-                <div className="text-xs font-medium">Enabled Tools</div>
-                <div className="flex flex-wrap gap-2">
-                  {ALL_TOOLS.map((tool) => {
-                    const enabled = draft.hub.logging.tools.includes(tool);
-                    return (
-                      <label
-                        key={tool}
-                        className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={enabled}
-                          onChange={(e) =>
-                            updateHub((c) => {
-                              const set = new Set<ToolId>(c.logging.tools);
-                              if (e.target.checked) set.add(tool);
-                              else set.delete(tool);
-                              return {
-                                ...c,
-                                logging: {
-                                  ...c.logging,
-                                  tools: Array.from(set),
-                                },
-                              };
-                            })
-                          }
-                        />
-                        <span>{TOOL_META[tool].label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
+              <ToolAllowlist
+                value={draft.hub.logging.tools}
+                inherited={defaultTools}
+                onChange={(tools) =>
+                  updateHub((c) => ({
+                    ...c,
+                    logging: { ...c.logging, tools },
+                  }))
+                }
+              />
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <StringListEditor
@@ -754,6 +744,23 @@ export function SettingsPage() {
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
+                      <ToolAllowlist
+                        machine={machineId}
+                        inherited={draft.hub.logging.tools ?? defaultTools}
+                        value={entry.logging?.tools}
+                        onChange={(tools) =>
+                          updateHub((c) => ({
+                            ...c,
+                            machines: {
+                              ...c.machines,
+                              [machineId]: {
+                                ...c.machines[machineId],
+                                logging: { ...c.machines[machineId].logging, tools },
+                              },
+                            },
+                          }))
+                        }
+                      />
                     </div>
                   ))}
                 </div>
@@ -775,7 +782,7 @@ export function SettingsPage() {
                   size="sm"
                   onClick={() => {
                     try {
-                      const formatted = JSON.stringify(JSON.parse(rawText), null, 2);
+                      const formatted = formatConfigJson(parseConfigJson(rawText));
                       setRawText(formatted);
                       setRawError(null);
                     } catch (e) {
@@ -805,7 +812,6 @@ export function SettingsPage() {
           </TabsContent>
         </Tabs>
       )}
-
     </div>
   );
 }

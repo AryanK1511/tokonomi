@@ -2,7 +2,6 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { ToolId } from "@/api/hub/types";
-import { TOOL_META } from "@/lib/format";
 
 // World-space centers of the gold, silver and bronze platforms in podium.glb.
 const positions = [
@@ -11,7 +10,7 @@ const positions = [
   new THREE.Vector3(4.39, 0.68, 0),
 ];
 
-function robot(body: THREE.Object3D) {
+function robot(body: THREE.Object3D, variant: number) {
   const part = (name: string) => body.getObjectByName(body.name + "_" + name)!;
   const head = part("head");
   const left = part("left");
@@ -19,13 +18,26 @@ function robot(body: THREE.Object3D) {
   const eyes = head.children
     .filter((obj) => obj.name.startsWith(body.name + "_eye_"))
     .map((eye) => ({ eye, height: eye.scale.y }));
-  const phase = body.name === "claude_code" ? 0 : body.name === "codex" ? 2 : 4;
+  const phase = variant * 2;
+  const accents: { material: THREE.MeshStandardMaterial; original: THREE.Color }[] = [];
+  body.traverse((part) => {
+    if (!(part instanceof THREE.Mesh) || !(part.material instanceof THREE.MeshStandardMaterial)) return;
+    const tone = part.material.color.getHSL({ h: 0, s: 0, l: 0 });
+    if (tone.s < 0.44 || tone.l < 0.08) return;
+    const material = part.material.clone();
+    accents.push({ material, original: material.color.clone() });
+    part.material = material;
+  });
   const from = new THREE.Vector3();
   let slot = -1;
   let progress = 1;
   return {
     body,
-    move(rank: number, animate: boolean) {
+    move(rank: number, animate: boolean, tint?: string) {
+      for (const { material, original } of accents) {
+        if (tint) material.color.set(tint);
+        else material.color.copy(original);
+      }
       if (rank === slot) return;
       body.visible = rank >= 0;
       from.copy(body.position);
@@ -53,10 +65,10 @@ function robot(body: THREE.Object3D) {
       body.rotation.z = 0.035 * sway;
       left.rotation.z = 0.16 * sway;
       right.rotation.z = -0.16 * sway;
-      if (body.name === "claude_code") {
+      if (variant === 1) {
         left.rotation.z += 0.24 * wave;
         right.rotation.z -= 0.24 * wave;
-      } else if (body.name === "codex") {
+      } else if (variant === 2) {
         left.rotation.z = 0.38 * wave * Math.sin(9 * t);
       } else {
         right.rotation.z = 0.23 * Math.sin(t * 2.2);
@@ -75,13 +87,12 @@ export async function createPodium(canvas: HTMLCanvasElement) {
   const { scene: models } = await new GLTFLoader().loadAsync(url.href);
   const scene = new THREE.Scene();
   scene.add(models);
-  const robots = new Map<ToolId, ReturnType<typeof robot>>();
-  for (const tool of Object.keys(TOOL_META) as ToolId[]) {
-    const body = models.getObjectByName(tool);
-    if (!body) continue;
-    body.visible = false;
-    robots.set(tool, robot(body));
-  }
+  const robots = models.children
+    .filter((body) => body.getObjectByName(body.name + "_head"))
+    .map((body, index) => {
+      body.visible = false;
+      return robot(body, index);
+    });
   const slots = positions.map(({ x }, i) => {
     const base = models.getObjectByName("Base" + (i + 1))!;
     const medal = models.getObjectByName("Medal" + (i + 1))!;
@@ -116,7 +127,7 @@ export async function createPodium(canvas: HTMLCanvasElement) {
   let last = 0;
   function draw(delta: number) {
     elapsed += delta;
-    for (const bot of robots.values()) bot.draw(elapsed, playing ? delta : 1);
+    for (const bot of robots) bot.draw(elapsed, playing ? delta : 1);
     renderer.render(scene, camera);
   }
   function frame(now: number) {
@@ -140,11 +151,18 @@ export async function createPodium(canvas: HTMLCanvasElement) {
   visibility.observe(canvas);
 
   return {
-    update(tools: ToolId[], animate: boolean) {
+    update(tools: { id: ToolId; color: string }[], animate: boolean) {
       playing = animate;
-      for (const [id, bot] of robots) bot.move(tools.indexOf(id), playing);
+      // Keep matching models in their original colors. Reuse spare models for other leaders.
+      const spare = robots.filter((bot) => !tools.some((t) => t.id === bot.body.name));
+      const leaders = tools.map(({ id }) => robots.find((bot) => bot.body.name === id) ?? spare.shift());
+      for (const bot of robots) {
+        const rank = leaders.indexOf(bot);
+        const tool = tools[rank];
+        bot.move(rank, playing, tool?.id === bot.body.name ? undefined : tool?.color);
+      }
       slots.forEach(({ base, medal }, rank) => {
-        const body = robots.get(tools[rank])?.body;
+        const body = leaders[rank]?.body;
         base.visible = medal.visible = !!body;
         if (body && medal.parent !== body) body.add(medal);
       });

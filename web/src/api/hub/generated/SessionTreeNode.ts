@@ -2,4 +2,4 @@
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolId } from "./ToolId";
 
-export type SessionTreeNode = { session_id: string, subagent_id: string | null, label: string, tool: ToolId, model: string, is_subagent: boolean, started_at: string, duration_ms: number, tokens: TokenCounts, cost_nanodollars: number, event_count: number, children: Array<SessionTreeNode>, };
+export type SessionTreeNode = { session_id: string, subagent_id: string | null, label: string, tool: ToolId, model: string, is_subagent: boolean, started_at: string, duration_ms: number, tokens: TokenCounts, cost_nanodollars: number | bigint, event_count: number, unpriced_events: number, children: Array<SessionTreeNode>, };

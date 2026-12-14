@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use tokonomi_core::config::{
+use tokonomi_core::model::Tool;
+use tokonomi_core::redact::redact_trace_bytes;
+use tokonomi_integrations::config::{
     CapturePolicy, CollectionPolicy, RedactionPolicy, SyncPolicy, default_tokonomi_config_json,
     parse_tokonomi_config, resolve_effective_sync_filter,
 };
-use tokonomi_core::model::Tool;
-use tokonomi_core::redact::redact_trace_bytes;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -19,7 +19,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert!(empty_parsed.capture.traces);
     assert_eq!(
         empty_parsed.capture.tools,
-        vec![Tool::ClaudeCode, Tool::Codex, Tool::Antigravity]
+        tokonomi_integrations::registry::Registry::builtin().tools()
     );
     assert!(empty_parsed.capture.exclude_projects.is_empty());
     assert!(empty_parsed.capture.exclude_trace_projects.is_empty());
@@ -57,7 +57,16 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert_eq!(custom.db_path, Some(PathBuf::from("/tmp/custom.sqlite")));
     assert_eq!(custom.watcher.debounce_ms, 500);
     assert!(!custom.capture.traces);
-    assert_eq!(custom.capture.tools, vec![Tool::ClaudeCode]);
+    assert_eq!(
+        custom.capture.tools,
+        empty_parsed
+            .capture
+            .tools
+            .iter()
+            .copied()
+            .filter(|tool| ![Tool::Codex, Tool::Antigravity].contains(tool))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(custom.capture.trace_retention_days, Some(90));
     assert!(custom.sync.usage);
     assert!(!custom.sync.traces);

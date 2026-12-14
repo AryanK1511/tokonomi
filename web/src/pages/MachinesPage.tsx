@@ -28,7 +28,7 @@ import {
 import {
   formatInteger,
   formatRelativeTime,
-  formatUsdFromNanodollars,
+  formatApiValue,
 } from "@/lib/format";
 
 export function MachinesPage() {
@@ -139,9 +139,9 @@ export function MachinesPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[10px] text-[var(--text-muted)]">30d Burn</dt>
-                    <dd className="font-semibold text-[var(--text-primary)]">
-                      {formatUsdFromNanodollars(machine.cost_nanodollars_30d)}
+                    <dt className="text-[10px] text-[var(--text-muted)]">Est. API value · 30d</dt>
+                    <dd className="font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                      {formatApiValue(machine.cost_nanodollars_30d, machine.unpriced_events_30d, machine.event_count_30d)}
                     </dd>
                   </div>
                 </dl>
@@ -149,7 +149,7 @@ export function MachinesPage() {
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-1">
                     {machine.active_tools.map((tool) => (
-                      <ToolBadge key={tool} tool={tool} compact />
+                      <ToolBadge key={tool} tool={tool} machine={machine.machine_id} compact />
                     ))}
                   </div>
                   <span className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">

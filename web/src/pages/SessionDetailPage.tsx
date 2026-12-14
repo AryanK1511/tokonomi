@@ -1,8 +1,10 @@
+import { useCatalog } from "@/components/integrations/Catalog";
 import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import { ArrowLeft, FileSearch, GitBranch, Layers } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { type SessionTreeNode, useSessionDetailQuery } from "@/api/hub/sessions";
+import { chartColor } from "@/components/charts/tool-series";
 import { EChart } from "@/components/charts/EChart";
 import {
   Button,
@@ -12,40 +14,29 @@ import {
   ToolBadge,
 } from "@/components/ui/primitives";
 import {
+  formatApiValue,
   formatDuration,
   formatInteger,
   formatTokens,
   formatUsdFromNanodollars,
   shortProjectName,
   sumTokens,
-  TOOL_META,
 } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 
-function SubagentTreeItem({
-  node,
-  depth = 0,
-}: {
-  node: SessionTreeNode;
-  depth?: number;
-}) {
-  const color = TOOL_META[node.tool].color;
+function SubagentTreeItem({ node, depth = 0 }: { node: SessionTreeNode; depth?: number }) {
+  const color = useCatalog().meta(node.tool).color;
   return (
     <div className="space-y-1.5">
       <div
         className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2"
-        style={{ marginLeft: depth * 20 }}
+        style={{ marginLeft: Math.min(depth * 20, 60) }}
       >
         <div className="flex items-center gap-2">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: color }}
-          />
+          <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-[var(--text-primary)]">
-                {node.label}
-              </span>
+              <span className="text-xs font-medium text-[var(--text-primary)]">{node.label}</span>
               {node.is_subagent && (
                 <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
                   subagent
@@ -62,7 +53,7 @@ function SubagentTreeItem({
             {formatTokens(sumTokens(node.tokens))} tok
           </span>
           <span className="font-semibold text-[var(--text-primary)]">
-            {formatUsdFromNanodollars(node.cost_nanodollars)}
+            {formatApiValue(node.cost_nanodollars, node.unpriced_events, node.event_count)}
           </span>
         </div>
       </div>
@@ -74,30 +65,48 @@ function SubagentTreeItem({
 }
 
 export function SessionDetailPage() {
+  const catalog = useCatalog();
   const { machineId = "", sessionId = "" } = useParams();
   const { theme } = useTheme();
 
   const [params] = useSearchParams();
   const { data, isLoading, error, refetch } = useSessionDetailQuery(
-    machineId, sessionId, params.get("tool") || undefined,
+    machineId,
+    sessionId,
+    params.get("tool") || undefined,
   );
 
   const stepChartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";
     const steps = data?.steps ?? [];
+    const tokenBar = (name: string, color: string, counts: (number | bigint)[]) => ({
+      name,
+      type: "bar" as const,
+      stack: "tokens",
+      itemStyle: { color },
+      data: counts.map(Number),
+      tooltip: { valueFormatter: (_: unknown, index: number) => formatInteger(counts[index]) },
+    });
+    const outputTint = chartColor(
+      data ? catalog.meta(data.session.tool, data.session.machine_id).color : "#818cf8",
+      isDark,
+      ["#64748b", "#3b82f6", "#d97706"],
+    );
     const gridColor = isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.07)";
     const axisColor = isDark ? "#6b7280" : "#64748b";
     return {
       animationDuration: 300,
       tooltip: {
         trigger: "axis",
+        renderMode: "richText",
+        confine: true,
         axisPointer: { type: "shadow" },
         backgroundColor: isDark ? "#161920" : "#ffffff",
         borderColor: isDark ? "rgba(255,255,255,0.12)" : "rgba(15,23,42,0.12)",
         textStyle: {
           color: isDark ? "#f3f4f6" : "#0f172a",
           fontSize: 12,
-          fontFamily: "JetBrains Mono, monospace",
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
         },
       },
       grid: { top: 20, right: 16, bottom: 26, left: 56 },
@@ -105,7 +114,11 @@ export function SessionDetailPage() {
         type: "category",
         data: steps.map((_, idx) => `Step ${idx + 1}`),
         axisLine: { lineStyle: { color: gridColor } },
-        axisLabel: { color: axisColor, fontSize: 11, fontFamily: "JetBrains Mono, monospace" },
+        axisLabel: {
+          color: axisColor,
+          fontSize: 11,
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
+        },
       },
       yAxis: {
         type: "value",
@@ -113,35 +126,36 @@ export function SessionDetailPage() {
         axisLabel: {
           color: axisColor,
           fontSize: 11,
-          fontFamily: "JetBrains Mono, monospace",
-          formatter: (v: number) => formatTokens(v),
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
+          formatter: (v: number) => formatTokens(Math.round(v)),
         },
       },
       series: [
-        {
-          name: "Cache Read",
-          type: "bar",
-          stack: "tokens",
-          itemStyle: { color: "#64748b" },
-          data: steps.map((s) => s.tokens.cache_read_tokens),
-        },
-        {
-          name: "Input",
-          type: "bar",
-          stack: "tokens",
-          itemStyle: { color: "#3b82f6" },
-          data: steps.map((s) => s.tokens.input_tokens),
-        },
-        {
-          name: "Output + Thinking",
-          type: "bar",
-          stack: "tokens",
-          itemStyle: { color: data ? TOOL_META[data.session.tool].color : "#818cf8" },
-          data: steps.map((s) => s.tokens.output_tokens + s.tokens.thinking_tokens),
-        },
+        tokenBar(
+          "Cache Read",
+          "#64748b",
+          steps.map((s) => s.tokens.cache_read_tokens),
+        ),
+        tokenBar(
+          "Cache Write",
+          "#d97706",
+          steps.map(
+            (s) => BigInt(s.tokens.cache_write_5m_tokens) + BigInt(s.tokens.cache_write_1h_tokens),
+          ),
+        ),
+        tokenBar(
+          "Input",
+          "#3b82f6",
+          steps.map((s) => s.tokens.input_tokens),
+        ),
+        tokenBar(
+          "Output + Thinking",
+          outputTint,
+          steps.map((s) => BigInt(s.tokens.output_tokens) + BigInt(s.tokens.thinking_tokens)),
+        ),
       ],
     };
-  }, [data, theme]);
+  }, [data, theme, catalog]);
 
   if (error) {
     return (
@@ -153,10 +167,7 @@ export function SessionDetailPage() {
           <ArrowLeft className="h-3.5 w-3.5" />
           Back to sessions
         </Link>
-        <HubUnavailableBanner
-          error={error as Error}
-          onRetry={() => void refetch()}
-        />
+        <HubUnavailableBanner error={error as Error} onRetry={() => void refetch()} />
       </div>
     );
   }
@@ -171,12 +182,15 @@ export function SessionDetailPage() {
 
   const { session, tree, steps } = data;
   const totalDuration = Math.max(1, session.duration_ms);
-  const toolColor = TOOL_META[session.tool].color;
+  const toolColor = catalog.meta(session.tool, session.machine_id).color;
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-        <Link to="/sessions" className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]">
+    <div className="space-y-5 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+        <Link
+          to="/sessions"
+          className="inline-flex items-center gap-1 hover:text-[var(--text-primary)]"
+        >
           <ArrowLeft className="h-3.5 w-3.5" />
           Sessions
         </Link>
@@ -190,8 +204,8 @@ export function SessionDetailPage() {
         title={session.session_id}
         subtitle={`${session.machine_hostname} · ${shortProjectName(session.project)} · ${session.model}`}
         actions={
-          <div className="flex items-center gap-2">
-            <ToolBadge tool={session.tool} />
+          <div className="flex flex-wrap items-center gap-2">
+            <ToolBadge tool={session.tool} machine={session.machine_id} />
             {session.has_traces && (
               <Link
                 to={`/traces?machine=${encodeURIComponent(session.machine_id)}&session=${encodeURIComponent(session.session_id)}&tool=${session.tool}`}
@@ -208,9 +222,9 @@ export function SessionDetailPage() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Panel className="p-3.5">
-          <div className="text-[11px] text-[var(--text-secondary)]">API Cost</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-            {formatUsdFromNanodollars(session.cost_nanodollars)}
+          <div className="text-[11px] text-[var(--text-secondary)]">Estimated API value</div>
+          <div className="mt-1 font-mono text-base font-semibold tabular-nums sm:text-xl">
+            {formatApiValue(session.cost_nanodollars, session.unpriced_events, session.event_count)}
           </div>
         </Panel>
         <Panel className="p-3.5">
@@ -242,7 +256,7 @@ export function SessionDetailPage() {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[var(--text-muted)]" />
             <h2 className="text-sm font-semibold">Step Execution Waterfall</h2>
@@ -273,13 +287,18 @@ export function SessionDetailPage() {
                       {step.label}
                     </span>
                     {step.is_subagent && (
-                      <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
+                      <span className="max-w-1/2 truncate rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
                         {step.subagent_id ?? "subagent"}
                       </span>
                     )}
                   </div>
                   <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                     {step.model} · +{formatDuration(step.offset_ms)}
+                    {step.estimated_using && " · Estimated using " + step.estimated_using}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                    Provider {step.provider ?? "unknown"} · Billing account{" "}
+                    {step.billing_account ?? "unassigned"}
                   </div>
                 </div>
 
@@ -299,7 +318,7 @@ export function SessionDetailPage() {
 
                 <div className="col-span-4 text-right font-mono text-[11px] tabular-nums md:col-span-3">
                   <div className="font-medium text-[var(--text-primary)]">
-                    {formatUsdFromNanodollars(step.cost_nanodollars)}
+                    {step.priced ? formatUsdFromNanodollars(step.cost_nanodollars) : "Unavailable"}
                   </div>
                   <div className="text-[10px] text-[var(--text-muted)]">
                     {formatTokens(sumTokens(step.tokens))} tok · {formatDuration(step.duration_ms)}

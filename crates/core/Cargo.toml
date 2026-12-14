@@ -19,6 +19,7 @@ thiserror.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 proptest.workspace = true
 
 [lints]

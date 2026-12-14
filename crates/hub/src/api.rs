@@ -1,4 +1,5 @@
-use std::str::FromStr;
+use std::collections::BTreeSet;
+use tokonomi_integrations::registry::{builtin, tool_filter};
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -9,8 +10,12 @@ use tokonomi_core::model::Tool;
 use tokonomi_hub_store::SubagentFilter;
 
 mod assets;
+mod billing;
+pub(crate) use billing::billing_route;
 mod attribution;
+mod integrations;
 mod machines;
+pub(crate) use integrations::{integration_route, integrations_route, update_integration_route};
 mod overview;
 mod sessions;
 mod traces;
@@ -21,6 +26,14 @@ pub(crate) use machines::machines_route;
 pub(crate) use overview::overview_route;
 pub(crate) use sessions::{session_detail_route, sessions_route};
 pub(crate) use traces::{delete_traces_route, trace_search_route, trace_session_route};
+
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(
+    export,
+    rename = "ByToolNanodollars",
+    type = "Record<string, number | bigint>"
+)]
+struct ByToolNanodollars(std::collections::BTreeMap<Tool, u64>);
 
 const DAY_US: i64 = 86_400_000_000;
 
@@ -62,10 +75,50 @@ fn parse_range(raw: Option<&str>, now_us: i64) -> Result<(&'static str, Option<i
 fn parse_optional_tool(raw: Option<&str>) -> Result<Option<Tool>, String> {
     match raw.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
         None => Ok(None),
-        Some(s) => Tool::from_str(s)
+        Some(s) => tool_filter(s)
+            .filter(|id| builtin(*id).is_some())
             .map(Some)
-            .map_err(|_| format!("unknown tool `{s}`")),
+            .ok_or_else(|| format!("unknown tool `{s}`")),
     }
+}
+
+impl crate::HubState {
+    fn parse_tool(&self, raw: Option<&str>) -> Result<Option<Tool>, String> {
+        // A registered ID takes precedence over legacy aliases (including "all").
+        let Some(id) = raw.and_then(|s| s.trim().parse::<Tool>().ok()) else {
+            return parse_optional_tool(raw);
+        };
+        if builtin(id).is_some() || self.config.lock().is_ok_and(|c| c.registry().contains(id)) {
+            return Ok(Some(id));
+        }
+        let store = self.local_store();
+        if store.fleet_tools().is_ok_and(|ids| ids.contains(&id))
+            || store.historical_tools().is_ok_and(|ids| ids.contains(&id))
+        {
+            return Ok(Some(id));
+        }
+        parse_optional_tool(raw)
+    }
+}
+
+fn report_query<T: serde::de::DeserializeOwned>(
+    state: &crate::HubState,
+    raw: Option<&str>,
+) -> Result<(T, BTreeSet<Tool>), String> {
+    let mut fields = Vec::new();
+    let mut tools = BTreeSet::new();
+    let pairs: Vec<(String, String)> =
+        serde_urlencoded::from_str(raw.unwrap_or_default()).map_err(|e| e.to_string())?;
+    for (key, value) in pairs {
+        if key == "tool" {
+            tools.extend(state.parse_tool(Some(&value))?);
+        } else {
+            fields.push((key, value));
+        }
+    }
+    let encoded = serde_urlencoded::to_string(fields).map_err(|e| e.to_string())?;
+    let parsed = serde_urlencoded::from_str(&encoded).map_err(|e| e.to_string())?;
+    Ok((parsed, tools))
 }
 
 fn parse_subagent_filter(raw: Option<&str>) -> Result<SubagentFilter, String> {
@@ -159,6 +212,8 @@ mod tests {
 
     fn event_with_model(model: &str) -> UsageEvent {
         UsageEvent {
+            provider: None,
+            response_hash: None,
             event_id: String::new(),
             tool: Tool::ClaudeCode,
             model: model.to_owned(),

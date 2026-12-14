@@ -6,7 +6,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use super::machines::ensure_local_machine;
 use super::schema::{
-    CAPTURE_REDACTION_VERSION, MIGRATIONS_TABLE_SQL, UNIFIED_SCHEMA_SQL, UNIFIED_SCHEMA_VERSION,
+    CAPTURE_REDACTION_VERSION, INTEGRATIONS_SQL, INTEGRATIONS_VERSION, MIGRATIONS_TABLE_SQL,
+    UNIFIED_SCHEMA_SQL, UNIFIED_SCHEMA_VERSION,
 };
 use crate::error::StoreError;
 
@@ -23,7 +24,7 @@ impl fmt::Debug for TokonomiStore {
     }
 }
 
-pub(crate) fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
         [name],
@@ -43,7 +44,9 @@ fn migrate(conn: &mut Connection) -> Result<String, StoreError> {
             rows.collect::<rusqlite::Result<_>>()?
         };
         if let Some(newer) = applied.iter().find(|v| {
-            v.as_str() != CAPTURE_REDACTION_VERSION && v.as_str() > UNIFIED_SCHEMA_VERSION
+            v.as_str() != INTEGRATIONS_VERSION
+                && v.as_str() != CAPTURE_REDACTION_VERSION
+                && v.as_str() > UNIFIED_SCHEMA_VERSION
         }) {
             return Err(StoreError::NewerSchema(newer.clone()));
         }
@@ -62,6 +65,13 @@ fn migrate(conn: &mut Connection) -> Result<String, StoreError> {
             tx.execute(
                 "INSERT INTO __diesel_schema_migrations (version) VALUES (?1)",
                 [CAPTURE_REDACTION_VERSION],
+            )?;
+        }
+        if !applied.iter().any(|v| v == INTEGRATIONS_VERSION) {
+            tx.execute_batch(INTEGRATIONS_SQL)?;
+            tx.execute(
+                "INSERT INTO __diesel_schema_migrations (version) VALUES (?1)",
+                [INTEGRATIONS_VERSION],
             )?;
         }
         let local_id = ensure_local_machine(&tx)?;

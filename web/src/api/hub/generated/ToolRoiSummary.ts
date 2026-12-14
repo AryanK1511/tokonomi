@@ -2,4 +2,4 @@
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolId } from "./ToolId";
 
-export type ToolRoiSummary = { tool: ToolId, plan_id: string | null, plan_label: string | null, plan_price_nanodollars: number | null, api_cost_nanodollars: number, roi_bps: number | null, tokens: TokenCounts, event_count: number, session_count: number, };
+export type ToolRoiSummary = { tool: ToolId, plan_id: string | null, plan_label: string | null, plan_price_nanodollars: number | bigint | null, api_cost_nanodollars: number | bigint, roi_bps: number | bigint | null, tokens: TokenCounts, event_count: number, unpriced_events: number, session_count: number, };

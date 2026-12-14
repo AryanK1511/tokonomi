@@ -113,6 +113,8 @@ fn ev(
     parent: Option<&str>,
 ) -> Result<UsageEvent, Box<dyn std::error::Error>> {
     Ok(UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(tool, session, key),
         tool,
         model: "gpt-5".to_owned(),

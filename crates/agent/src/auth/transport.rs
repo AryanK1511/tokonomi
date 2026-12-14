@@ -42,14 +42,20 @@ fn curl_config(url: &str, bearer: Option<&str>, headers: &[(&str, String)]) -> S
     config
 }
 
-fn run_curl(config_arg: &str, extra: &[&str], stdin_bytes: &[u8]) -> Result<HubResponse, String> {
+fn run_curl(
+    method: &str,
+    config_arg: &str,
+    extra: &[&str],
+    stdin_bytes: &[u8],
+) -> Result<HubResponse, String> {
     let mut child = Command::new("curl")
         .args([
+            "-q",
             "-sS",
             "--max-time",
             "30",
             "-X",
-            "POST",
+            method,
             "-w",
             "\n%{http_code}",
         ])
@@ -121,6 +127,7 @@ impl HubTransport for CurlHubTransport {
             curl_config_quote(json_body)
         );
         run_curl(
+            "POST",
             "-",
             &["-H", "Content-Type: application/json"],
             config.as_bytes(),
@@ -137,6 +144,7 @@ impl HubTransport for CurlHubTransport {
         // The body owns stdin here, so the secret-bearing config goes through a 0600 temp file.
         let config_path = write_private_temp(&curl_config(url, bearer, headers))?;
         let result = run_curl(
+            "POST",
             &config_path.to_string_lossy(),
             &[
                 "-H",
@@ -148,5 +156,38 @@ impl HubTransport for CurlHubTransport {
         );
         let _ = fs::remove_file(&config_path);
         result
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CurlAccountTransport;
+
+impl crate::accounts::AccountTransport for CurlAccountTransport {
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Option<&str>,
+    ) -> Result<(u16, String), String> {
+        let mut config = curl_config(url, None, headers);
+        if let Some(json) = body {
+            config.push_str(&format!("data-raw = {}\n", curl_config_quote(json)));
+        }
+        // Don't follow redirects or include a response, URL or diagnostic in the error.
+        run_curl(
+            method,
+            "-",
+            &[
+                "--proto",
+                "=https",
+                "--max-filesize",
+                "8388608",
+                "--globoff",
+            ],
+            config.as_bytes(),
+        )
+        .map(|r| (r.status, r.body))
+        .map_err(|_| "account unavailable".into())
     }
 }

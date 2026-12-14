@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::billing::Billing;
+use crate::model::Tool;
+use crate::pricing::{ConfiguredPrices, PriceCatalog, RateCard};
 use serde::Deserialize;
 
 use super::error::ConfigError;
@@ -17,12 +20,23 @@ pub struct TokonomiConfig {
     pub sources: SourcesSection,
     pub watcher: WatcherSection,
     pub subscriptions: Vec<Subscription>,
+    pub billing: Billing,
+    pub model_aliases: BTreeMap<String, String>,
+    pub pricing_overrides: BTreeMap<String, RateCard>,
     pub capture: CapturePolicy,
     pub sync: SyncPolicy,
     pub hub: HubSection,
 }
 
 impl TokonomiConfig {
+    pub fn configured_prices(&self, mut catalog: PriceCatalog) -> ConfiguredPrices {
+        catalog.models.extend(self.pricing_overrides.clone());
+        ConfiguredPrices {
+            catalog,
+            aliases: self.model_aliases.clone(),
+        }
+    }
+
     pub fn hub_config(&self) -> HubConfig {
         HubConfig {
             server_url: self.hub.server_url.clone(),
@@ -57,7 +71,6 @@ const DEFAULT_TOKONOMI_CONFIG_JSON: &str = r#"{
     "server": { "url": "http://127.0.0.1:7742" },
     "logging": {
       "traces": true,
-      "tools": ["claude_code", "codex", "antigravity"],
       "exclude_projects": [],
       "exclude_trace_projects": [],
       "redaction": { "enabled": true, "extra_patterns": [] }
@@ -90,6 +103,12 @@ struct RawTokonomiConfig {
     #[serde(default)]
     subscriptions: Vec<Subscription>,
     #[serde(default)]
+    billing: Billing,
+    #[serde(default)]
+    model_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pricing_overrides: BTreeMap<String, RateCard>,
+    #[serde(default)]
     capture: CapturePolicy,
     #[serde(default)]
     sync: SyncPolicy,
@@ -101,9 +120,26 @@ pub fn default_tokonomi_config_json() -> String {
     DEFAULT_TOKONOMI_CONFIG_JSON.to_owned()
 }
 
-pub fn parse_tokonomi_config(input: &str) -> Result<TokonomiConfig, ConfigError> {
+pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, ConfigError> {
     let mut raw: RawTokonomiConfig = serde_json::from_str(input)?;
-    raw.capture.tools = raw.sources.enabled_tools();
+    let document: serde_json::Value = serde_json::from_str(input)?;
+    if document.pointer("/hub/logging/tools").is_none() {
+        raw.hub.logging.tools = builtin.to_vec();
+    }
+    raw.billing.validate()?;
+    for (alias, model) in &raw.model_aliases {
+        if alias.trim().is_empty()
+            || model.trim().is_empty()
+            || raw.model_aliases.contains_key(model)
+        {
+            return Err(ConfigError::invalid(format!(
+                "invalid model_aliases entry {alias}"
+            )));
+        }
+    }
+    if raw.pricing_overrides.keys().any(|id| id.trim().is_empty()) {
+        return Err(ConfigError::invalid("blank pricing_overrides model"));
+    }
     parse_server_url(&raw.hub.server.url)
         .map_err(|e| ConfigError::invalid(format!("hub.server.url: {e}")))?;
     if raw.capture.trace_retention_days == Some(0) {
@@ -123,6 +159,9 @@ pub fn parse_tokonomi_config(input: &str) -> Result<TokonomiConfig, ConfigError>
         sources: raw.sources,
         watcher: raw.watcher,
         subscriptions: raw.subscriptions,
+        billing: raw.billing,
+        model_aliases: raw.model_aliases,
+        pricing_overrides: raw.pricing_overrides,
         capture: raw.capture,
         sync: raw.sync,
         hub: HubSection {

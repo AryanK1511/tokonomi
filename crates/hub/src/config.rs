@@ -9,11 +9,12 @@ use axum::http::header::{ETAG, IF_MATCH};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use tokonomi_core::config::{
-    CollectionPolicy, ConfigError, HubConfig, default_tokonomi_config_json, parse_tokonomi_config,
-};
 use tokonomi_core::fs::{create_no_clobber, write_atomic};
 use tokonomi_core::model::sha256_hex;
+use tokonomi_integrations::config::{
+    CollectionPolicy, ConfigError, HubConfig, TokonomiConfig, default_tokonomi_config_json,
+    parse_tokonomi_config,
+};
 
 use crate::api::format_ts_us;
 use crate::sse::{EventBroadcaster, HubStreamEvent};
@@ -23,8 +24,8 @@ const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 const AGENT_OWNED_CONFIG_KEYS: [&str; 5] = ["db_path", "sources", "watcher", "capture", "sync"];
 
-pub(super) fn parse_config(text: &str) -> Result<(HubConfig, Value), ConfigError> {
-    let config = parse_tokonomi_config(text)?.hub_config();
+pub(super) fn parse_config(text: &str) -> Result<(TokonomiConfig, Value), ConfigError> {
+    let config = parse_tokonomi_config(text)?;
     let value = serde_json::from_str(text)?;
     Ok((config, value))
 }
@@ -40,7 +41,8 @@ fn machines_mut(root: &mut serde_json::Map<String, Value>) -> Option<&mut Value>
 #[derive(Debug)]
 pub(super) struct ConfigState {
     pub(super) path: Option<PathBuf>,
-    pub(super) active: HubConfig,
+    pub(crate) db_path: PathBuf,
+    pub(crate) active: TokonomiConfig,
     pub(super) active_value: Value,
     pub(super) revision: Option<String>,
     pub(super) disk_digest: Option<String>,
@@ -71,9 +73,28 @@ fn warn_exclusions(machine: Option<&str>, patterns: &[String]) {
 }
 
 impl ConfigState {
-    fn activate(&mut self, active: HubConfig, value: Value, digest: String) {
-        warn_exclusions(None, &active.logging.exclude_projects);
-        for (id, machine) in &active.machines {
+    pub(crate) fn registry(&self) -> tokonomi_integrations::registry::Registry {
+        self.path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(tokonomi_integrations::registry::Registry::discover)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn parse_with(
+        &self,
+        text: &str,
+        registry: &tokonomi_integrations::registry::Registry,
+    ) -> Result<(TokonomiConfig, Value), ConfigError> {
+        let known = tokonomi_store::peek_known_tools(&self.db_path)
+            .map_err(|_| ConfigError::invalid("inventory unavailable"))?;
+        let config = registry.parse_with_history(text, &known)?;
+        Ok((config, serde_json::from_str(text)?))
+    }
+
+    pub(crate) fn activate(&mut self, active: TokonomiConfig, value: Value, digest: String) {
+        warn_exclusions(None, &active.hub.logging.exclude_projects);
+        for (id, machine) in &active.hub.machines {
             if let Some(patterns) = &machine.logging.exclude_projects {
                 warn_exclusions(Some(id), patterns);
             }
@@ -107,7 +128,11 @@ pub(super) fn reload_config(
         }
         let parsed = std::str::from_utf8(&bytes)
             .map_err(|e| e.to_string())
-            .and_then(|text| parse_config(text).map_err(|e| e.message));
+            .and_then(|text| {
+                state
+                    .parse_with(text, &state.registry())
+                    .map_err(|e| e.message)
+            });
         match parsed {
             Ok((active, value)) => {
                 let changed = state.revision.as_deref() != Some(digest.as_str());
@@ -149,9 +174,9 @@ impl HubState {
             line: None,
             column: None,
         })?;
-        let (active, value) = parse_config(text)?;
         if let Ok(mut state) = self.config.lock() {
             state.path = Some(config_path.to_path_buf());
+            let (active, value) = state.parse_with(text, &state.registry())?;
             state.activate(active, value, sha256_hex(&bytes));
         }
         Ok(self)
@@ -179,6 +204,10 @@ impl HubState {
     }
 
     pub(crate) fn with_active<T>(&self, f: impl FnOnce(&HubConfig) -> T) -> T {
+        self.with_document(|config| f(&config.hub_config()))
+    }
+
+    pub(crate) fn with_document<T>(&self, f: impl FnOnce(&TokonomiConfig) -> T) -> T {
         reload_config(&self.config, &self.events, self.clock.as_ref());
         match self.config.lock() {
             Ok(state) => f(&state.active),
@@ -203,7 +232,7 @@ impl HubState {
         let Some(path) = state.path.clone() else {
             return Ok(());
         };
-        if state.error.is_some() || state.active.machines.contains_key(machine_id) {
+        if state.error.is_some() || state.active.hub.machines.contains_key(machine_id) {
             return Ok(());
         }
         let mut value = state.active_value.clone();
@@ -215,7 +244,9 @@ impl HubState {
         }
         let mut text = serde_json::to_string_pretty(&value)?;
         text.push('\n');
-        let (active, value) = parse_config(&text).map_err(std::io::Error::other)?;
+        let (active, value) = state
+            .parse_with(&text, &state.registry())
+            .map_err(std::io::Error::other)?;
         write_atomic(&path, text.as_bytes())?;
         state.activate(active, value, sha256_hex(text.as_bytes()));
         Ok(())
@@ -295,7 +326,7 @@ pub(super) async fn put_config_route(
                     .into_response();
             }
         };
-        let (active, value) = match parse_config(&text) {
+        let (active, value) = match config.parse_with(&text, &config.registry()) {
             Ok(parsed) => parsed,
             Err(err) => {
                 return (

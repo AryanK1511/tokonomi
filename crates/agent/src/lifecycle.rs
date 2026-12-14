@@ -54,11 +54,17 @@ mod tests {
         let dir = TempDir::new()?;
         let watched = dir.path().join("claude");
         std::fs::create_dir_all(&watched)?;
-        let sources = SourcesConfig {
-            claude_projects_dirs: vec![watched.clone()],
-            codex_sessions_dirs: vec![dir.path().join("missing")],
-            antigravity_dirs: Vec::new(),
-        };
+        let sources = SourcesConfig::from([
+            (
+                tokonomi_core::model::Tool::ClaudeCode,
+                vec![watched.clone()],
+            ),
+            (
+                tokonomi_core::model::Tool::Codex,
+                vec![dir.path().join("missing")],
+            ),
+            (tokonomi_core::model::Tool::Antigravity, Vec::new()),
+        ]);
         let db = dir.path().join("missing.sqlite");
         let creds = dir.path().join("credentials.json");
 

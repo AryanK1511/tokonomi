@@ -1,15 +1,12 @@
 import { useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
-import {
-  AlertTriangle,
-  ArrowUpRight,
-  Cpu,
-  Layers,
-  TrendingUp,
-  Zap,
-} from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Cpu, Layers, TrendingUp, Zap } from "lucide-react";
 import { Link } from "react-router-dom";
+import { OverviewSpending } from "@/components/integrations/MonthlySpend";
 import { useOverviewQuery } from "@/api/hub/overview";
+import { chartAmount, toolSeries } from "@/components/charts/tool-series";
+import { useCatalog } from "@/components/integrations/Catalog";
+import { ToolFilter } from "@/components/integrations/ToolFilter";
 import { EChart } from "@/components/charts/EChart";
 import { Standings } from "@/components/podium/Standings";
 import {
@@ -20,15 +17,14 @@ import {
   ToolBadge,
 } from "@/components/ui/primitives";
 import {
+  formatApiValue,
   formatInteger,
   formatPercentFromBps,
   formatRelativeTime,
   formatRoi,
   formatTokens,
   formatUsdFromNanodollars,
-  NANODOLLARS_PER_USD,
   sumTokens,
-  TOOL_META,
 } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -44,8 +40,10 @@ const RANGES = [
 export function OverviewPage() {
   const [range, setRange] = useState<string>("30d");
   const { theme } = useTheme();
+  const catalog = useCatalog();
+  const [tools, setTools] = useState<string[]>([]);
 
-  const { data, isLoading, isPlaceholderData, error, refetch } = useOverviewQuery(range);
+  const { data, isLoading, isPlaceholderData, error, refetch } = useOverviewQuery(range, tools);
 
   const burnChartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";
@@ -61,17 +59,21 @@ export function OverviewPage() {
       animationDuration: 350,
       tooltip: {
         trigger: "axis",
+        renderMode: "richText",
+        confine: true,
         backgroundColor: tooltipBg,
         borderColor: tooltipBorder,
         borderWidth: 1,
         textStyle: {
           color: textColor,
           fontSize: 12,
-          fontFamily: "JetBrains Mono, monospace",
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
         },
-        valueFormatter: (val) => `$${Number(val ?? 0).toFixed(2)}`,
+        valueFormatter: chartAmount,
       },
       legend: {
+        type: "scroll",
+        left: 0,
         top: 0,
         right: 0,
         icon: "circle",
@@ -94,7 +96,11 @@ export function OverviewPage() {
         data: dates,
         axisLine: { lineStyle: { color: gridColor } },
         axisTick: { show: false },
-        axisLabel: { color: axisColor, fontSize: 11, fontFamily: "JetBrains Mono, monospace" },
+        axisLabel: {
+          color: axisColor,
+          fontSize: 11,
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
+        },
       },
       yAxis: {
         type: "value",
@@ -102,53 +108,25 @@ export function OverviewPage() {
         axisLabel: {
           color: axisColor,
           fontSize: 11,
-          fontFamily: "JetBrains Mono, monospace",
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
           formatter: (v: number) => `$${v}`,
         },
       },
-      series: [
-        {
-          name: "Claude Code",
-          type: "line",
-          stack: "burn",
-          smooth: 0.25,
-          showSymbol: false,
-          lineStyle: { width: 1.75, color: TOOL_META.claude_code.color },
-          itemStyle: { color: TOOL_META.claude_code.color },
-          areaStyle: { color: "rgba(217, 119, 87, 0.18)" },
-          data: series.map((p) =>
-            Number((p.claude_code_nanodollars / NANODOLLARS_PER_USD).toFixed(2)),
-          ),
+      series: toolSeries(series, catalog, isDark).map((item, index) => ({
+        ...item,
+        type: "line" as const,
+        stack: "cost",
+        smooth: 0.22,
+        showSymbol: series.length === 1,
+        lineStyle: {
+          width: 1.75,
+          color: item.itemStyle.color,
+          type: index < 6 ? ("solid" as const) : ("dashed" as const),
         },
-        {
-          name: "OpenAI Codex",
-          type: "line",
-          stack: "burn",
-          smooth: 0.25,
-          showSymbol: false,
-          lineStyle: { width: 1.75, color: TOOL_META.codex.color },
-          itemStyle: { color: TOOL_META.codex.color },
-          areaStyle: { color: "rgba(16, 185, 129, 0.16)" },
-          data: series.map((p) =>
-            Number((p.codex_nanodollars / NANODOLLARS_PER_USD).toFixed(2)),
-          ),
-        },
-        {
-          name: "Antigravity",
-          type: "line",
-          stack: "burn",
-          smooth: 0.25,
-          showSymbol: false,
-          lineStyle: { width: 1.75, color: TOOL_META.antigravity.color },
-          itemStyle: { color: TOOL_META.antigravity.color },
-          areaStyle: { color: "rgba(129, 140, 248, 0.16)" },
-          data: series.map((p) =>
-            Number((p.antigravity_nanodollars / NANODOLLARS_PER_USD).toFixed(2)),
-          ),
-        },
-      ],
+        areaStyle: { opacity: 0.14 },
+      })),
     };
-  }, [data, theme]);
+  }, [data, theme, catalog]);
 
   if (error) {
     return (
@@ -157,26 +135,34 @@ export function OverviewPage() {
           title="Overview"
           subtitle="Multi-machine token burn, API-equivalent value, and subscription ROI"
         />
-        <HubUnavailableBanner
-          error={error as Error}
-          onRetry={() => void refetch()}
-        />
+        <HubUnavailableBanner error={error as Error} onRetry={() => void refetch()} />
       </div>
     );
   }
 
   const totalTokens = data ? sumTokens(data.total_tokens) : 0;
+  const events = data?.by_tool.reduce((sum, item) => sum + item.event_count, 0) ?? 0;
   const netDeltaNano =
-    data && data.total_plan_price_nanodollars !== null
-      ? data.total_api_cost_nanodollars - data.total_plan_price_nanodollars
+    data && !data.unpriced_events && data.total_plan_price_nanodollars !== null
+      ? BigInt(data.total_api_cost_nanodollars) - BigInt(data.total_plan_price_nanodollars)
       : null;
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Overview"
-        subtitle="Multi-machine token burn, API-equivalent value, and flat-rate subscription ROI"
-        actions={
+        subtitle="Personal and employer-paid costs, API-equivalent value and measured usage"
+      />
+      <OverviewSpending />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">Usage and plan comparison</h2>
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            All payers · Legacy subscriptions for the selected tools and range
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <ToolFilter selected={tools} onChange={setTools} />
           <div
             aria-busy={isPlaceholderData}
             className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5 aria-busy:opacity-60"
@@ -197,12 +183,13 @@ export function OverviewPage() {
               </button>
             ))}
           </div>
-        }
-      />
+        </div>
+      </div>
 
       {Object.entries(data?.auto_review_estimates ?? {}).map(([model, count]) => (
         <p key={model} className="text-xs text-[var(--text-secondary)]">
-          {formatInteger(count)} codex-auto-review {count === 1 ? "event" : "events"} estimated using {model} rates.
+          {formatInteger(count)} codex-auto-review {count === 1 ? "event" : "events"} estimated
+          using {model} rates.
         </p>
       ))}
 
@@ -211,24 +198,26 @@ export function OverviewPage() {
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/8 px-4 py-2.5 text-xs"
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5 [overflow-wrap:anywhere]">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <span className="font-medium text-amber-300">
-                Unpriced models detected ({formatInteger(data.unpriced_events)} events):
+              <span className="font-medium text-[var(--status-warn)]">
+                Unpriced models detected ({formatInteger(data.unpriced_events)}{" "}
+                {data.unpriced_events === 1 ? "event" : "events"})
               </span>{" "}
               <span className="font-mono text-[var(--text-secondary)]">
                 {data.unpriced_models.join(", ")}
               </span>
               <span className="text-[var(--text-muted)]">
                 {" "}
-                — priced at $0.00 until the catalog updates.
+                · API estimates exclude these events. ROI is unavailable for the affected
+                comparisons.
               </span>
             </div>
           </div>
           <Link
             to="/settings"
-            className="font-medium text-amber-300 underline-offset-4 hover:underline"
+            className="font-medium text-[var(--status-warn)] underline-offset-4 hover:underline"
           >
             Review config
           </Link>
@@ -246,27 +235,23 @@ export function OverviewPage() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Panel className="p-4">
               <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
-                <span>API-Equivalent Burn ({data.range})</span>
+                <span>Estimated API value ({data.range})</span>
                 <Zap className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               </div>
-              <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums">
-                {formatUsdFromNanodollars(data.total_api_cost_nanodollars)}
+              <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]">
+                {formatApiValue(data.total_api_cost_nanodollars, data.unpriced_events, events)}
               </div>
-              <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+              <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                 <span>
-                  Plan spend:{" "}
+                  Plan price{" "}
                   {data.total_plan_price_nanodollars !== null
-                    ? formatUsdFromNanodollars(data.total_plan_price_nanodollars, 0)
+                    ? formatUsdFromNanodollars(data.total_plan_price_nanodollars, true)
                     : "Unconfigured"}
                 </span>
                 {netDeltaNano !== null && (
-                  <span
-                    className={
-                      netDeltaNano >= 0 ? "text-emerald-400" : "text-rose-400"
-                    }
-                  >
+                  <span className={netDeltaNano >= 0 ? "text-emerald-400" : "text-rose-400"}>
                     ({netDeltaNano >= 0 ? "+" : ""}
-                    {formatUsdFromNanodollars(netDeltaNano, 0)})
+                    {formatUsdFromNanodollars(netDeltaNano, true)})
                   </span>
                 )}
               </div>
@@ -277,20 +262,20 @@ export function OverviewPage() {
                 <span>Overall Subscription ROI</span>
                 <TrendingUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               </div>
-              <div className="mt-2 flex items-baseline gap-2">
+              <div className="mt-2 flex flex-wrap items-baseline gap-2 [overflow-wrap:anywhere]">
                 <span
                   className={cn(
                     "font-mono text-2xl font-semibold tracking-tight tabular-nums",
-                    data.overall_roi_bps !== null && data.overall_roi_bps >= 10_000
+                    !data.unpriced_events &&
+                      data.overall_roi_bps !== null &&
+                      data.overall_roi_bps >= 10_000
                       ? "text-emerald-400"
                       : "text-[var(--text-primary)]",
                   )}
                 >
-                  {formatRoi(data.overall_roi_bps)}
+                  {formatRoi(data.unpriced_events ? null : data.overall_roi_bps)}
                 </span>
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  API ÷ plan
-                </span>
+                <span className="text-[11px] text-[var(--text-muted)]">API ÷ plan</span>
               </div>
               <div className="mt-1 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                 {formatInteger(data.session_count)} sessions tracked
@@ -331,81 +316,86 @@ export function OverviewPage() {
           <div className="grid items-stretch gap-3 xl:grid-cols-[1.2fr_1fr]">
             <Standings tools={data.by_tool} />
             <div className="grid gap-2">
-              {data.by_tool.map((item) => {
-                const meta = TOOL_META[item.tool];
-                const pct =
-                  item.plan_price_nanodollars && item.plan_price_nanodollars > 0
-                    ? Math.min(
-                        100,
-                        Math.round(
-                          (item.api_cost_nanodollars / item.plan_price_nanodollars) * 100,
-                        ),
-                      )
-                    : 0;
-                return (
-                  <Panel key={item.tool} className="grid grid-cols-2 items-center gap-x-2 p-3">
-                    <div className="flex flex-col items-start gap-1">
-                      <ToolBadge tool={item.tool} />
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        {item.plan_label ?? "No plan"}
-                      </span>
-                    </div>
+              {data.by_tool
+                .filter((item) => item.event_count > 0 || item.plan_price_nanodollars !== null)
+                .map((item) => {
+                  const meta = catalog.meta(item.tool);
+                  const price = BigInt(item.plan_price_nanodollars ?? 0);
+                  const pct =
+                    price > 0n
+                      ? Math.min(
+                          100,
+                          Number((BigInt(item.api_cost_nanodollars) * 100n + price / 2n) / price),
+                        )
+                      : 0;
+                  return (
+                    <Panel key={item.tool} className="grid grid-cols-2 items-center gap-x-2 p-3">
+                      <div className="flex min-w-0 flex-col items-start gap-1 [overflow-wrap:anywhere]">
+                        <ToolBadge tool={item.tool} />
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {item.plan_label ?? "No plan"}
+                        </span>
+                      </div>
 
-                    <div className="flex flex-wrap items-baseline justify-between">
-                      <div>
-                        <div className="font-mono text-xl font-semibold tabular-nums">
-                          {formatUsdFromNanodollars(item.api_cost_nanodollars)}
+                      <div className="flex min-w-0 flex-wrap items-baseline justify-between [overflow-wrap:anywhere]">
+                        <div>
+                          <div className="font-mono text-base font-semibold tabular-nums sm:text-xl">
+                            {formatApiValue(
+                              item.api_cost_nanodollars,
+                              item.unpriced_events,
+                              item.event_count,
+                            )}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                            vs{" "}
+                            {item.plan_price_nanodollars !== null
+                              ? `${formatUsdFromNanodollars(item.plan_price_nanodollars, true)}/mo`
+                              : "No subscription price"}
+                          </div>
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                          vs{" "}
-                          {item.plan_price_nanodollars !== null
-                            ? `${formatUsdFromNanodollars(item.plan_price_nanodollars, 0)}/mo`
-                            : "pay-as-you-go"}
+                        <div className="text-right">
+                          <div
+                            className="font-mono text-lg font-semibold tabular-nums"
+                            style={{ color: meta.color }}
+                          >
+                            {formatRoi(item.unpriced_events ? null : item.roi_bps)}
+                          </div>
+                          <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                            ROI
+                          </div>
                         </div>
                       </div>
-                      <div className="text-right">
+
+                      <div className="col-span-2 mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                         <div
-                          className="font-mono text-lg font-semibold tabular-nums"
-                          style={{ color: meta.color }}
-                        >
-                          {formatRoi(item.roi_bps)}
-                        </div>
-                        <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                          ROI
-                        </div>
+                          className="h-full rounded-full transition-all"
+                          style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                        />
                       </div>
-                    </div>
 
-                    <div className="col-span-2 mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{ width: `${pct}%`, backgroundColor: meta.color }}
-                      />
-                    </div>
-
-                    <div className="col-span-2 mt-2 grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
-                      <div>
-                        <div className="text-[10px] text-[var(--text-muted)]">Tokens</div>
-                        <div className="text-[var(--text-primary)]">
-                          {formatTokens(sumTokens(item.tokens))}
+                      <div className="col-span-2 mt-2 grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                        <div>
+                          <div className="text-[10px] text-[var(--text-muted)]">Tokens</div>
+                          <div className="text-[var(--text-primary)]">
+                            {formatTokens(sumTokens(item.tokens))}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-[var(--text-muted)]">Cache Read</div>
+                          <div className="text-[var(--text-primary)]">
+                            {formatTokens(item.tokens.cache_read_tokens)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-[var(--text-muted)]">Thinking</div>
+                          <div className="text-[var(--text-primary)]">
+                            {formatTokens(item.tokens.thinking_tokens)}
+                          </div>
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[10px] text-[var(--text-muted)]">Cache Read</div>
-                        <div className="text-[var(--text-primary)]">
-                          {formatTokens(item.tokens.cache_read_tokens)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[var(--text-muted)]">Thinking</div>
-                        <div className="text-[var(--text-primary)]">
-                          {formatTokens(item.tokens.thinking_tokens)}
-                        </div>
-                      </div>
-                    </div>
-                  </Panel>
-                );
-              })}
+                    </Panel>
+                  );
+                })}
             </div>
           </div>
 
@@ -413,10 +403,10 @@ export function OverviewPage() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  API-Equivalent Burn Over Time
+                  API-Equivalent Value Over Time
                 </h2>
                 <p className="text-[11px] text-[var(--text-secondary)]">
-                  Daily stacked burn across all enrolled machines in exact API dollars
+                  Daily API-equivalent estimates for the selected tools
                 </p>
               </div>
               <Link
@@ -467,9 +457,14 @@ export function OverviewPage() {
                     </div>
                     <StatusPill status={machine.status} />
                   </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2 font-mono text-[11px] tabular-nums">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1 border-t border-[var(--border-hairline)] pt-2 font-mono text-[11px] tabular-nums">
                     <span className="text-[var(--text-secondary)]">
-                      {formatUsdFromNanodollars(machine.cost_nanodollars_30d)} (30d)
+                      {formatApiValue(
+                        machine.cost_nanodollars_30d,
+                        machine.unpriced_events_30d,
+                        machine.event_count_30d,
+                      )}{" "}
+                      API value (30d)
                     </span>
                     <span className="text-[var(--text-muted)]">
                       {formatRelativeTime(machine.last_seen_at)}

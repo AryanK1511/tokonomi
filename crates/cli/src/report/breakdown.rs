@@ -4,7 +4,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{
-    PriceCatalog, PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_events,
+    ConfiguredPrices, PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_events,
 };
 
 use crate::cli::CliError;
@@ -71,7 +71,7 @@ pub(crate) struct LocalJsonReport {
 pub(crate) fn build_breakdowns(
     events: &[UsageEvent],
     group_by: GroupBy,
-    catalog: &PriceCatalog,
+    catalog: &ConfiguredPrices,
     pricing: &PricingConfig,
 ) -> Vec<BreakdownRow> {
     match group_by {

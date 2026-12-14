@@ -1,5 +1,30 @@
 use super::catalog::PriceCatalog;
 use super::rates::RateCard;
+use std::collections::BTreeMap;
+
+pub trait RateLookup {
+    fn rate(&self, model: &str) -> Option<&RateCard>;
+}
+
+impl RateLookup for PriceCatalog {
+    fn rate(&self, model: &str) -> Option<&RateCard> {
+        lookup_rate_card(model, self)
+    }
+}
+
+// Exact aliases are a lookup step, never candidates for provider or suffix normalization.
+#[derive(Debug)]
+pub struct ConfiguredPrices {
+    pub(crate) catalog: PriceCatalog,
+    pub(crate) aliases: BTreeMap<String, String>,
+}
+
+impl RateLookup for ConfiguredPrices {
+    fn rate(&self, model: &str) -> Option<&RateCard> {
+        let id = self.aliases.get(model).map_or(model, String::as_str);
+        lookup_rate_card(id, &self.catalog)
+    }
+}
 
 fn strip_known_provider_prefix(s: &str) -> &str {
     if let Some(rest) = s.strip_prefix("openrouter/") {

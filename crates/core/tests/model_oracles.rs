@@ -106,6 +106,8 @@ proptest! {
         };
         let id = compute_event_id(Tool::ClaudeCode, "sess", "key");
         let e1 = UsageEvent {
+            provider: None,
+            response_hash: None,
             event_id: id.clone(),
             tool: Tool::ClaudeCode,
             model: String::new(),
@@ -118,6 +120,8 @@ proptest! {
             tokens: t1,
         };
         let e2 = UsageEvent {
+            provider: None,
+            response_hash: None,
             event_id: id,
             tool: Tool::ClaudeCode,
             model: "claude-sonnet-4-6".to_owned(),
@@ -160,6 +164,8 @@ fn normalize_event_discards_all_zero_tokens_and_keeps_nonzero()
         .ok()
         .ok_or("invalid ts")?;
     let zero_event = UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(Tool::Codex, "s", "k"),
         tool: Tool::Codex,
         model: "gpt-5".to_owned(),
@@ -187,6 +193,8 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         .ok()
         .ok_or("invalid ts")?;
     let event = UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(Tool::ClaudeCode, "s1", "k1"),
         tool: Tool::ClaudeCode,
         model: "claude-opus-4-6".to_owned(),

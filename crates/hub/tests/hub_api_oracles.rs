@@ -1718,3 +1718,8 @@ async fn overview_reports_auto_review_estimates_separately_from_unpriced_events(
     assert_eq!(v["total_api_cost_nanodollars"], 200_000_000);
     Ok(())
 }
+
+#[path = "contracts/billing.rs"]
+mod billing;
+#[path = "contracts/integrations.rs"]
+mod integrations;

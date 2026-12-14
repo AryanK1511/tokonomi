@@ -143,7 +143,9 @@ impl TraceSyncer {
                 return Ok(outcome);
             }
             for chunk in &batch {
-                if !filter.allows_trace(chunk.tool, chunk.project.as_deref()) {
+                if tokonomi_integrations::registry::trace_format(chunk.tool).is_none()
+                    || !filter.allows_trace(chunk.tool, chunk.project.as_deref())
+                {
                     continue;
                 }
                 let (body, sha256) = match prepare_upload(blobs, chunk, &filter)? {
@@ -228,7 +230,7 @@ mod tests {
         let db = dir.path().join("tokonomi.sqlite");
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open(&db)?;
-        let mut capture = CapturePolicy::default();
+        let mut capture = tokonomi_integrations::config::default_capture();
         let mut now = Timestamp::now();
         for (name, enabled, patterns) in [
             ("off", false, vec![]),
@@ -366,7 +368,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
-        let capture = CapturePolicy::default();
+        let capture = tokonomi_integrations::config::default_capture();
         let mut store = TokonomiStore::open_in_memory()?;
         let mut capturer = TraceCapturer::new();
         let mut now = Timestamp::now();
@@ -410,7 +412,7 @@ mod tests {
     fn rejected_trace_retries_after_widening() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
-        let capture = CapturePolicy::default();
+        let capture = tokonomi_integrations::config::default_capture();
         let now = Timestamp::now() + jiff::SignedDuration::from_hours(1);
         let path = dir.path().join("first.jsonl");
         std::fs::write(&path, "ticket42\n")?;
@@ -472,7 +474,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open_in_memory()?;
-        let capture = CapturePolicy::default();
+        let capture = tokonomi_integrations::config::default_capture();
         let mut capturer = TraceCapturer::new();
         let mut now = Timestamp::now();
         for project in ["first", "private", failing, "last"] {
@@ -550,7 +552,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open_in_memory()?;
-        let capture = CapturePolicy::default();
+        let capture = tokonomi_integrations::config::default_capture();
         let mut capturer = TraceCapturer::new();
         let mut now = Timestamp::from_second(4_102_444_800)?; // After the fixture files’ modification times.
         for project in ["first", "private", "last"] {

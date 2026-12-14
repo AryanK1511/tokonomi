@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tokonomi_core::model::{Tool, UsageEvent};
-use tokonomi_core::pricing::{PriceCatalog, PricingConfig, price_events};
+use tokonomi_core::pricing::{ConfiguredPrices, PricingConfig, price_events};
 use tokonomi_hub_store::{MachineRecord, UsageQueryFilter};
 use ts_rs::TS;
 
@@ -43,6 +43,9 @@ pub(super) struct MachineSummaryDto {
     created_at: String,
     revoked_at: Option<String>,
     event_count_24h: u64,
+    event_count_30d: u64,
+    unpriced_events_30d: u64,
+    #[ts(type = "number | bigint")]
     cost_nanodollars_30d: u64,
     active_tools: Vec<Tool>,
 }
@@ -56,7 +59,8 @@ struct MachinesResponseDto {
 pub(super) fn build_machine_summaries(
     state: &HubState,
     now_us: i64,
-    catalog: &PriceCatalog,
+    catalog: &ConfiguredPrices,
+    selected: &BTreeSet<Tool>,
 ) -> Result<Vec<MachineSummaryDto>, Response> {
     let records = state
         .store
@@ -76,6 +80,9 @@ pub(super) fn build_machine_summaries(
     let mut tools_by_machine: BTreeMap<String, BTreeSet<Tool>> = BTreeMap::new();
 
     for row in events_30d {
+        if !selected.is_empty() && !selected.contains(&row.event.tool) {
+            continue;
+        }
         if row.event.timestamp.as_microsecond() >= cutoff_24h {
             let c = count_24h.entry(row.machine_id.clone()).or_insert(0);
             *c = c.saturating_add(1);
@@ -94,10 +101,11 @@ pub(super) fn build_machine_summaries(
     let mut out = Vec::with_capacity(records.len());
     for rec in records {
         let status = machine_status(&rec, now_us);
-        let cost_30d = by_machine
+        let events = by_machine
             .get(&rec.machine_id)
-            .map(|evs| price_events(evs, catalog, &empty_cfg).total_cost_nanodollars)
-            .unwrap_or(0);
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let pricing = price_events(events, catalog, &empty_cfg);
         let active_tools: Vec<Tool> = tools_by_machine
             .get(&rec.machine_id)
             .map(|set| set.iter().copied().collect())
@@ -105,7 +113,9 @@ pub(super) fn build_machine_summaries(
         out.push(MachineSummaryDto {
             is_local: state.local_machine_id == rec.machine_id,
             event_count_24h: count_24h.get(&rec.machine_id).copied().unwrap_or(0),
-            cost_nanodollars_30d: cost_30d,
+            event_count_30d: u64::try_from(events.len()).unwrap_or(u64::MAX),
+            unpriced_events_30d: pricing.unpriced_events,
+            cost_nanodollars_30d: pricing.total_cost_nanodollars,
             active_tools,
             last_seen_at: rec.last_seen_at_us.map(format_ts_us),
             created_at: format_ts_us(rec.created_at_us),
@@ -123,8 +133,8 @@ pub(super) fn build_machine_summaries(
 
 pub(crate) async fn machines_route(State(state): State<HubState>) -> Response {
     let now_us = state.clock.now_us();
-    let catalog = state.price_catalog();
-    match build_machine_summaries(&state, now_us, &catalog) {
+    let catalog = state.configured_prices();
+    match build_machine_summaries(&state, now_us, &catalog, &BTreeSet::new()) {
         Ok(machines) => (StatusCode::OK, Json(MachinesResponseDto { machines })).into_response(),
         Err(resp) => resp,
     }

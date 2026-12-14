@@ -1,0 +1,3 @@
+{"at":"2026-12-01T12:00:00Z","sid":"s","via":"gateway","cwd":"/work/private","result":{"id":"r1","model":"short"},"usage":{"in":20,"out":4,"cache":3},"text":"REDACTED_CANARY"}
+{"at":"2026-12-01T12:00:01Z","sid":"s","result":{"id":"bad","model":"short"},"usage":{"in":-1,"out":4},"text":"REDACTED_CANARY"}
+{"at":"2026-12-01T12:00:02Z","sid":"s","result":{"id":"r2","model":"short"},"usage":{"in":10,"out":3}}

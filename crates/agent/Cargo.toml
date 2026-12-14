@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 ctrlc.workspace = true
 jiff.workspace = true
 notify.workspace = true
@@ -16,6 +17,12 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
 proptest.workspace = true

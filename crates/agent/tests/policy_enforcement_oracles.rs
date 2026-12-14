@@ -13,7 +13,7 @@ use tokonomi_agent::service::{
     ServicePlatform, default_hub_service_path, render_hub_launchd_plist, render_hub_systemd_unit,
 };
 use tokonomi_agent::syncer::{EventSyncer, JitterRng, SyncOutcome};
-use tokonomi_core::config::{CapturePolicy, SyncPolicy};
+use tokonomi_core::config::SyncPolicy;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_store::SourceCursor;
 use tokonomi_store::TokonomiStore;
@@ -30,6 +30,8 @@ impl JitterRng for FixedRng {
 
 fn event_with_project(tool: Tool, seq: u64, project: Option<&str>) -> UsageEvent {
     UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: format!("{}-{seq:05}", tool.as_str()),
         tool,
         model: "claude-opus-5-5".to_owned(),
@@ -62,7 +64,7 @@ fn drain(
     Ok(syncer.drain_once(
         store,
         hub,
-        &CapturePolicy::default(),
+        &tokonomi_integrations::config::default_capture(),
         &SyncPolicy::default(),
         Instant::now(),
         wall,

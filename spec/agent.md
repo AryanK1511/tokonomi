@@ -2,7 +2,7 @@
 
 > Scope: the long-running **Agent** in `tokonomi-agent` (`crates/agent`) and its `tokonomi agent run|status|resync|install-service` wiring in `tokonomi-cli`: live OS filesystem watcher, **Project** attribution, offline-capable local trace capture, local trace retention, the event and trace sync loops to a remote **Hub**, **Agent** telemetry, signal shutdown, and the background service.
 >
-> Enrollment, `credentials.json`, the transport guard, and `401` handling are in `spec/hub.md`; **Capture Policy**, **Sync Policy**, **Collection Policy**, and redaction are in `spec/config.md`; the **Tokonomi Store**, **Trace Cursors**, and the pure trace pipeline are in `spec/store.md`. Out of scope: limit windows, calibration, and external notifications.
+> Enrollment, `credentials.json`, the transport guard, and `401` handling are in `spec/hub.md`; **Capture Policy**, **Sync Policy**, **Collection Policy**, and redaction are in `spec/config.md`; the **Tokonomi Store**, **Trace Cursors**, and the pure trace pipeline are in `spec/store.md`. Out of scope: calibration, and external notifications.
 
 ## Crate Boundaries
 
@@ -11,13 +11,35 @@
 
 ## Requests
 
-- **Heartbeat**: `POST /api/v1/agent/heartbeat` with JSON body `{"os", "arch", "agent_version"}`; the response carries `collection_policy`.
+- **Heartbeat**: `POST /api/v1/agent/heartbeat` with JSON body `{"os", "arch", "agent_version"}`; Phase 2 adds optional integration metadata and the response carries `collection_policy`.
 - **Event Ingest**: `POST /api/v1/agent/ingest` with JSON `{"events":[<UsageEvent>...]}`.
 - **Trace Chunk Upload**: `POST /api/v1/agent/traces/chunks` with `Content-Type: application/zstd`, the compressed **Trace Chunk** bytes, and headers `X-Tokonomi-Tool` (Tool ID), `X-Tokonomi-Session-Id`, `X-Tokonomi-Source-Hash`, `X-Tokonomi-Seq` (decimal), and `X-Tokonomi-Sha256` (lowercase hex of the body).
 
 All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R-AUTH-23`).
 
 ---
+
+## Discovery and collection
+
+- `R-DISC-1` [golden, negative]: When starting or periodically rescanning, the **Agent** shall discover enabled local **Tools** at registered or configured roots only, scan available history under existing cursor and **Capture Policy** rules and respect explicit disables across upgrades.
+- `R-DISC-2` [negative]: If a source fails to open or decode as a supported format, then the **Agent** shall retain its last committed **Source Cursor**, record a redacted error for that **Integration** and continue scanning other sources.
+- `R-DISC-3` [golden]: When a scan succeeds, the **Agent** shall update that **Integration**’s last success time and clear its previous error.
+
+### Phase 2 · Fleet discovery
+
+- `R-DISC-4` [golden, negative]: When reporting integration inventory in an authenticated heartbeat, the **Agent** shall send only IDs, display names, colors, safe icons, capabilities, last success times and sanitized status codes, excluding paths, mappings, credentials and record contents.
+
+### Phase 3 · Optional accounts
+
+- `R-CONN-1` [negative]: If the user has not authorized an **Account Connection**, then the **Agent** shall not read provider credentials or poll provider accounts.
+- `R-CONN-2` [golden, negative]: When the user connects an account, the **Agent** shall keep credentials on the authorizing **Machine** using OS credential storage where available, exclude secrets from config, logs and sync, and poll independently of local scans.
+- `R-CONN-3` [negative]: If authorization expires or the user disconnects, then the **Agent** shall stop polling that account, retain history and expose its disconnected state without interrupting other sources.
+
+The authenticated heartbeat accepts an optional `integrations` array. Each entry has `id`, `name`, `color`, optional `icon` (inline PNG), `capabilities`, `status` (connected, detected, disabled, missing or error), optional `last_success_us` and `error` (sanitized code). No source path, local mapping, account identifier or response content is inventory. A failed file takes precedence over sibling successes for the pass. Skipped individual records are warnings. Custom events can carry a normalized git remote as **Project** on sync. Local path fallbacks stay local for these Tools.
+
+Authorization is a local operation. `tokonomi account connect <account>` reads a provider key on stdin for the matching configured account. `tokonomi account disconnect <account>` revokes local consent. The long-running Agent polls independently at most hourly for each explicitly connected account, keyed by account, provider and scope. Polling uses only fixed HTTPS provider endpoints. A scope or provider change requires new consent. OS credential storage is preferred. Where unavailable, a private owner-only credential file is separate from config and the store. A 401 or 403 ends consent until a new connect. Connection status and sanitized observations remain in the local store. No credential entry through the dashboard.
+
+- `R-CONN-4` [golden, negative]: When an authorized account returns usage limits, balances, period costs or resets, the Agent shall persist only validated measurements with scope and units, retaining the last successful data on transport or decoding failure and never interpreting a balance or allowance as a payment.
 
 ## Live OS Filesystem Watcher (`AGNT`)
 
@@ -42,7 +64,7 @@ All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R
 
 ## Local Trace Capture & Retention (`LFT`)
 
-- `R-LFT-11` [golden]: When `TraceCapturer` scans a JSONL or Antigravity source allowed by the **Capture Policy** (`capture.traces = true`, `sources.<tool>.enabled = true`, resolved **Project** allowed by `exclude_projects` and `exclude_trace_projects`), `TraceCapturer` shall read from `trace_cursors` even when `credentials.json` is absent or the remote **Hub** is unreachable, split chunks with `split_jsonl_chunks` or `export_antigravity_rows` and `should_flush_tail`, redact with `capture.redaction`, compress with zstd level 3, write each blob atomically under `traces/<local_machine_id>/<tool>/<source_hash>/<seq:08>.zst`, and commit the `trace_chunks` rows (`synced_at = NULL`, `indexed_at_us = NULL`, `captured_at_us = now`, `project`) and updated `trace_cursors` in one SQLite transaction.
+- `R-LFT-11` [golden]: When `TraceCapturer` scans a trace-capable source allowed by the **Capture Policy** (`capture.traces = true`, `sources.<tool>.enabled = true`, resolved **Project** allowed by `exclude_projects` and `exclude_trace_projects`), `TraceCapturer` shall read from `trace_cursors` even when `credentials.json` is absent or the remote **Hub** is unreachable, split chunks with `split_jsonl_chunks` or `export_antigravity_rows` and `should_flush_tail`, redact with `capture.redaction`, compress with zstd level 3, write each blob atomically under `traces/<local_machine_id>/<tool>/<source_hash>/<seq:08>.zst`, and commit the `trace_chunks` rows (`synced_at = NULL`, `indexed_at_us = NULL`, `captured_at_us = now`, `project`) and updated `trace_cursors` in one SQLite transaction.
 - `R-LFT-12` [golden, negative]: If `TraceCapturer` fails while writing a blob or committing the SQLite transaction, then `TraceCapturer` shall leave `trace_cursors` at its pre-pass offset and `next_seq` while preserving the persisted **Source Hash**, so the next pass writes the same `(source_hash, seq)` idempotently without losing or duplicating **Trace Chunks**.
 - `R-LFT-13` [golden, negative]: Where `capture.traces = false`, `sources.<tool>.enabled = false`, or a source's resolved **Project** is excluded by `capture.exclude_projects` or `capture.exclude_trace_projects`, `TraceCapturer` shall write no **Trace Chunk** and shall leave that source's **Trace Cursor** unchanged.
 - `R-LFT-14` [golden]: When a previously captured coding-tool log file is deleted from disk, the **Agent** shall leave all stored `usage_events`, `sessions`, `trace_chunks`, and **Trace Archive** `.zst` blobs intact so transcripts remain readable locally and uploadable on subsequent remote **Hub** sync.
@@ -64,7 +86,7 @@ All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R
 
 ## Lifecycle CLI (`AGNT`, `POL`)
 
-- `R-AGNT-24` [golden]: When invoked as `tokonomi agent run --once`, the CLI shall scan every configured source whose Tool has `sources.<tool>.enabled = true` into the **Tokonomi Store** and capture its **Trace Chunks** locally regardless of any remote **Collection Policy**, and, if `credentials.json` exists, obtain a **Collection Policy** and upload only the **Unsynced Events** and **Unsynced Chunks** allowed by the effective sync filter (`R-LFT-9`); if `credentials.json` is absent, then the CLI shall send no request.
+- `R-AGNT-24` [golden]: When invoked as `tokonomi agent run --once`, the CLI shall scan every configured source whose Tool has `sources.<tool>.enabled = true` into the **Tokonomi Store** and capture its supported **Trace Chunks** locally under the **Capture Policy** regardless of any remote **Collection Policy**, and, if `credentials.json` exists, obtain a **Collection Policy** and upload only the **Unsynced Events** and **Unsynced Chunks** allowed by the effective sync filter (`R-LFT-9`); if `credentials.json` is absent, then the CLI shall send no Hub request.
 - `R-AGNT-25` [golden]: When invoked as `tokonomi agent install-service`, the CLI shall install through the `ServiceInstaller` boundary a macOS `launchd` plist (`sh.tokonomi.agent`) with `RunAtLoad` and `KeepAlive`, or a Linux `systemd --user` unit (`tokonomi-agent.service`) with `Restart=on-failure`, each executing `tokonomi agent run` with the given `--config` and `--credentials` paths.
 - `R-AGNT-26` [golden]: When invoked as `tokonomi agent status`, the CLI shall report enrollment state (or the credentials error), the **Local Machine**'s **Tokonomi Store** queue counts (total, synced, unsynced), and watched versus missing source directories, as JSON when `--json` is passed.
 - `R-AGNT-27` [golden]: When invoked as `tokonomi agent resync`, the CLI shall reset sync state on the configured **Tokonomi Store** as specified in `R-LFT-20` and report the number of **Usage Event** rows reset.

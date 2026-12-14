@@ -2,4 +2,4 @@
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolId } from "./ToolId";
 
-export type SessionStep = { event_id: string, timestamp: string, offset_ms: number, duration_ms: number, model: string, tool: ToolId, session_id: string, is_subagent: boolean, subagent_id: string | null, label: string, tokens: TokenCounts, cost_nanodollars: number, };
+export type SessionStep = { provider: string | null, billing_account: string | null, priced: boolean, estimated_using: string | null, event_id: string, timestamp: string, offset_ms: number, duration_ms: number, model: string, tool: ToolId, session_id: string, is_subagent: boolean, subagent_id: string | null, label: string, tokens: TokenCounts, cost_nanodollars: number | bigint, };

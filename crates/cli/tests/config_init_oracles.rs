@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokonomi_cli::cli::run_cli;
 use tokonomi_cli::config::resolve_hub_db_path;
-use tokonomi_core::config::parse_tokonomi_config;
+use tokonomi_integrations::config::parse_tokonomi_config;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use tokonomi_integrations::registry::tool_filter;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use tokonomi_core::config::resolve_plan_prices;
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::pricing::{
     PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_events,
 };
+use tokonomi_integrations::config::resolve_plan_prices;
 use tokonomi_store::StoreError;
 use tokonomi_store::TokonomiStore;
 use tokonomi_store::{QueryFilter, SubagentFilter};
@@ -149,8 +150,10 @@ fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
                     Some(v) => v,
                     None => take_value(args, &mut i, "--tool")?,
                 };
-                parsed.tool =
-                    Some(Tool::from_str(&val).map_err(|e| CliError::Args(e.to_string()))?);
+                parsed.tool = Some(
+                    tool_filter(&val)
+                        .ok_or_else(|| CliError::Args(format!("unknown tool: {val}")))?,
+                );
             }
             "--model" => {
                 let val = match inline_val {
@@ -199,14 +202,20 @@ pub(crate) fn run_local(
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
     let mut store = TokonomiStore::open(&db_path)?;
 
+    let sources = agent_sources(&config);
+    if let Some(id) = parsed.tool
+        && !sources.registry.contains(id)
+        && !store.historical_tools()?.contains(&id)
+    {
+        return Err(CliError::Args(format!("unknown tool: {}", id.as_str())));
+    }
     if !parsed.no_scan {
-        let sources = agent_sources(&config);
         let _ = scan_into_store(&mut store, &sources)?;
     }
 
     let mut sources = crate::pricing_cache::PricingRefresh::load(cache_dir);
     sources.refresh_due(now, fetcher);
-    let catalog = sources.catalog();
+    let catalog = config.configured_prices(sources.catalog());
 
     let (mut since, mut until) = match parsed.month {
         Some((y, m)) => {

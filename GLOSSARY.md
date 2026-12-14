@@ -4,6 +4,42 @@ Tokonomi tracks token usage and redacted session traces from local AI coding too
 
 ## Language
 
+**Tool**:
+The application or custom agent a person uses to run a **Session**, such as Cursor or Claude Code.
+_Avoid_: Agent, provider
+
+**Provider**:
+The service that served a model response, when known. The **Model** name alone does not identify the service.
+_Avoid_: Model developer, billing vendor
+
+**Model**:
+The named model that generated a response, independent of the **Tool**, **Provider** and **Billing Account**.
+_Avoid_: Provider, model family
+
+**Billing Account**:
+The subscription, pay-as-you-go account or self-hosted setup to which usage is attributed, when known. A **Tool** can use multiple **Billing Accounts**, and one **Billing Account** can cover multiple **Tools**, **Models** and **Machines**.
+_Avoid_: Provider, plan name, account connection
+
+**Actual Spend**:
+Charges paid for a **Billing Account**, reported by the billing service or entered manually, attributed to the person or organization paying them.
+_Avoid_: API cost, estimated cost
+
+**Effective Cost**:
+The cost attributed to a reporting period for a **Billing Account**, including the share of subscription fees covering that period, prepaid credits consumed and metered charges incurred. It is the denominator for subscription ROI.
+_Avoid_: Actual spend, payment amount
+
+**API-Equivalent Value**:
+The estimated price of recorded token usage at the applicable **Rate Cards**, independent of how the **Billing Account** is charged.
+_Avoid_: Actual spend, savings
+
+**Integration**:
+A way for Tokonomi to collect usage or subscription data from a **Tool** or **Provider**. A built-in **Integration** ships with Tokonomi, and a declarative **Integration** uses user-defined source and field mappings.
+_Avoid_: Tool, account connection
+
+**Integration Manifest**:
+The portable definition of an **Integration**, including its identity, branding, capabilities and source defaults. A custom **Integration Manifest** also describes how to map source fields, while per-**Machine** preferences live in **Tokonomi Config**.
+_Avoid_: User preferences, Tokonomi Config
+
 **Usage Event**:
 One deduplicated record of tokens consumed by a single model response, identified by a deterministic event ID.
 _Avoid_: Log line, request
@@ -67,6 +103,10 @@ _Avoid_: Server, backend, dashboard
 **Agent**:
 The background process on one **Machine** that scans tool logs into the **Tokonomi Store** and **Trace Archive** and—when enrolled with a remote **Hub**—pushes **Unsynced Events** and **Unsynced Chunks**.
 _Avoid_: Collector, daemon, client
+
+**Account Connection**:
+An optional link a user authorizes on one **Machine** so its **Agent** can retrieve usage from a provider account. The credentials stay on that **Machine**.
+_Avoid_: Enrollment, account sync
 
 **Machine**:
 One computer tracked in the **Tokonomi Store**, identified by an `m_` machine ID.

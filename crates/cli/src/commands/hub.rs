@@ -162,9 +162,9 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
                 },
                 ["--session", machine_id, tool, session_id] => TraceDeletion::Session {
                     machine_id: (*machine_id).to_owned(),
-                    tool: tool
-                        .parse()
-                        .map_err(|_| CliError::Args(format!("unknown tool `{tool}`")))?,
+                    tool: tokonomi_integrations::registry::tool_filter(tool)
+                        .filter(|id| tokonomi_integrations::registry::trace_format(*id).is_some())
+                        .ok_or_else(|| CliError::Args(format!("unknown tool `{tool}`")))?,
                     session_id: (*session_id).to_owned(),
                 },
                 _ => {

@@ -1,9 +1,7 @@
 use std::path::PathBuf;
 
-use tokonomi_core::config::{
-    AntigravitySource, ClaudeCodeSource, CodexSource, SourcesSection, parse_tokonomi_config,
-};
 use tokonomi_core::model::Tool;
+use tokonomi_integrations::config::{SourcesSection, parse_tokonomi_config};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -26,37 +24,32 @@ fn tool_keyed_sources_parse_with_enabled_defaulting_to_true() -> TestResult {
           }
         }"#,
     )?;
+    assert!(parsed.sources.enabled(Tool::ClaudeCode));
+    assert!(!parsed.sources.enabled(Tool::Codex));
+    assert!(parsed.sources.enabled(Tool::Antigravity));
     assert_eq!(
-        parsed.sources,
-        SourcesSection {
-            claude_code: ClaudeCodeSource {
-                enabled: true,
-                projects_dirs: Some(vec![PathBuf::from("/a"), PathBuf::from("/b")]),
-            },
-            codex: CodexSource {
-                enabled: false,
-                sessions_dirs: Some(Vec::new()),
-            },
-            antigravity: AntigravitySource {
-                enabled: true,
-                conversations_dirs: None,
-            },
-        }
+        parsed.sources.folders(Tool::ClaudeCode),
+        Some([PathBuf::from("/a"), PathBuf::from("/b")].as_slice())
     );
+    assert_eq!(parsed.sources.folders(Tool::Codex), Some([].as_slice()));
+    assert_eq!(parsed.sources.folders(Tool::Antigravity), None);
+    let builtin = tokonomi_integrations::registry::Registry::builtin().tools();
     assert_eq!(
         parsed.capture.tools,
-        vec![Tool::ClaudeCode, Tool::Antigravity]
+        builtin
+            .iter()
+            .copied()
+            .filter(|t| *t != Tool::Codex)
+            .collect::<Vec<_>>()
     );
 
     let empty = parse_tokonomi_config(r#"{"sources":{}}"#)?;
     assert_eq!(empty.sources, SourcesSection::default());
-    assert!(empty.sources.claude_code.enabled);
-    assert!(empty.sources.codex.enabled);
-    assert!(empty.sources.antigravity.enabled);
-    assert_eq!(
-        empty.capture.tools,
-        vec![Tool::ClaudeCode, Tool::Codex, Tool::Antigravity]
-    );
+    for tool in &builtin {
+        assert!(empty.sources.enabled(*tool));
+        assert_eq!(empty.sources.folders(*tool), None);
+    }
+    assert_eq!(empty.capture.tools, builtin);
 
     for (raw, key) in [
         (r#"{"sources":{"cursor":{}}}"#, "cursor"),

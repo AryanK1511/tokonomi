@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use tokonomi_agent::project::{ProjectResolver, SessionProjectTracker};
@@ -21,24 +22,23 @@ pub(crate) fn agent_sources(config: &LocalConfig) -> SourcesConfig {
 /// subagent sessions without a cwd inherit their parent session's Project.
 pub(crate) struct ProjectAttribution {
     resolver: ProjectResolver,
-    pub(crate) tracker: SessionProjectTracker,
+    trackers: BTreeMap<Tool, SessionProjectTracker>,
 }
 
 impl ProjectAttribution {
     pub(crate) fn new() -> Self {
         Self {
             resolver: ProjectResolver::new(home_dir()),
-            tracker: SessionProjectTracker::new(),
+            trackers: BTreeMap::new(),
         }
     }
 
     pub(crate) fn hydrate(&mut self, store: &TokonomiStore) -> Result<(), StoreError> {
         let local = store.local_machine_id()?;
         for session in store.list_sessions(Some(&local))? {
-            if let (Some(project), None) = (session.project, self.tracker.get(&session.session_id))
-            {
-                self.tracker
-                    .record_session_project(&session.session_id, project);
+            let tracker = self.trackers.entry(session.tool).or_default();
+            if let (Some(project), None) = (session.project, tracker.get(&session.session_id)) {
+                tracker.record_session_project(&session.session_id, project);
             }
         }
         Ok(())
@@ -46,17 +46,26 @@ impl ProjectAttribution {
 
     pub(crate) fn attribute(&mut self, event: &mut UsageEvent) {
         let cwd = event.project.take();
-        event.project = self.tracker.resolve_for_session(
-            &event.session_id,
-            event.parent_session_id.as_deref(),
-            cwd.as_deref().map(Path::new),
-            &mut self.resolver,
-        );
+        event.project = self
+            .trackers
+            .entry(event.tool)
+            .or_default()
+            .resolve_for_session(
+                &event.session_id,
+                event.parent_session_id.as_deref(),
+                cwd.as_deref().map(Path::new),
+                &mut self.resolver,
+            );
+    }
+
+    pub(crate) fn project(&self, tool: Tool, session: &str) -> Option<&str> {
+        self.trackers.get(&tool)?.get(session)
     }
 
     pub(crate) fn jsonl_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
         let session_id = session_id_for(tool, path);
-        if let Some(project) = self.tracker.get(&session_id) {
+        let tracker = self.trackers.entry(tool).or_default();
+        if let Some(project) = tracker.get(&session_id) {
             return Some(project.to_owned());
         }
         let meta = extract_jsonl_source_metadata(tool, path);
@@ -64,7 +73,7 @@ impl ProjectAttribution {
             .parent_session_id
             .as_deref()
             .or(meta.session_id.as_deref());
-        if let Some(project) = self.tracker.resolve_for_session(
+        if let Some(project) = tracker.resolve_for_session(
             &session_id,
             parent,
             meta.cwd.as_deref().map(Path::new),
@@ -72,9 +81,8 @@ impl ProjectAttribution {
         ) {
             return Some(project);
         }
-        let owned = self.tracker.get(meta.session_id.as_deref()?)?.to_owned();
-        self.tracker
-            .record_session_project(&session_id, owned.clone());
+        let owned = tracker.get(meta.session_id.as_deref()?)?.to_owned();
+        tracker.record_session_project(&session_id, owned.clone());
         Some(owned)
     }
 }

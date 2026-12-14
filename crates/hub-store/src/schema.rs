@@ -18,6 +18,8 @@ diesel::table! {
         cache_write_5m_tokens -> BigInt,
         cache_write_1h_tokens -> BigInt,
         synced_at -> Nullable<BigInt>,
+        provider -> Nullable<Text>,
+        response_hash -> Nullable<Text>,
     }
 }
 

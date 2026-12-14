@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
-use tokonomi_core::config::{
-    ConfigError as TokonomiConfigError, TokonomiConfig, parse_tokonomi_config,
-};
+use tokonomi_integrations::config::{ConfigError as TokonomiConfigError, TokonomiConfig, parse_at};
 
 pub use tokonomi_agent::config::{SourcesConfig, WatcherConfig, resolve_sources};
 
@@ -34,7 +32,7 @@ pub fn load_config(
         }
         None => default_path,
     };
-    Ok(parse_tokonomi_config(&std::fs::read_to_string(path)?)?)
+    Ok(parse_at(path, &std::fs::read_to_string(path)?)?)
 }
 
 pub(crate) use tokonomi_agent::config::home_dir;

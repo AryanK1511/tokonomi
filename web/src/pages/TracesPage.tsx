@@ -30,13 +30,8 @@ import {
   Panel,
   ToolBadge,
 } from "@/components/ui/primitives";
-import {
-  ALL_TOOLS,
-  formatInteger,
-  formatRelativeTime,
-  shortProjectName,
-  TOOL_META,
-} from "@/lib/format";
+import { formatInteger, formatRelativeTime, shortProjectName } from "@/lib/format";
+import { ToolFilter } from "@/components/integrations/ToolFilter";
 import { cn } from "@/lib/utils";
 
 function escapeRegex(text: string): string {
@@ -147,8 +142,7 @@ function VirtualizedTranscript({
           const Icon = meta.icon;
           const isOpen = !collapsed[turn.turn_index];
           const isHighlighted = highlightedTurn === turn.turn_index;
-          const isCodeBlock =
-            turn.role === "tool_call" || turn.role === "tool_result";
+          const isCodeBlock = turn.role === "tool_call" || turn.role === "tool_result";
 
           return (
             <div key={turn.turn_index} data-index={vItem.index}>
@@ -171,9 +165,7 @@ function VirtualizedTranscript({
                       <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     )}
                     <Icon className={cn("h-3.5 w-3.5", meta.colorClass)} />
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {meta.label}
-                    </span>
+                    <span className="font-medium text-[var(--text-primary)]">{meta.label}</span>
                     {turn.tool_name && (
                       <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                         {turn.tool_name}
@@ -202,7 +194,6 @@ function VirtualizedTranscript({
                       {turn.content}
                     </p>
                   )}
-
                 </Collapsible.Content>
               </Collapsible.Root>
             </div>
@@ -216,7 +207,7 @@ function VirtualizedTranscript({
 export function TracesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
-  const [toolFilter, setToolFilter] = useState("all");
+  const [toolFilter, setToolFilter] = useState("");
   const [machineFilter, setMachineFilter] = useState("all");
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
 
@@ -234,24 +225,27 @@ export function TracesPage() {
   const machineId = searchParams.get("machine");
   const sessionId = searchParams.get("session");
   const first = searchQuery.data?.hits[0];
-  const effectiveSelected = machineId && sessionId
-    ? {
-        machineId,
-        sessionId,
-        tool: searchParams.get("tool") || undefined,
-        turnIndex: searchParams.has("turn") ? Number(searchParams.get("turn")) : null,
-      }
-    : first && {
-        machineId: first.machine_id,
-        sessionId: first.session_id,
-        tool: first.tool,
-        turnIndex: first.turn_index,
-      };
+  const effectiveSelected =
+    machineId && sessionId
+      ? {
+          machineId,
+          sessionId,
+          tool: searchParams.get("tool") || undefined,
+          turnIndex: searchParams.has("turn") ? Number(searchParams.get("turn")) : null,
+        }
+      : first && {
+          machineId: first.machine_id,
+          sessionId: first.session_id,
+          tool: first.tool,
+          turnIndex: first.turn_index,
+        };
 
   const transcriptQuery = useTraceSessionQuery(effectiveSelected ?? null);
   const transcript = transcriptQuery.data;
   const [target, setTarget] = useState<typeof transcript>();
-  const canDelete = transcript?.tool && !transcriptQuery.error &&
+  const canDelete =
+    transcript?.tool &&
+    !transcriptQuery.error &&
     transcript.machine_id === effectiveSelected?.machineId &&
     transcript.session_id === effectiveSelected.sessionId &&
     (!effectiveSelected.tool || transcript.tool === effectiveSelected.tool);
@@ -314,46 +308,32 @@ export function TracesPage() {
           <Input
             aria-label="Search traces"
             value={query}
-            onChange={(e) => { clearSelection(); setQuery(e.target.value); }}
+            onChange={(e) => {
+              clearSelection();
+              setQuery(e.target.value);
+            }}
             placeholder="Instant FTS5 search across prompts, replies, tool calls (e.g. ETag, FTS5, resolve_asset)…"
             className="h-9 pl-9 font-mono text-xs"
           />
         </div>
 
-        <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5">
-          <button
-            type="button"
-            onClick={() => { clearSelection(); setToolFilter("all"); }}
-            className={cn(
-              "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-              toolFilter === "all"
-                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-            )}
-          >
-            All
-          </button>
-          {ALL_TOOLS.map((tool) => (
-            <button
-              key={tool}
-              type="button"
-              onClick={() => { clearSelection(); setToolFilter(tool); }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                toolFilter === tool
-                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              )}
-            >
-              {TOOL_META[tool].shortLabel}
-            </button>
-          ))}
-        </div>
+        <ToolFilter
+          single
+          traces
+          selected={toolFilter ? [toolFilter] : []}
+          onChange={(selected) => {
+            clearSelection();
+            setToolFilter(selected[0] ?? "");
+          }}
+        />
 
         <select
           aria-label="Filter traces by machine"
           value={machineFilter}
-          onChange={(e) => { clearSelection(); setMachineFilter(e.target.value); }}
+          onChange={(e) => {
+            clearSelection();
+            setMachineFilter(e.target.value);
+          }}
           className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 font-mono text-xs text-[var(--text-primary)]"
         >
           <option value="all">All Machines</option>
@@ -371,8 +351,7 @@ export function TracesPage() {
             <span className="font-semibold">Search Matches</span>
             {searchQuery.data && (
               <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                {formatInteger(searchQuery.data.total_hits)} hits ·{" "}
-                {searchQuery.data.elapsed_ms}ms
+                {formatInteger(searchQuery.data.total_hits)} hits · {searchQuery.data.elapsed_ms}ms
               </span>
             )}
           </div>
@@ -462,11 +441,7 @@ export function TracesPage() {
             )}
 
             {canDelete && (
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => setTarget(transcript)}
-              >
+              <Button variant="danger" size="sm" onClick={() => setTarget(transcript)}>
                 <Trash2 className="h-3.5 w-3.5" />
                 Delete Trace
               </Button>
@@ -498,7 +473,9 @@ export function TracesPage() {
 
       <Modal
         open={Boolean(canDelete && target === transcript)}
-        onOpenChange={(open) => { if (!open) setTarget(undefined); }}
+        onOpenChange={(open) => {
+          if (!open) setTarget(undefined);
+        }}
         title="Delete Trace Transcript?"
         description="This permanently removes archived trace chunks and FTS5 index rows for this session."
       >

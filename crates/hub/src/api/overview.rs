@@ -1,27 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use tokonomi_core::config::{Subscription, provider_for_tool, resolve_plan_prices};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_core::pricing::{PricingConfig, compute_roi_bps, price_events};
+use tokonomi_core::pricing::{PricingConfig, compute_roi_bps, grouped_prices, price_events};
 use tokonomi_hub_store::UsageQueryFilter;
+use tokonomi_integrations::config::{Subscription, provider_for_tool, resolve_plan_prices};
 use ts_rs::TS;
 
 use super::machines::{MachineSummaryDto, build_machine_summaries};
 use super::{bad_request, format_ts_us, parse_range, ratio_bps};
 use crate::{HubState, error_response, store_err};
 
-const ALL_TOOLS: [Tool; 3] = [Tool::ClaudeCode, Tool::Codex, Tool::Antigravity];
+use tokonomi_integrations::registry::{Registry, builtin};
 
 pub(super) fn plan_display_for_tool(
     subscriptions: &[Subscription],
     tool: Tool,
 ) -> (Option<String>, Option<String>) {
     let provider = provider_for_tool(tool);
+    if provider.is_empty() {
+        return (None, None);
+    }
     let matching: Vec<&Subscription> = subscriptions
         .iter()
         .filter(|s| s.provider == provider)
@@ -43,6 +46,7 @@ pub(super) fn plan_display_for_tool(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct OverviewQuery {
     range: Option<String>,
 }
@@ -53,11 +57,15 @@ struct ToolRoiSummaryDto {
     tool: Tool,
     plan_id: Option<String>,
     plan_label: Option<String>,
+    #[ts(type = "number | bigint | null")]
     plan_price_nanodollars: Option<u64>,
+    #[ts(type = "number | bigint")]
     api_cost_nanodollars: u64,
+    #[ts(type = "number | bigint | null")]
     roi_bps: Option<u64>,
     tokens: TokenCounts,
     event_count: u64,
+    unpriced_events: u64,
     session_count: u64,
 }
 
@@ -65,10 +73,10 @@ struct ToolRoiSummaryDto {
 #[ts(rename = "BurnPoint")]
 struct BurnPointDto {
     bucket: String,
-    claude_code_nanodollars: u64,
-    codex_nanodollars: u64,
-    antigravity_nanodollars: u64,
+    by_tool_nanodollars: super::ByToolNanodollars,
+    #[ts(type = "number | bigint")]
     total_nanodollars: u64,
+    #[ts(type = "number | bigint")]
     total_tokens: u64,
 }
 
@@ -78,8 +86,11 @@ struct OverviewResponseDto {
     range: &'static str,
     generated_at: String,
     total_tokens: TokenCounts,
+    #[ts(type = "number | bigint")]
     total_api_cost_nanodollars: u64,
+    #[ts(type = "number | bigint | null")]
     total_plan_price_nanodollars: Option<u64>,
+    #[ts(type = "number | bigint | null")]
     overall_roi_bps: Option<u64>,
     active_machine_count: usize,
     total_machine_count: usize,
@@ -96,22 +107,34 @@ struct OverviewResponseDto {
 
 pub(crate) async fn overview_route(
     State(state): State<HubState>,
-    Query(query): Query<OverviewQuery>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
+    let (query, selected) = match super::report_query::<OverviewQuery>(&state, raw.as_deref()) {
+        Ok(parsed) => parsed,
+        Err(e) => return bad_request(e),
+    };
     let now_us = state.clock.now_us();
     let (range_label, since_us) = match parse_range(query.range.as_deref(), now_us) {
         Ok(parsed) => parsed,
         Err(err) => return bad_request(err),
     };
 
-    let catalog = state.price_catalog();
+    let catalog = state.configured_prices();
     let subscriptions = state.with_active(|c| c.subscriptions.clone());
-    let plan_prices = resolve_plan_prices(&subscriptions);
+    let mut plan_prices = resolve_plan_prices(&subscriptions);
+    if !selected.is_empty() {
+        plan_prices.by_tool.retain(|t, _| selected.contains(t));
+        plan_prices.overall_nanodollars = plan_prices
+            .by_tool
+            .values()
+            .copied()
+            .fold(0, u64::saturating_add);
+    }
     let pricing_cfg = PricingConfig {
         plan_prices_nanodollars: plan_prices.by_tool.clone(),
     };
 
-    let rows = match state.store.query_usage_events(&UsageQueryFilter {
+    let mut rows = match state.store.query_usage_events(&UsageQueryFilter {
         since_us,
         ..UsageQueryFilter::default()
     }) {
@@ -119,7 +142,8 @@ pub(crate) async fn overview_route(
         Err(err) => return error_response(&store_err(err)),
     };
 
-    let machines = match build_machine_summaries(&state, now_us, &catalog) {
+    rows.retain(|row| selected.is_empty() || selected.contains(&row.event.tool));
+    let machines = match build_machine_summaries(&state, now_us, &catalog, &selected) {
         Ok(m) => m,
         Err(resp) => return resp,
     };
@@ -162,20 +186,38 @@ pub(crate) async fn overview_route(
         *d_tok = d_tok.saturating_add(ev.tokens.total());
     }
 
-    let by_tool: Vec<ToolRoiSummaryDto> = ALL_TOOLS
+    let mut tools: Vec<_> = Registry::builtin()
+        .tools()
+        .into_iter()
+        .filter(|t| {
+            builtin(*t).is_some_and(|m| m.include_in_initial_config())
+                && (selected.is_empty() || selected.contains(t))
+        })
+        .collect();
+    for &tool in tokens_by_tool
+        .keys()
+        .chain(plan_prices.by_tool.keys())
+        .chain(selected.iter())
+    {
+        if !tools.contains(&tool) {
+            tools.push(tool);
+        }
+    }
+    let by_tool: Vec<ToolRoiSummaryDto> = tools
         .into_iter()
         .map(|tool| {
             let (plan_id, plan_label) = plan_display_for_tool(&subscriptions, tool);
-            let plan_nano = plan_prices.by_tool.get(&tool).copied().unwrap_or(0);
+            let plan_nano = plan_prices.by_tool.get(&tool).copied();
             let api_cost = report.cost_by_tool.get(&tool).copied().unwrap_or(0);
             ToolRoiSummaryDto {
                 tool,
                 plan_id,
                 plan_label,
-                plan_price_nanodollars: (plan_nano > 0).then_some(plan_nano),
+                plan_price_nanodollars: plan_nano,
                 api_cost_nanodollars: api_cost,
-                roi_bps: compute_roi_bps(api_cost, plan_nano),
+                roi_bps: compute_roi_bps(api_cost, plan_nano.unwrap_or_default()),
                 tokens: tokens_by_tool.get(&tool).copied().unwrap_or_default(),
+                unpriced_events: report.unpriced_by_tool.get(&tool).copied().unwrap_or(0),
                 event_count: events_by_tool.get(&tool).copied().unwrap_or(0),
                 session_count: sessions_by_tool
                     .get(&tool)
@@ -184,31 +226,20 @@ pub(crate) async fn overview_route(
         })
         .collect();
 
-    let empty_cfg = PricingConfig::default();
-    let burn_series: Vec<BurnPointDto> = events_by_day
+    let prices = grouped_prices(
+        events_by_day
+            .iter()
+            .map(|(key, events)| (key, events.as_slice())),
+        &catalog,
+        report.total_cost_nanodollars,
+    );
+    let burn_series: Vec<BurnPointDto> = prices
         .into_iter()
-        .map(|(bucket, day_events)| {
-            let day_report = price_events(&day_events, &catalog, &empty_cfg);
-            BurnPointDto {
-                claude_code_nanodollars: day_report
-                    .cost_by_tool
-                    .get(&Tool::ClaudeCode)
-                    .copied()
-                    .unwrap_or(0),
-                codex_nanodollars: day_report
-                    .cost_by_tool
-                    .get(&Tool::Codex)
-                    .copied()
-                    .unwrap_or(0),
-                antigravity_nanodollars: day_report
-                    .cost_by_tool
-                    .get(&Tool::Antigravity)
-                    .copied()
-                    .unwrap_or(0),
-                total_nanodollars: day_report.total_cost_nanodollars,
-                total_tokens: tokens_by_day.get(&bucket).copied().unwrap_or(0),
-                bucket,
-            }
+        .map(|(bucket, day)| BurnPointDto {
+            by_tool_nanodollars: super::ByToolNanodollars(day.by_tool),
+            total_nanodollars: day.total_nanodollars,
+            total_tokens: tokens_by_day.get(&bucket).copied().unwrap_or(0),
+            bucket,
         })
         .collect();
 
@@ -218,8 +249,12 @@ pub(crate) async fn overview_route(
         .saturating_add(total_tokens.cache_write_5m_tokens)
         .saturating_add(total_tokens.cache_write_1h_tokens);
 
-    let total_plan =
-        (plan_prices.overall_nanodollars > 0).then_some(plan_prices.overall_nanodollars);
+    let has_plan = if selected.is_empty() {
+        !subscriptions.is_empty()
+    } else {
+        !plan_prices.by_tool.is_empty()
+    };
+    let total_plan = has_plan.then_some(plan_prices.overall_nanodollars);
     let overall_roi_bps = compute_roi_bps(
         report.total_cost_nanodollars,
         plan_prices.overall_nanodollars,

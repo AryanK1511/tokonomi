@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { hubFetch, withFilters } from "./client";
+import { getMetrics, withFilters } from "./client";
 import type { SessionDetailResponse } from "./generated/SessionDetailResponse";
 import type { SessionsResponse } from "./generated/SessionsResponse";
 import { hubKeys } from "./keys";
@@ -19,7 +19,7 @@ export interface SessionFilters {
 export function getSessions(filters: SessionFilters = {}): Promise<SessionsResponse> {
   const qs = withFilters(new URLSearchParams(), { ...filters });
   const suffix = qs.size ? `?${qs}` : "";
-  return hubFetch(`/sessions${suffix}`);
+  return getMetrics(`/sessions${suffix}`);
 }
 
 export function getSessionDetail(
@@ -27,7 +27,7 @@ export function getSessionDetail(
   sessionId: string,
   tool?: string,
 ): Promise<SessionDetailResponse> {
-  return hubFetch(
+  return getMetrics(
     `/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}${tool ? `?tool=${encodeURIComponent(tool)}` : ""}`,
   );
 }

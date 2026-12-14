@@ -1,3 +1,4 @@
+pub(crate) mod account;
 pub(crate) mod agent;
 #[cfg(feature = "hub")]
 pub(crate) mod dashboard;

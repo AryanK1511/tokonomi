@@ -5,7 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { AlertTriangle, X } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import type { ToolId } from "@/api/hub/types";
-import { TOOL_META } from "@/lib/format";
+import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
@@ -56,7 +56,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none",
+        "h-8 w-full min-w-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none",
         className,
       )}
       {...props}
@@ -85,26 +85,24 @@ export function Panel({
 
 export function ToolBadge({
   tool,
+  machine,
   compact = false,
 }: {
   tool: ToolId;
+  machine?: string;
   compact?: boolean;
 }) {
-  const meta = TOOL_META[tool];
+  const meta = useCatalog().meta(tool, machine);
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+      className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)]"
       style={{
-        backgroundColor: meta.softBg,
-        border: `1px solid ${meta.borderColor}`,
-        color: meta.color,
+        backgroundColor: meta.color + "1F",
+        border: `1px solid ${meta.color + "55"}`,
       }}
     >
-      <span
-        className="h-1.5 w-1.5 rounded-full"
-        style={{ backgroundColor: meta.color }}
-      />
-      {compact ? meta.shortLabel : meta.label}
+      <IntegrationIcon id={tool} machine={machine} className="size-4 rounded" />
+      <span className="truncate">{compact ? meta.shortLabel : meta.label}</span>
     </span>
   );
 }
@@ -240,7 +238,7 @@ export function Modal({
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]" />
-        <DialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-2xl focus:outline-none">
+        <DialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-2xl focus:outline-none">
           <div className="flex items-start justify-between gap-3">
             <div>
               <DialogPrimitive.Title className="text-sm font-semibold text-[var(--text-primary)]">
@@ -277,13 +275,13 @@ export function PageHeader({
 }) {
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div>
+      <div className="min-w-0 break-words">
         <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
           {title}
         </h1>
         <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{subtitle}</p>
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }

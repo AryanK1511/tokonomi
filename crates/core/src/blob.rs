@@ -57,9 +57,11 @@ fn is_valid_key(key: &str) -> bool {
     let [prefix, machine, tool, hash, file] = parts.as_slice() else {
         return false;
     };
-    let tool_ok = [Tool::ClaudeCode, Tool::Codex, Tool::Antigravity]
-        .iter()
-        .any(|t| t.as_str() == *tool);
+    let tool_ok = tool
+        .parse::<Tool>()
+        .ok()
+        .and_then(Tool::archive_format)
+        .is_some();
     let seq = file.strip_suffix(".zst").unwrap_or("");
     *prefix == "traces"
         && !machine.is_empty()

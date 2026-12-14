@@ -11,7 +11,9 @@ name = "tokonomi"
 path = "src/main.rs"
 
 [dependencies]
+tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 jiff.workspace = true
+rpassword = "7"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

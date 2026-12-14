@@ -1,5 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import json from "core-js-pure/es/json";
+import { decimalAmount, parseAmount } from "@/lib/amounts";
+import { parseExactJson, stringifyExactJson } from "../exact-json";
 import { HttpError } from "../http";
+import type { RateCard } from "./generated/RateCard";
+export type { RateCard };
+export type { ModelRates } from "./generated/ModelRates";
+export type { TierMode } from "./generated/TierMode";
+import type { Billing } from "./billing";
 import { hubKeys } from "./keys";
 import type { MutationCallbacks } from "./mutation";
 import type { ToolId } from "./types";
@@ -8,7 +16,7 @@ import type { ToolId } from "./types";
 export interface HubSubscription {
   provider: string;
   plan: string;
-  custom_monthly_usd?: number;
+  custom_monthly_usd?: number | string;
 }
 
 export interface HubRedactionOverride {
@@ -35,7 +43,7 @@ export interface HubSettings {
   };
   logging: {
     traces: boolean;
-    tools: ToolId[];
+    tools?: ToolId[];
     exclude_projects: string[];
     exclude_trace_projects: string[];
     redaction: {
@@ -48,6 +56,9 @@ export interface HubSettings {
 
 export interface TokonomiConfig {
   subscriptions: HubSubscription[];
+  billing?: Billing;
+  model_aliases?: Record<string, string>;
+  pricing_overrides?: Record<string, RateCard>;
   hub: HubSettings;
   [agentOwnedKey: string]: unknown;
 }
@@ -76,6 +87,46 @@ export class ConfigConflictError extends HttpError {
   }
 }
 
+export function parseConfigJson(text: string): TokonomiConfig {
+  const value = parseExactJson(text);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new SyntaxError("Expected a settings object");
+  }
+  const draft = value as TokonomiConfig;
+  if (draft.subscriptions !== undefined) {
+    if (!Array.isArray(draft.subscriptions))
+      throw new SyntaxError("Expected a subscriptions array");
+    // Reject quoted overrides in the raw editor before they can become form inputs.
+    const originals = JSON.parse(text).subscriptions;
+    draft.subscriptions.forEach((entry, i) => {
+      if (typeof entry?.provider !== "string" || typeof entry.plan !== "string") {
+        throw new SyntaxError("Expected a subscription provider and plan");
+      }
+      if (
+        entry.custom_monthly_usd != null &&
+        (typeof originals[i].custom_monthly_usd !== "number" ||
+          parseAmount(String(entry.custom_monthly_usd)) == null)
+      ) {
+        throw new SyntaxError(
+          "Use a non-negative USD number with up to nine decimal places and no exponent",
+        );
+      }
+    });
+  }
+  return draft;
+}
+
+export function formatConfigJson(config: TokonomiConfig): string {
+  if (!Array.isArray(config.subscriptions)) return stringifyExactJson(config);
+  const subscriptions = config.subscriptions.map((entry) => {
+    if (entry?.custom_monthly_usd == null) return entry;
+    const amount = parseAmount(String(entry.custom_monthly_usd));
+    if (amount === null) return entry;
+    return { ...entry, custom_monthly_usd: json.rawJSON(decimalAmount(amount)) };
+  });
+  return stringifyExactJson({ ...config, subscriptions });
+}
+
 function normalizeConfigResponse(
   payload: ConfigPayload,
   headerEtag: string | null,
@@ -86,7 +137,7 @@ function normalizeConfigResponse(
     revision: payload.revision,
     error: payload.error,
     etag,
-    raw_json: JSON.stringify(payload.config, null, 2),
+    raw_json: formatConfigJson(payload.config),
   };
 }
 
@@ -95,12 +146,9 @@ export async function getConfig(): Promise<HubConfigResponse> {
     headers: { Accept: "application/json" },
   });
   if (!response.ok) {
-    throw new HttpError(
-      response.status,
-      `Failed to load config (${response.status})`,
-    );
+    throw new HttpError(response.status, `Failed to load config (${response.status})`);
   }
-  const data = (await response.json()) as ConfigPayload;
+  const data = parseExactJson(await response.text()) as ConfigPayload;
   return normalizeConfigResponse(data, response.headers.get("etag"));
 }
 
@@ -115,13 +163,13 @@ export async function saveConfig(
       "Content-Type": "application/json",
       "If-Match": ifMatch,
     },
-    body: JSON.stringify(config, null, 2),
+    body: formatConfigJson(config),
   });
 
   if (response.status === 409) {
     let latest: HubConfigResponse | null = null;
     try {
-      const payload = (await response.json()) as Partial<ConfigPayload>;
+      const payload = parseExactJson(await response.text()) as Partial<ConfigPayload>;
       if (payload && payload.config) {
         latest = normalizeConfigResponse(
           {
@@ -135,17 +183,15 @@ export async function saveConfig(
     } catch {
       latest = null;
     }
-    throw new ConfigConflictError(
-      "config.json was modified externally (409 Conflict)",
-      latest,
-    );
+    throw new ConfigConflictError("config.json was modified externally (409 Conflict)", latest);
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
+    const body = await response.json().catch(() => null);
     throw new HttpError(
       response.status,
-      text || `Failed to save config (${response.status})`,
+      typeof body?.error === "string" ? body.error : `Failed to save config (${response.status})`,
+      body,
     );
   }
 
@@ -174,11 +220,21 @@ export function useSaveConfigMutation(
   const queryClient = useQueryClient();
   return useMutation({
     ...callbacks,
-    mutationFn: ({ nextConfig, etag }: SaveConfigVariables) =>
-      saveConfig(nextConfig, etag),
+    mutationFn: ({ nextConfig, etag }: SaveConfigVariables) => saveConfig(nextConfig, etag),
     onSuccess: (...args) => {
       queryClient.setQueryData(hubKeys.config(), args[0]);
-      void queryClient.invalidateQueries({ queryKey: hubKeys.overview() });
+      for (const key of [
+        hubKeys.overview,
+        hubKeys.attribution,
+        hubKeys.integrations,
+        hubKeys.integration,
+        hubKeys.billing,
+        hubKeys.sessions,
+        hubKeys.sessionDetail,
+        hubKeys.machines,
+      ]) {
+        void queryClient.invalidateQueries({ queryKey: key() });
+      }
       return callbacks?.onSuccess?.(...args);
     },
   });

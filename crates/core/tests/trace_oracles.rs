@@ -5,14 +5,14 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, merge_events};
-use tokonomi_core::parsers::antigravity::{AntigravityRowContext, parse_gen_metadata_blob};
-use tokonomi_core::parsers::claude::{ClaudeParseContext, parse_claude_bytes};
-use tokonomi_core::parsers::codex::{CodexCheckpoint, parse_codex_bytes};
 use tokonomi_core::trace::{
     TraceDoc, TraceDocKind, blob_key, compute_source_hash, decode_chunk, encode_chunk,
     export_antigravity_rows, extract_trace_docs, redact_trace_secrets, should_flush_tail,
     split_jsonl_chunks, throttle_delay_us,
 };
+use tokonomi_integrations::parsers::antigravity::{AntigravityRowContext, parse_gen_metadata_blob};
+use tokonomi_integrations::parsers::claude::{ClaudeParseContext, parse_claude_bytes};
+use tokonomi_integrations::parsers::codex::{CodexCheckpoint, parse_codex_bytes};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -28,6 +28,8 @@ fn event(
     parent: Option<&str>,
 ) -> Result<UsageEvent, Box<dyn std::error::Error>> {
     Ok(UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(Tool::Codex, "s1", "k1"),
         tool: Tool::Codex,
         model: "gpt-5".to_owned(),

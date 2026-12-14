@@ -71,6 +71,8 @@ fn make_event(
     project: Option<&str>,
 ) -> Result<UsageEvent, Box<dyn std::error::Error>> {
     Ok(UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(tool, session_id, native_key),
         tool,
         model: "claude-opus-5-5".to_owned(),
@@ -239,6 +241,8 @@ proptest! {
         let mut events = Vec::new();
         for (i, tok) in inputs.iter().enumerate() {
             events.push(UsageEvent {
+                provider: None,
+                response_hash: None,
                 event_id: compute_event_id(Tool::Codex, "sess-p", &format!("ev-{i}")),
                 tool: Tool::Codex,
                 model: "gpt-5".to_owned(),

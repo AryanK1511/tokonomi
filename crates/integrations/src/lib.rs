@@ -1,0 +1,15 @@
+//! Registered usage readers and account connections.
+//! Behavior in spec/collection.md, spec/agent.md and spec/config.md.
+
+pub mod account;
+pub mod config;
+pub mod custom;
+mod icons;
+pub mod parsers;
+mod sources;
+pub(crate) use sources::files as reader;
+pub mod registry;
+pub(crate) use registry::tools;
+
+pub use reader::tail as read_jsonl_tail;
+pub use tools::antigravity::database::{AntigravityScanResult, read_antigravity_conversation_db};

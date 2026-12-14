@@ -1,95 +1,58 @@
-import type { TokenCounts, ToolId } from "@/api/hub/types";
+import { exactInteger, formatMoney } from "./amounts";
+import type { TokenCounts } from "@/api/hub/types";
 
 export const NANODOLLARS_PER_USD = 1_000_000_000;
 
-export const TOOL_META: Record<
-  ToolId,
-  {
-    label: string;
-    shortLabel: string;
-    provider: string;
-    color: string;
-    softBg: string;
-    borderColor: string;
-  }
-> = {
-  claude_code: {
-    label: "Claude Code",
-    shortLabel: "Claude",
-    provider: "Anthropic",
-    color: "#D97757",
-    softBg: "rgba(217, 119, 87, 0.14)",
-    borderColor: "rgba(217, 119, 87, 0.35)",
-  },
-  codex: {
-    label: "OpenAI Codex",
-    shortLabel: "Codex",
-    provider: "OpenAI",
-    color: "#10B981",
-    softBg: "rgba(16, 185, 129, 0.14)",
-    borderColor: "rgba(16, 185, 129, 0.35)",
-  },
-  antigravity: {
-    label: "Antigravity",
-    shortLabel: "Antigravity",
-    provider: "Google",
-    color: "#818CF8",
-    softBg: "rgba(129, 140, 248, 0.14)",
-    borderColor: "rgba(129, 140, 248, 0.35)",
-  },
-};
+export function sumTokens(tokens: TokenCounts): number | bigint {
+  const total = Object.values(tokens).reduce<bigint>((n, bucket) => n + BigInt(bucket), 0n);
+  // Match the saturated u64 total reported by the Hub.
+  const max = 18_446_744_073_709_551_615n;
+  return exactInteger(total > max ? max : total);
+}
 
-export const ALL_TOOLS: ToolId[] = ["claude_code", "codex", "antigravity"];
-
-export function sumTokens(tokens: TokenCounts): number {
+export function formatUsdFromNanodollars(nanodollars: number | bigint, compact = false): string {
+  const value = BigInt(nanodollars);
+  const amount = formatMoney((value < 0n ? -value : value).toString());
+  const sign = value < 0n ? "-" : "";
   return (
-    tokens.input_tokens +
-    tokens.output_tokens +
-    tokens.thinking_tokens +
-    tokens.cache_read_tokens +
-    tokens.cache_write_5m_tokens +
-    tokens.cache_write_1h_tokens
+    sign + (compact && value % BigInt(NANODOLLARS_PER_USD) === 0n ? amount.slice(0, -3) : amount)
   );
 }
 
-export function formatUsdFromNanodollars(nanodollars: number, decimals = 2): string {
-  const usd = nanodollars / NANODOLLARS_PER_USD;
-  if (usd > 0 && usd < 0.01 && decimals === 2) {
-    return `$${usd.toFixed(4)}`;
-  }
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  }).format(usd);
+export function formatApiValue(nanodollars: number | bigint, unpriced: number, events: number) {
+  if (unpriced > 0 && unpriced === events) return "Unavailable";
+  const value = formatUsdFromNanodollars(nanodollars);
+  return unpriced > 0 ? value + " (partial)" : value;
 }
 
-export function formatRoi(roiBps: number | null): string {
-  if (roiBps === null || !Number.isFinite(roiBps)) {
-    return "—";
-  }
-  return `${(roiBps / 10_000).toFixed(2)}×`;
+function scaled(value: number | bigint, unit: bigint, digits: number, ties: "up" | "even" = "up") {
+  const precision = 10n ** BigInt(digits);
+  const numerator = BigInt(value) * precision;
+  const whole = numerator / unit;
+  const twiceRemainder = (numerator % unit) * 2n;
+  const roundTieUp = ties === "up" || whole % 2n === 1n;
+  const rounded =
+    twiceRemainder > unit || (twiceRemainder === unit && roundTieUp) ? whole + 1n : whole;
+  return String(rounded / precision) + "." + String(rounded % precision).padStart(digits, "0");
+}
+
+export function formatRoi(roiBps: number | bigint | null): string {
+  if (roiBps === null || (typeof roiBps === "number" && !Number.isInteger(roiBps))) return "—";
+  return scaled(roiBps, 10_000n, 2, "even") + "×";
 }
 
 export function formatPercentFromBps(bps: number): string {
-  return `${(bps / 100).toFixed(1)}%`;
+  return scaled(bps, 100n, 1) + "%";
 }
 
-export function formatTokens(count: number): string {
-  if (count >= 1_000_000_000) {
-    return `${(count / 1_000_000_000).toFixed(2)}B`;
-  }
-  if (count >= 1_000_000) {
-    return `${(count / 1_000_000).toFixed(2)}M`;
-  }
-  if (count >= 1_000) {
-    return `${(count / 1_000).toFixed(1)}K`;
-  }
-  return new Intl.NumberFormat("en-US").format(count);
+export function formatTokens(count: number | bigint): string {
+  if (count >= 1_000_000_000) return scaled(count, 1_000_000_000n, 2) + "B";
+  if (count >= 1_000_000) return scaled(count, 1_000_000n, 2) + "M";
+  if (count >= 1_000) return scaled(count, 1_000n, 1) + "K";
+  return formatInteger(count);
 }
 
-export function formatInteger(count: number): string {
+export function formatInteger(count: number | bigint): string {
   return new Intl.NumberFormat("en-US").format(count);
 }
 
@@ -140,7 +103,5 @@ export function shortProjectName(project: string | null): string {
   }
   const cleaned = project.replace(/\/+$/, "");
   const parts = cleaned.split("/");
-  return parts.length >= 2
-    ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
-    : cleaned;
+  return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : cleaned;
 }

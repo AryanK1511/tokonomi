@@ -13,7 +13,7 @@ use tokonomi_hub_store::{
 use ts_rs::TS;
 
 use super::sessions::OptionalToolQuery;
-use super::{DAY_US, bad_request, format_ts_us, not_found, parse_optional_tool};
+use super::{DAY_US, bad_request, format_ts_us, not_found};
 use crate::{HubState, error_response, store_err};
 
 #[derive(Deserialize)]
@@ -64,6 +64,7 @@ struct TraceSearchHitDto {
     #[ts(type = r#""user" | "assistant" | "tool_call" | "tool_result" | "thinking""#)]
     role: &'static str,
     snippet: String,
+    #[ts(type = "number | bigint")]
     token_count: u64,
 }
 
@@ -89,7 +90,7 @@ pub(crate) async fn trace_search_route(
     Query(query): Query<TraceSearchQuery>,
 ) -> Response {
     let started = Instant::now();
-    let tool = match parse_optional_tool(query.tool.as_deref()) {
+    let tool = match state.parse_tool(query.tool.as_deref()) {
         Ok(t) => t,
         Err(err) => return bad_request(err),
     };
@@ -226,7 +227,7 @@ pub(crate) async fn trace_session_route(
     UrlPath((machine_id, session_id)): UrlPath<(String, String)>,
     Query(query): Query<OptionalToolQuery>,
 ) -> Response {
-    let tool = match parse_optional_tool(query.tool.as_deref()) {
+    let tool = match state.parse_tool(query.tool.as_deref()) {
         Ok(t) => t,
         Err(err) => return bad_request(err),
     };
@@ -322,7 +323,7 @@ pub(crate) async fn delete_traces_route(
     let machine_id = clean(req.machine_id);
     let project = clean(req.project);
     let session_id = clean(req.session_id);
-    let tool = match parse_optional_tool(req.tool.as_deref()) {
+    let tool = match state.parse_tool(req.tool.as_deref()) {
         Ok(t) => t,
         Err(err) => return bad_request(err),
     };

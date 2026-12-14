@@ -10,7 +10,11 @@ export class HttpError extends Error {
   }
 }
 
-export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function fetchJson<T>(
+  url: string,
+  init?: RequestInit,
+  decode?: (text: string) => unknown,
+): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: {
@@ -38,5 +42,5 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  return (decode ? decode(await response.text()) : await response.json()) as T;
 }

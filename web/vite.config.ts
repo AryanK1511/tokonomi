@@ -32,13 +32,12 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          echarts: ["echarts/core", "echarts/charts", "echarts/components", "echarts/renderers"],
-          tanstack: [
-            "@tanstack/react-query",
-            "@tanstack/react-table",
-            "@tanstack/react-virtual",
-          ],
+        manualChunks(id) {
+          // Keep the renderers separate from their reusable math and drawing libraries.
+          if (id.endsWith("/three/build/three.core.js")) return "three-core";
+          if (id.includes("/node_modules/zrender/")) return "zrender";
+          if (id.includes("/node_modules/echarts/")) return "echarts";
+          if (id.includes("/node_modules/@tanstack/")) return "tanstack";
         },
       },
     },

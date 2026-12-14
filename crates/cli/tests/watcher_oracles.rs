@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
+use tokonomi_core::model::Tool;
 
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -98,11 +99,11 @@ fn watcher_plan_tolerates_missing_dirs_and_picks_them_up_later()
     let missing_codex = dir.path().join("codex_sessions");
     std::fs::create_dir_all(&existing_claude)?;
 
-    let sources = SourcesConfig {
-        claude_projects_dirs: vec![existing_claude],
-        codex_sessions_dirs: vec![missing_codex.clone()],
-        antigravity_dirs: vec![dir.path().join("missing_ag")],
-    };
+    let sources = SourcesConfig::from([
+        (Tool::ClaudeCode, vec![existing_claude]),
+        (Tool::Codex, vec![missing_codex.clone()]),
+        (Tool::Antigravity, vec![dir.path().join("missing_ag")]),
+    ]);
 
     let plan1 = plan_watch_directories(&sources);
     assert_eq!(plan1.watched.len(), 1);

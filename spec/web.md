@@ -2,7 +2,7 @@
 
 > Scope: The embedded static SPA asset crate `crates/web-assets` (`tokonomi-web-assets`) and the React single-page observability dashboard in `web/` served by the Tokonomi Hub without Node.js in production.
 >
-> Out of scope: Built-in UI login (deployment relies on Tailscale or a reverse proxy), limit windows, calibration, and external alert notifications.
+> Out of scope: Built-in UI login (deployment relies on Tailscale or a reverse proxy), calibration, and external alert notifications.
 
 ## Crate & Build Boundaries
 
@@ -20,10 +20,25 @@
 - `R-UI-5` [golden, proptest]: When returning an embedded asset, the asset resolver shall compute a quoted strong `ETag` (`"<64-lowercase-hex-sha256>"`) from the asset bytes, and when the request includes an `If-None-Match` header matching that `ETag` (exact, weak `W/` prefix, comma-separated list, or `*`), the asset resolver shall return `NotModified` with the same `ETag` and `Cache-Control` and zero body bytes.
 - `R-UI-6` [golden, negative]: When a non-`/api` request path does not match any embedded file, the asset resolver shall return `NotFound` if the path begins with `assets/` or ends with a known static file extension (`.js`, `.mjs`, `.css`, `.map`, `.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.ico`, `.woff`, `.woff2`, `.ttf`, `.json`, `.txt`, `.wasm`, `.xml`), and shall otherwise serve `index.html` with `text/html; charset=utf-8` and `Cache-Control: no-cache`.
 - `R-UI-7` [golden, negative]: While `web/dist/index.html` is absent from the asset source, when resolving `/` or any non-`/api` SPA client route, the asset resolver shall return `Found` with `is_placeholder = true`, `Content-Type: text/html; charset=utf-8`, `Cache-Control: no-store`, a deterministic quoted SHA-256 `ETag`, and a self-contained HTML document instructing users to run `pnpm install --frozen-lockfile` followed by `pnpm run build` in `web/`, while continuing to return `NotFound` for `/api/*` and missing static file paths.
-- `R-UI-8` [golden]: The asset crate shall expose the canonical SPA client routes (`/`, `/attribution`, `/sessions`, `/traces`, `/machines`, `/settings`), and every canonical route (including parameterized session detail paths `/sessions/<machine_id>/<session_id>` with dotted hostnames) shall resolve to `index.html` (or the placeholder shell when unbuilt) rather than `NotFound`.
+- `R-UI-8` [golden]: The asset crate shall expose the canonical SPA client routes (`/`, `/attribution`, `/sessions`, `/traces`, `/machines`, `/settings`, `/integrations`), and every canonical route (including parameterized session detail paths `/sessions/<machine_id>/<session_id>` with dotted hostnames) shall resolve to `index.html` (or the placeholder shell when unbuilt) rather than `NotFound`.
 - `R-UI-9` [golden, proptest]: The compiled `EmbeddedAssets` resolver shall serve a valid `text/html; charset=utf-8` document for `/` even when `web/dist/` is absent at compile time, and shall never panic for any arbitrary UTF-8 request path or `If-None-Match` header value.
 
 ---
+
+## Integration experience
+
+- `R-VIEW-1` [golden, negative]: When rendering **Tools** in charts, filters, **Sessions** and settings, the dashboard shall use the Hub catalog through generated API types, preserve existing tool colors, render local icons with accessible names and distinguishable chart colors in both themes and fall back to a monogram for missing or unsafe artwork without external requests.
+- `R-VIEW-2` [golden]: When users select a range or multiple **Tools** through searchable filters, overview charts shall show only contributing **Tools**, preserve all totals and allow expansion of any grouped Other series.
+
+### Phase 2 · Integrations page
+
+- `R-VIEW-3` [golden]: When opening Integrations from navigation, the dashboard shall separate connected sources, detected sources needing setup and the searchable catalog, showing capabilities, last success, latest error and enablement by **Machine**.
+- `R-VIEW-4` [golden, negative]: When configuring a custom **Integration** on the **Local Machine**, the dashboard shall support creation and editing of its name, icon, color, source and field mappings, report validation failures and preserve the previous valid definition on failure.
+
+### Phase 3 · Account reporting
+
+- `R-VIEW-5` [golden, negative]: Where account data is available, the dashboard shall support account and provider breakdowns, label measured, estimated and unavailable values separately, and show reported allowances, credits and reset times independently of token totals.
+- `R-VIEW-6` [golden]: When displaying spending, the dashboard shall default to monthly **Effective Cost** and distinguish **Actual Spend**, **API-Equivalent Value**, payer and ROI.
 
 ## Hub UI REST & SSE Contract (Informative)
 
@@ -31,8 +46,12 @@ The React SPA consumes the following Hub HTTP endpoints under `/api/v1/`:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET` | `/api/v1/integrations` | Integration catalog and status per **Machine**. |
+| `PUT` | `/api/v1/integrations/:id` | Configure local source settings or install a custom definition with the current Revision. |
+| `GET` | `/api/v1/integrations/:id` | Read the local setup for editing, separately from fleet metadata. |
+| `GET` | `/api/v1/billing` | Monthly account and payer summaries with connection measurements. |
 | `GET` | `/api/v1/overview` | Multi-machine total tokens, API-equivalent cost (`cost_nanodollars`), subscription plan comparison & ROI (`roi_bps`), burn-over-time series, active machine strip, unpriced models, and a separate note identifying auto-review estimates by target model and event count. |
-| `GET` | `/api/v1/attribution` | Aggregated breakdowns grouped by `machine`, `project`, `tool`, `model`, `subagent`, or `day` with date range and tool/machine/subagent filters. |
+| `GET` | `/api/v1/attribution` | Aggregated breakdowns grouped by `machine`, `project`, `tool`, `model`, `subagent`, `day`, `provider` or `account` with date range and tool/machine/subagent filters. |
 | `GET` | `/api/v1/sessions` | Filterable, sortable session list with token totals, cost, subagent counts, project, and machine metadata. |
 | `GET` | `/api/v1/sessions/:machine_id/:session_id` | Session detail with parent/subagent tree and per-step token burn waterfall. |
 | `GET` | `/api/v1/traces/search` | Cross-machine FTS5 trace search with highlighted snippets (`<mark>` or match offsets) and machine/tool/project filters. |

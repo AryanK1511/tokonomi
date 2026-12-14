@@ -29,6 +29,7 @@ fn policy_response(policy: &CollectionPolicy) -> Response {
 
 #[derive(Default, Deserialize)]
 struct HeartbeatRequest {
+    integrations: Option<Vec<tokonomi_core::inventory::InventoryItem>>,
     os: Option<String>,
     arch: Option<String>,
     agent_version: Option<String>,
@@ -57,6 +58,14 @@ pub(super) async fn heartbeat_route(
             }
         }
     };
+    if let Some(mut items) = req.integrations {
+        if let Err(err) = tokonomi_integrations::registry::validate_inventory(&mut items) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error":err}))).into_response();
+        }
+        if let Err(err) = state.local_store().set_inventory(&machine_id, &items) {
+            return error_response(&store_err(err));
+        }
+    }
     let now = state.clock.now_us();
     if let Err(err) = state.store.record_machine_seen(
         &machine_id,
@@ -107,9 +116,32 @@ pub(super) async fn ingest_route(
         return error_response(&store_err(err));
     }
     let policy = state.collection_policy(&machine_id);
+    let inventory = match state.local_store().inventory(Some(&machine_id)) {
+        Ok(items) => items,
+        Err(err) => return error_response(&store_err(err)),
+    };
+    if request.events.iter().any(|e| {
+        e.response_hash
+            .as_deref()
+            .is_some_and(|h| !tokonomi_core::billing::valid_response_hash(h))
+    }) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid response_hash"})),
+        )
+            .into_response();
+    }
     let allowed: Vec<UsageEvent> = request
         .events
         .into_iter()
+        .filter(|e| {
+            tokonomi_integrations::registry::builtin(e.tool).is_some()
+                || inventory.iter().any(|(_, i)| {
+                    i.id == e.tool
+                        && i.capabilities
+                            .contains(&tokonomi_core::inventory::Capability::Usage)
+                })
+        })
         .filter(|e| policy.allows_tool(e.tool) && policy.allows_project(e.project.as_deref()))
         .collect();
     match state.store_events(&machine_id, &allowed) {
@@ -186,6 +218,13 @@ pub(super) async fn trace_chunks_route(
         )
             .into_response();
     };
+    if tokonomi_integrations::registry::trace_format(upload.tool).is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"unsupported trace format"})),
+        )
+            .into_response();
+    }
     if !policy.allows_tool(upload.tool) {
         return policy_response(&policy);
     }

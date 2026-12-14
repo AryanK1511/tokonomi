@@ -2,6 +2,7 @@ use diesel::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tokonomi_core::model::Tool;
+use tokonomi_core::model::TraceFormat;
 use tokonomi_core::trace::visit_trace_blocks;
 
 use super::indexing::load_chunk_text;
@@ -192,10 +193,10 @@ fn extract_transcript_turns(
     let mut ordinal = 0;
     visit_trace_blocks(tool, raw, |line, item, ts, doc| {
         let before = turns.len();
-        match tool {
-            Tool::ClaudeCode => extract_claude_turns(line, item, ts, turns),
-            Tool::Codex => extract_codex_turns(item, ts, turns),
-            Tool::Antigravity => push_turn(
+        match tool.archive_format() {
+            Some(TraceFormat::ClaudeJsonl) => extract_claude_turns(line, item, ts, turns),
+            Some(TraceFormat::CodexJsonl) => extract_codex_turns(item, ts, turns),
+            Some(TraceFormat::AntigravityDb) => push_turn(
                 turns,
                 TranscriptTurnKind::Reply,
                 None,
@@ -203,6 +204,7 @@ fn extract_transcript_turns(
                 None,
                 json_value_text(item),
             ),
+            _ => return,
         }
         if doc.is_some() {
             if let Some(turn) = turns.get(before) {

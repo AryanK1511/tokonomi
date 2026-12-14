@@ -29,11 +29,16 @@ const CODEX_LINES: &str = concat!(
 #[derive(Clone, Default)]
 struct Recorder {
     urls: Arc<Mutex<Vec<String>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
     policy: &'static str,
 }
 
 impl HubTransport for Recorder {
     fn post(&self, url: &str, _bearer: Option<&str>, _body: &str) -> Result<HubResponse, String> {
+        self.bodies
+            .lock()
+            .map_err(|e| e.to_string())?
+            .push(_body.to_string());
         self.urls
             .lock()
             .map_err(|e| e.to_string())?
@@ -310,5 +315,136 @@ fn resync_resets_synced_rows() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(out, "Reset sync state for 2 events\n");
     assert_eq!(fx.status()?["queue"]["synced_events"], 0);
     assert!(Path::new(&fx.dir.path().join("tokonomi.sqlite")).exists());
+    Ok(())
+}
+
+// Covers: R-INT-3 R-DISC-1 R-DISC-4 R-MAN-3 R-LFT-9 R-LFT-11 R-AGNT-24 INV-3
+#[test]
+fn custom_source_heartbeat_and_usage_are_scoped_and_never_upload_raw_traces()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fx = Fixture::new()?;
+    fx.enroll()?;
+    let root = fx.dir.path();
+    let def = root.join("integrations/fourth");
+    std::fs::create_dir_all(&def)?;
+    std::fs::write(
+        def.join("manifest.json"),
+        include_str!("../../integrations/tests/fixtures/fourth/manifest.json"),
+    )?;
+    let selected = root.join("CANARY_PATH");
+    std::fs::create_dir(&selected)?;
+    let path = selected.join("raw.jsonl");
+    std::fs::write(
+        &path,
+        include_str!("../../integrations/tests/fixtures/fourth/log.jsonl"),
+    )?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
+    std::fs::write(&fx.config,serde_json::json!({"db_path":root.join("tokonomi.sqlite"),"sources":{"fourth":{"dirs":[selected]}}}).to_string())?;
+    let blocked = Recorder {
+        policy: POLICY_CLAUDE_ONLY,
+        ..Recorder::default()
+    };
+    fx.run(&blocked, "run", &["--once"])?;
+    assert_eq!(fx.status()?["queue"]["unsynced_events"], 2);
+    let rec = Recorder {
+        policy: r#"{"collection_policy":{"tools":["fourth"],"traces":true}}"#,
+        ..Recorder::default()
+    };
+    fx.run(&rec, "run", &["--once"])?;
+    assert_eq!(fx.status()?["queue"]["synced_events"], 2);
+    let bodies = rec.bodies.lock().map_err(|_| "bodies")?;
+    let all = bodies.join("\n");
+    for disallowed in [
+        "CANARY",
+        "/work/private",
+        "/result/id",
+        "manifest",
+        "tks_",
+        "raw.jsonl",
+    ] {
+        assert!(!all.contains(disallowed), "{disallowed}");
+    }
+    let heartbeat: Value = serde_json::from_str(&bodies[0])?;
+    let fourth = heartbeat["integrations"]
+        .as_array()
+        .ok_or("inventory")?
+        .iter()
+        .find(|v| v["id"] == "fourth")
+        .ok_or("missing fourth")?;
+    assert_eq!(fourth["name"], "Fourth Studio");
+    assert_eq!(fourth["capabilities"], serde_json::json!(["usage"]));
+    let ingest: Value = serde_json::from_str(&bodies[1])?;
+    assert_eq!(ingest["events"][0]["provider"], "gateway");
+    let store = tokonomi_store::TokonomiStore::open(&root.join("tokonomi.sqlite"))?;
+    assert!(store.list_trace_chunks(None)?.is_empty());
+    assert_eq!(store.list_sessions(None)?.len(), 1);
+    Ok(())
+}
+
+// Covers: R-DISC-1 R-DISC-2 R-DISC-3 R-VIEW-3 R-INT-4
+#[test]
+fn failed_source_keeps_cursor_and_reports_only_a_status_code_until_recovery()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fx = Fixture::new()?;
+    fx.enroll()?;
+    let root = fx.dir.path();
+    let ag = root.join("antigravity_missing");
+    std::fs::create_dir(&ag)?;
+    let path = ag.join("PRIVATE_FILE.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE steps(idx INTEGER PRIMARY KEY,metadata BLOB);
+ CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); INSERT INTO gen_metadata VALUES(7,x'0A0422021001');")?;
+    let run = || -> Result<Value, Box<dyn std::error::Error>> {
+        let rec = Recorder {
+            policy: POLICY_CLAUDE_ONLY,
+            ..Recorder::default()
+        };
+        fx.run(&rec, "run", &["--once"])?;
+        let bodies = rec.bodies.lock().map_err(|_| "requests")?;
+        let heartbeat: Value = serde_json::from_str(&bodies[0])?;
+        assert!(!heartbeat.to_string().contains("PRIVATE_FILE"));
+        Ok(heartbeat["integrations"]
+            .as_array()
+            .ok_or("inventory")?
+            .iter()
+            .find(|i| i["id"] == "antigravity")
+            .ok_or("ag")?
+            .clone())
+    };
+    let first = run()?;
+    assert!(first["last_success_us"].is_i64());
+    let store = tokonomi_store::TokonomiStore::open(&root.join("tokonomi.sqlite"))?;
+    let cursor = || store.get_source_cursor(&path.to_string_lossy());
+    let saved = cursor()?.ok_or("ag cursor")?;
+    assert_eq!(saved.last_row_idx, Some(7));
+    db.execute_batch("ALTER TABLE gen_metadata RENAME TO broken;")?;
+    std::fs::write(
+        root.join("claude/proj/s2.jsonl"),
+        CLAUDE_LINE.replace("s1", "s2"),
+    )?;
+    let failed = run()?;
+    assert_eq!(failed["status"], "error");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+    );
+    assert_eq!(failed["last_success_us"], first["last_success_us"]);
+    assert_eq!(cursor()?, Some(saved));
+    assert!(
+        store
+            .list_sessions(None)?
+            .iter()
+            .any(|s| s.session_id == "s2")
+    );
+    db.execute_batch("ALTER TABLE broken RENAME TO gen_metadata; INSERT INTO gen_metadata VALUES(8,x'0A0422021001');")?;
+    let recovered = run()?;
+    assert_eq!(recovered["status"], "connected");
+    assert_eq!(recovered["error"], Value::Null);
+    assert!(recovered["last_success_us"].as_i64() > first["last_success_us"].as_i64());
+    assert_eq!(cursor()?.ok_or("ag cursor")?.last_row_idx, Some(8));
     Ok(())
 }

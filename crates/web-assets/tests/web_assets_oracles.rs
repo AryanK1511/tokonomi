@@ -481,6 +481,7 @@ fn canonical_spa_routes_and_session_detail_resolve() {
             "/traces",
             "/machines",
             "/settings",
+            "/integrations",
         ]
     );
 

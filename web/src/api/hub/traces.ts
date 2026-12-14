@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { hubFetch, sendJson, withFilters } from "./client";
+import { getMetrics, hubFetch, sendJson, withFilters } from "./client";
 import type { DeleteTracesRequest } from "./generated/DeleteTracesRequest";
 import type { DeleteTracesResponse } from "./generated/DeleteTracesResponse";
 import type { TraceSearchResponse } from "./generated/TraceSearchResponse";
@@ -26,7 +26,7 @@ export function searchTraces(
   filters: TraceFilters = {},
 ): Promise<TraceSearchResponse> {
   const qs = withFilters(new URLSearchParams({ q: query }), { ...filters });
-  return hubFetch(`/traces/search?${qs}`);
+  return getMetrics(`/traces/search?${qs}`);
 }
 
 export function getTraceSession(

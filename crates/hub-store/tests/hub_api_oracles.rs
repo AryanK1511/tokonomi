@@ -101,6 +101,8 @@ fn make_event(
     is_subagent: bool,
 ) -> Result<UsageEvent, Box<dyn Error>> {
     Ok(UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(tool, session_id, native_key),
         tool,
         model: model.to_owned(),

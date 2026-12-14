@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { useHubStream } from "@/api/hub/stream";
+import { CatalogProvider } from "@/components/integrations/Catalog";
 import { AppShell } from "@/components/layout/AppShell";
 import { ThemeProvider } from "@/lib/theme";
 import { AttributionPage } from "@/pages/AttributionPage";
@@ -9,8 +10,14 @@ import { MachinesPage } from "@/pages/MachinesPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { SessionDetailPage } from "@/pages/SessionDetailPage";
 import { SessionsPage } from "@/pages/SessionsPage";
-import { SettingsPage } from "@/pages/SettingsPage";
 import { TracesPage } from "@/pages/TracesPage";
+
+const IntegrationsPage = lazy(async () => ({
+  default: (await import("@/pages/IntegrationsPage")).IntegrationsPage,
+}));
+const SettingsPage = lazy(async () => ({
+  default: (await import("@/pages/SettingsPage")).SettingsPage,
+}));
 
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
@@ -28,21 +35,29 @@ export function HubRoutes() {
   const stream = useHubStream();
 
   return (
-    <AppShell stream={stream}>
-      <Routes>
-        <Route path="/" element={<OverviewPage />} />
-        <Route path="/attribution" element={<AttributionPage />} />
-        <Route path="/sessions" element={<SessionsPage />} />
-        <Route
-          path="/sessions/:machineId/:sessionId"
-          element={<SessionDetailPage />}
-        />
-        <Route path="/traces" element={<TracesPage />} />
-        <Route path="/machines" element={<MachinesPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </AppShell>
+    <CatalogProvider>
+      <AppShell stream={stream}>
+        <Suspense
+          fallback={
+            <p role="status" className="text-xs text-[var(--text-secondary)]">
+              Loading dashboard…
+            </p>
+          }
+        >
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/attribution" element={<AttributionPage />} />
+            <Route path="/sessions" element={<SessionsPage />} />
+            <Route path="/sessions/:machineId/:sessionId" element={<SessionDetailPage />} />
+            <Route path="/traces" element={<TracesPage />} />
+            <Route path="/machines" element={<MachinesPage />} />
+            <Route path="/integrations" element={<IntegrationsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </AppShell>
+    </CatalogProvider>
   );
 }
 

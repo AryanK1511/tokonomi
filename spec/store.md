@@ -10,6 +10,11 @@
 - **`crates/store` (`tokonomi-store`)**: the **Tokonomi Store** (`tokonomi.sqlite`) and all its forward-only migrations (`machines`, `join_tokens`, `usage_events`, `sessions`, `trace_chunks`, `trace_fts`, `source_cursors`, `trace_cursors`), **Local Machine** bootstrapping, atomic local capture commits, and remote sync queries scoped to the **Local Machine**.
 - **`crates/hub-store` (`tokonomi-hub-store`)**: `HubStore`, which opens the **Tokonomi Store** through `TokonomiStore::open` (creating it when missing) and owns the ingest, **Sessions** rollup, trace chunk, index, search, and deletion rules below. It runs no migrations of its own.
 
+## Integration history · Phase 1
+
+- `R-HIST-1` [golden, differential]: When opening a pre-registry **Tokonomi Store**, the store shall preserve **Usage Events**, **Sessions**, both cursor types, sync state and **Trace Archive** keys across repeated opens without requiring a rescan.
+- `R-HIST-2` [golden]: Where an **Integration** is disabled, removed or absent on the **Hub**, the store shall retain its **Tool** ID and include its history in filtered and overall queries independently of installed parsers.
+
 ## Formats
 
 - **Source Hash**: 64-character lowercase hexadecimal SHA-256 of the length-prefixed tuple `(tool_id, source_path, file_id, generation_us)`, encoded like `compute_event_id` (each field as a big-endian `u64` byte length followed by its UTF-8 bytes; `file_id` empty when unknown; `generation_us` as decimal text).
