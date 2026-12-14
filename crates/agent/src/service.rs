@@ -42,6 +42,7 @@ pub struct HubServiceSpec {
     pub config_path: Option<PathBuf>,
     pub db_path: Option<PathBuf>,
     pub log_dir: PathBuf,
+    pub no_scan: bool,
 }
 
 #[derive(Debug, Error)]
@@ -398,6 +399,7 @@ mod tests {
             config_path: None,
             db_path: None,
             log_dir: PathBuf::from("/tmp/logs"),
+            no_scan: false,
         };
         let hub_plist = render_hub_launchd_plist(&minimal_hub);
         assert!(hub_plist.contains(HUB_LAUNCHD_LABEL));

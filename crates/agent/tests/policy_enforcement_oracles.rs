@@ -297,6 +297,7 @@ fn hub_service_renders_launchd_and_systemd_units_and_installs_via_os_installer()
         config_path: Some(PathBuf::from("/etc/tokonomi/config.json")),
         db_path: Some(PathBuf::from("/var/lib/tokonomi/tokonomi.sqlite")),
         log_dir: PathBuf::from("/var/log/tokonomi"),
+        no_scan: false,
     };
 
     let plist = render_hub_launchd_plist(&spec);
@@ -316,6 +317,10 @@ fn hub_service_renders_launchd_and_systemd_units_and_installs_via_os_installer()
     ] {
         assert!(plist.contains(needle), "{needle} missing from:\n{plist}");
     }
+    assert!(
+        !plist.contains("--no-scan"),
+        "default hub service plist must omit --no-scan:\n{plist}"
+    );
 
     let unit = render_hub_systemd_unit(&spec);
     for needle in [
@@ -325,6 +330,25 @@ fn hub_service_renders_launchd_and_systemd_units_and_installs_via_os_installer()
     ] {
         assert!(unit.contains(needle), "{needle} missing from:\n{unit}");
     }
+    assert!(
+        !unit.contains("--no-scan"),
+        "default hub service unit must omit --no-scan:\n{unit}"
+    );
+
+    let mut headless_spec = spec.clone();
+    headless_spec.no_scan = true;
+    let headless_plist = render_hub_launchd_plist(&headless_spec);
+    assert!(
+        headless_plist.contains("<string>--no-scan</string>"),
+        "headless hub service plist must pass --no-scan:\n{headless_plist}"
+    );
+    let headless_unit = render_hub_systemd_unit(&headless_spec);
+    assert!(
+        headless_unit.contains(
+            "ExecStart=/usr/local/bin/tokonomi hub serve --config /etc/tokonomi/config.json --db /var/lib/tokonomi/tokonomi.sqlite --no-scan"
+        ),
+        "headless hub service unit must pass --no-scan:\n{headless_unit}"
+    );
 
     #[cfg(unix)]
     {

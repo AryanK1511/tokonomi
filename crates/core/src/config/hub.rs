@@ -75,6 +75,7 @@ impl HubConfig {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HubSection {
     pub server_url: String,
+    pub local_collection: bool,
     pub logging: CollectionPolicy,
     pub machines: BTreeMap<String, MachineEntry>,
 }
@@ -83,6 +84,7 @@ impl Default for HubSection {
     fn default() -> Self {
         Self {
             server_url: DEFAULT_SERVER_URL.to_owned(),
+            local_collection: false,
             logging: CollectionPolicy::default(),
             machines: BTreeMap::new(),
         }

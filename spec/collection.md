@@ -25,7 +25,7 @@ Keep each built-in under `crates/integrations/src/tools/<id>/` or `providers/<id
 
 - `R-INT-1` [golden, negative]: The registry shall expose one **Integration Manifest** per stable ID with display name, icon, color, capabilities and source defaults, rejecting duplicate built-in IDs and IDs outside `[a-z][a-z0-9_]{0,63}`.
 - `R-INT-2` [differential]: When reading the original three **Tools**, the registry-backed scanner shall preserve their wire IDs, event IDs, token buckets, timestamps, **Session** relationships, **Project** attribution, warnings and resumable **Source Cursors** for identical inputs.
-- `R-INT-3` [golden, lint]: When a fourth **Tool** uses an existing source format, its folder and registration shall suffice for discovery, incremental collection, pricing, CLI filtering, policy enforcement, sync, Hub aggregation and dashboard display without another tool list, schema column or tool-specific branch outside the registry and integration folders.
+- `R-INT-3` [golden, lint]: When a fourth **Tool** uses an existing source format, its folder and registration shall suffice for discovery, incremental collection, pricing, CLI filtering, policy enforcement, sync, Hub aggregation and web UI display without another tool list, schema column or tool-specific branch outside the registry and integration folders.
 - `R-INT-4` [negative]: If an **Integration** lacks a capability, then collection shall omit its unsupported data and continue collecting supported data without synthesizing **Sessions**, token counts or prices.
 
 ## Declarative collection · Phase 2

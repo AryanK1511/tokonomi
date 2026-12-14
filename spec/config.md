@@ -38,6 +38,7 @@ Default path `~/.config/tokonomi/config.json`. The default file omits `hub.loggi
   },
   "hub": {
     "server": { "url": "http://127.0.0.1:7742" },
+    "local_collection": true,
     "logging": {
       "traces": true,
       "exclude_projects": [],
@@ -70,9 +71,9 @@ Legacy-compatible example of the tool-keyed `sources` shape (every key is option
 
 ## Config File Parsing & Reload (`LFT`)
 
-- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, optional model aliases, pricing overrides and billing preferences, `capture`, `sync`, and `hub` sections using the defaults above when omitted and parsing `sources` under `R-INIT-1` to `R-INIT-4`; if any unknown key, invalid regex in `extra_patterns`, invalid tool name, invalid `hub.server.url`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
+- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, optional model aliases, pricing overrides and billing preferences, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1` to `R-INIT-4`; if any unknown key, invalid regex in `extra_patterns`, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
 - `R-LFT-7` [golden, negative]: While running, the **Agent** shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each scan pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then the **Agent** shall keep the last valid config active and continue scanning.
-- `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) and rejecting unknown keys.
+- `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks, accepting valid updates to every section (including `db_path`, `sources`, `watcher`, `capture`, `sync`, and `hub.local_collection`) while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) when omitted and rejecting unknown keys.
 
 ## Sources Parsing & Resolution (`INIT`)
 
@@ -94,15 +95,15 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 
 ## Initial Config Creation (`INIT`)
 
-- `R-INIT-7` [golden]: When `tokonomi local`, any `tokonomi agent` subcommand, `tokonomi hub serve`, or `tokonomi dashboard` runs without `--config` and `~/.config/tokonomi/config.json` does not exist, the CLI shall create that file with the **Initial Config** before loading configuration and then load the created file.
+- `R-INIT-7` [golden]: When `tokonomi local`, any `tokonomi agent` subcommand, or `tokonomi hub serve` runs without `--config` and `~/.config/tokonomi/config.json` does not exist, the CLI shall create that file with the **Initial Config** before loading configuration and then load the created file.
 - `R-INIT-8` [negative]: Where `--config <path>` is passed or the command is `tokonomi pricing update`, the CLI shall create no **Tokonomi Config** file.
 - `R-INIT-9` [golden]: The config initializer shall write the **Initial Config** as the `R-LFT-6` default shape with `db_path` set to the absolute path `<home>/.local/share/tokonomi/tokonomi.sqlite`, `sources` set to the Tool-Keyed Sources Shape above with the original three absolute default folder lists for compatibility and no generated entries for additional **Tools**, and `subscriptions` set to the inferred entries of `R-INIT-16` to `R-INIT-20` in the order `anthropic`, `openai`; the written file shall parse under `R-LFT-6`.
 - `R-INIT-10` [golden, negative]: The config initializer shall create the file by writing a temporary file in the target directory and hard-linking it to the target path; if the target path exists at link time, then the config initializer shall remove its temporary file, leave the existing file byte-for-byte unchanged, and load the existing file.
 - `R-INIT-11` [golden]: When the config initializer creates the file, the CLI shall write exactly one line `tokonomi: created config at <path>` to `stderr` and nothing to `stdout`; where the file already exists, the CLI shall write no such line.
 - `R-INIT-12` [negative]: If `tokonomi local` or a `tokonomi agent` subcommand cannot create the config directory or file, then the CLI shall write one line naming the path and the OS error to `stderr`, continue with the **Initial Config** held in memory, and leave its exit status unaffected by the failure.
-- `R-INIT-13` [negative]: If `tokonomi hub serve` or `tokonomi dashboard` cannot create the config directory or file, then the CLI shall exit with a non-zero status and write the path and the OS error to `stderr`.
+- `R-INIT-13` [negative]: If `tokonomi hub serve` cannot create the config directory or file, then the CLI shall exit with a non-zero status and write the path and the OS error to `stderr`.
 - `R-INIT-14` [golden]: If the **Tokonomi Config** file is deleted while the **Agent** is running, then the **Agent** shall keep the last valid config active and shall not recreate the file.
-- `R-INIT-15` [golden]: When `tokonomi hub serve` or `tokonomi dashboard` runs without `--db`, the CLI shall open `config.db_path` where set, otherwise `~/.local/share/tokonomi/tokonomi.sqlite`, and shall ignore any `~/.local/share/tokonomi/hub.sqlite`.
+- `R-INIT-15` [golden]: When `tokonomi hub serve` runs without `--db`, the CLI shall open `config.db_path` where set, otherwise `~/.local/share/tokonomi/tokonomi.sqlite`, and shall ignore any `~/.local/share/tokonomi/hub.sqlite`.
 
 ## Subscription Inference (`INIT`)
 

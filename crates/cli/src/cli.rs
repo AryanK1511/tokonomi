@@ -13,7 +13,7 @@ use tokonomi_agent::auth::AgentAuthError;
 
 pub use crate::commands::agent::run_agent_with;
 #[cfg(feature = "hub")]
-pub use crate::commands::hub::run_hub_with;
+pub use crate::commands::hub::{LocalCollectorFn, run_hub_with, serve_hub_with_collector};
 pub use crate::report::breakdown::GroupBy;
 
 #[derive(Debug, Error)]

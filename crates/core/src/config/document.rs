@@ -166,6 +166,7 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
         sync: raw.sync,
         hub: HubSection {
             server_url: raw.hub.server.url,
+            local_collection: false,
             logging: raw.hub.logging,
             machines: raw.hub.machines,
         },

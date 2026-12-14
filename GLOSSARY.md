@@ -97,7 +97,7 @@ The on-disk **Price Catalog** refreshed from upstream LiteLLM and `models.dev` f
 _Avoid_: Local cache, downloaded prices
 
 **Hub**:
-The self-hosted server (`tokonomi hub serve` / `tokonomi dashboard`) that serves the web UI over the **Tokonomi Store** and **Trace Archive**, indexes **Trace Chunks** into FTS5, and receives **Usage Events** and **Trace Chunks** from enrolled remote **Agents**.
+The self-hosted server (`tokonomi hub serve`) that serves the web UI over the **Tokonomi Store** and **Trace Archive**, optionally runs local log collection on its host **Machine**, indexes **Trace Chunks** into FTS5, and receives **Usage Events** and **Trace Chunks** from enrolled remote **Agents**.
 _Avoid_: Server, backend, dashboard
 
 **Agent**:
@@ -125,7 +125,7 @@ The long-lived, revocable credential an **Agent** uses to authenticate to a remo
 _Avoid_: API key, agent token
 
 **Tokonomi Config**:
-The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, subscriptions, **Capture Policy**, **Sync Policy**, and optional **Hub** server and fleet logging overrides, editable by people, AI tools, and the web UI.
+The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, subscriptions, **Capture Policy**, **Sync Policy**, and optional **Hub** server, local collection, and fleet logging overrides, editable by people, AI tools, and the web UI.
 _Avoid_: Hub Config, hub.json, local config, hub.toml
 
 **Initial Config**:

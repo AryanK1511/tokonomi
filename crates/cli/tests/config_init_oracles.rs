@@ -99,12 +99,12 @@ fn local_and_agent_create_initial_config_once_and_report_it_on_stderr() -> TestR
 
 // Covers: R-INIT-7
 #[test]
-fn dashboard_creates_initial_config_before_serving() -> TestResult {
+fn hub_serve_creates_initial_config_before_serving() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
     let path = config_path(h);
     let mut child = tokonomi(h)
-        .arg("dashboard")
+        .args(["hub", "serve"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -120,7 +120,7 @@ fn dashboard_creates_initial_config_before_serving() -> TestResult {
     let _ = child.wait();
     assert!(
         path.is_file(),
-        "dashboard did not create {}",
+        "hub serve did not create {}",
         path.display()
     );
     parse_tokonomi_config(&fs::read_to_string(&path)?)?;
@@ -183,7 +183,7 @@ fn local_and_agent_warn_and_continue_when_config_cannot_be_created() -> TestResu
 // Covers: R-INIT-13
 #[test]
 fn hub_commands_exit_non_zero_when_config_cannot_be_created() -> TestResult {
-    for args in [vec!["hub", "serve"], vec!["dashboard"]] {
+    for args in [vec!["hub", "serve"]] {
         let home = TempDir::new()?;
         let h = home.path();
         fs::write(h.join(".config"), "not a directory")?;

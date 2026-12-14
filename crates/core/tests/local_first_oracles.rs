@@ -28,6 +28,14 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert!(empty_parsed.sync.usage);
     assert!(empty_parsed.sync.traces);
     assert_eq!(empty_parsed.hub.server_url, "http://127.0.0.1:7742");
+    assert!(
+        empty_parsed.hub.local_collection,
+        "hub.local_collection must default to true when omitted"
+    );
+    assert!(
+        default_parsed.hub.local_collection,
+        "default_tokonomi_config_json must set hub.local_collection = true"
+    );
 
     let custom = parse_tokonomi_config(
         r#"{
@@ -49,6 +57,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
           "sync": { "usage": true, "traces": false },
           "hub": {
             "server": { "url": "https://hub.example.com" },
+            "local_collection": false,
             "logging": { "traces": false, "tools": ["claude_code", "codex"] },
             "machines": {}
           }
@@ -71,6 +80,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert!(custom.sync.usage);
     assert!(!custom.sync.traces);
     assert_eq!(custom.hub.server_url, "https://hub.example.com");
+    assert!(!custom.hub.local_collection);
 
     // Negative cases: unknown key, invalid regex, invalid tool, bad hub URL, bad plan, retention = 0.
     let bad_cases = [
@@ -92,6 +102,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
             r#"{"capture":{"trace_retention_days":0}}"#,
             "trace_retention_days",
         ),
+        (r#"{"hub":{"local_collection":"yes"}}"#, "local_collection"),
     ];
     for (raw, expected_hint) in bad_cases {
         let err = parse_tokonomi_config(raw)

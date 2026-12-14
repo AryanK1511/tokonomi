@@ -395,11 +395,16 @@ fn hub_install_service_cli_passes_config_and_db_to_installer()
     let spec = specs.first().ok_or("hub installer not called")?;
     assert_eq!(spec.config_path.as_deref(), Some(cfg.as_path()));
     assert_eq!(spec.db_path.as_deref(), Some(db.as_path()));
+    assert!(
+        !spec.no_scan,
+        "default install-service must not set no_scan"
+    );
 
     let plist = render_hub_launchd_plist(spec);
     assert!(plist.contains(HUB_LAUNCHD_LABEL), "{plist}");
     assert!(plist.contains("<string>hub</string>"), "{plist}");
     assert!(plist.contains("<string>serve</string>"), "{plist}");
+    assert!(!plist.contains("--no-scan"), "{plist}");
     assert!(
         plist.contains(&cfg.to_string_lossy().into_owned()),
         "{plist}"
@@ -413,6 +418,38 @@ fn hub_install_service_cli_passes_config_and_db_to_installer()
     assert!(unit.contains("Restart=on-failure"), "{unit}");
     assert!(unit.contains(" hub serve --config "), "{unit}");
     assert!(unit.contains(&format!("--db {}", db.display())), "{unit}");
+    assert!(!unit.contains("--no-scan"), "{unit}");
+
+    let headless_args = vec![
+        "install-service".to_owned(),
+        "--config".to_owned(),
+        cfg.to_string_lossy().into_owned(),
+        "--db".to_owned(),
+        db.to_string_lossy().into_owned(),
+        "--no-scan".to_owned(),
+    ];
+    let headless_out = run_hub_with(&headless_args, &installer)?;
+    assert!(
+        headless_out.contains("Installed hub service"),
+        "{headless_out}"
+    );
+    let specs = installer
+        .hub_specs
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let headless_spec = specs.last().ok_or("headless hub installer not called")?;
+    assert!(
+        headless_spec.no_scan,
+        "install-service --no-scan must set spec.no_scan"
+    );
+    let headless_plist = render_hub_launchd_plist(headless_spec);
+    assert!(
+        headless_plist.contains("<string>--no-scan</string>"),
+        "{headless_plist}"
+    );
+    let headless_unit = render_hub_systemd_unit(headless_spec);
+    assert!(headless_unit.contains(" --no-scan"), "{headless_unit}");
     Ok(())
 }
 

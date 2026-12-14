@@ -227,6 +227,175 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     Ok(())
 }
 
+// Covers: R-LFT-8, R-VIEW-7
+#[tokio::test]
+async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> TestResult {
+    let dir = TempDir::new()?;
+    let config_path = dir.path().join("config.json");
+    let clock = Arc::new(FixedClock(AtomicI64::new(1_800_000_000_000_000)));
+    let audit: AuditWriter = Arc::new(Mutex::new(Vec::new()));
+    let state = HubState::open(&dir.path().join("tokonomi.sqlite"), clock, audit)?
+        .with_config(&config_path)?;
+
+    let (status, headers, initial) =
+        send(&state, Method::GET, "/api/v1/config", &[], Vec::new()).await?;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing ETag")?
+        .to_owned();
+    assert_eq!(
+        initial["config"]["hub"]["local_collection"],
+        json!(true),
+        "default config exposed to UI must include hub.local_collection = true"
+    );
+
+    // Update every editable section that Settings exposes for full Config <-> UI parity.
+    let mut updated = initial["config"].clone();
+    updated["db_path"] = json!("/tmp/reconfigured.sqlite");
+    updated["watcher"] = json!({
+        "debounce_ms": 600,
+        "rescan_interval_secs": 120,
+        "wake_jump_threshold_secs": 45
+    });
+    updated["capture"] = json!({
+        "traces": false,
+        "exclude_projects": ["github.com/org/private"],
+        "exclude_trace_projects": ["github.com/org/no-traces"],
+        "redaction": { "enabled": true, "extra_patterns": ["SECRET_[0-9]+"] },
+        "trace_retention_days": 45
+    });
+    updated["sync"] = json!({ "usage": false, "traces": false });
+    updated["hub"]["local_collection"] = json!(false);
+    updated["hub"]["server"]["url"] = json!("https://hub.example.com");
+
+    // Missing If-Match must return 428 and leave disk untouched.
+    let (status, _, _) = send(
+        &state,
+        Method::PUT,
+        "/api/v1/config",
+        &[("content-type", "application/json".to_owned())],
+        updated.to_string().into_bytes(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+
+    // Valid PUT with matching If-Match writes and reloads every section.
+    let (status, headers2, _) = send(
+        &state,
+        Method::PUT,
+        "/api/v1/config",
+        &[
+            ("content-type", "application/json".to_owned()),
+            (IF_MATCH.as_str(), etag.clone()),
+        ],
+        updated.to_string().into_bytes(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let etag2 = headers2
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing ETag after PUT")?
+        .to_owned();
+
+    // Stale If-Match must return 409 Conflict.
+    let (status, _, _) = send(
+        &state,
+        Method::PUT,
+        "/api/v1/config",
+        &[
+            ("content-type", "application/json".to_owned()),
+            (IF_MATCH.as_str(), etag),
+        ],
+        updated.to_string().into_bytes(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Subsequent GET reflects every saved field.
+    let (status, _, reloaded) =
+        send(&state, Method::GET, "/api/v1/config", &[], Vec::new()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        reloaded["config"]["db_path"],
+        json!("/tmp/reconfigured.sqlite")
+    );
+    assert_eq!(reloaded["config"]["watcher"]["debounce_ms"], json!(600));
+    assert_eq!(
+        reloaded["config"]["watcher"]["rescan_interval_secs"],
+        json!(120)
+    );
+    assert_eq!(
+        reloaded["config"]["watcher"]["wake_jump_threshold_secs"],
+        json!(45)
+    );
+    assert_eq!(reloaded["config"]["capture"]["traces"], json!(false));
+    assert_eq!(
+        reloaded["config"]["capture"]["exclude_projects"],
+        json!(["github.com/org/private"])
+    );
+    assert_eq!(
+        reloaded["config"]["capture"]["exclude_trace_projects"],
+        json!(["github.com/org/no-traces"])
+    );
+    assert_eq!(
+        reloaded["config"]["capture"]["trace_retention_days"],
+        json!(45)
+    );
+    assert_eq!(reloaded["config"]["sync"]["usage"], json!(false));
+    assert_eq!(reloaded["config"]["sync"]["traces"], json!(false));
+    assert_eq!(reloaded["config"]["hub"]["local_collection"], json!(false));
+
+    // Partial PUT omitting Agent-owned fields preserves them.
+    let partial = json!({
+        "subscriptions": [{ "provider": "anthropic", "plan": "pro" }],
+        "hub": reloaded["config"]["hub"]
+    });
+    let (status, headers3, _) = send(
+        &state,
+        Method::PUT,
+        "/api/v1/config",
+        &[
+            ("content-type", "application/json".to_owned()),
+            (IF_MATCH.as_str(), etag2),
+        ],
+        partial.to_string().into_bytes(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let etag3 = headers3
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing ETag after partial PUT")?
+        .to_owned();
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&config_path)?)?;
+    assert_eq!(on_disk["db_path"], json!("/tmp/reconfigured.sqlite"));
+    assert_eq!(on_disk["capture"]["trace_retention_days"], json!(45));
+    assert_eq!(on_disk["watcher"]["debounce_ms"], json!(600));
+    assert_eq!(on_disk["sync"]["usage"], json!(false));
+
+    // Invalid hub.local_collection type must return 400 and leave disk untouched.
+    let mut bad = on_disk.clone();
+    bad["hub"]["local_collection"] = json!("yes");
+    let (status, _, _) = send(
+        &state,
+        Method::PUT,
+        "/api/v1/config",
+        &[
+            ("content-type", "application/json".to_owned()),
+            (IF_MATCH.as_str(), etag3),
+        ],
+        bad.to_string().into_bytes(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let after_bad: Value = serde_json::from_str(&std::fs::read_to_string(&config_path)?)?;
+    assert_eq!(after_bad["hub"]["local_collection"], json!(false));
+    Ok(())
+}
+
 // Covers: R-LFT-21
 #[tokio::test]
 async fn hub_indexes_local_and_remote_chunks_and_emits_sse_on_external_sqlite_commit() -> TestResult

@@ -6,7 +6,20 @@ use jiff::Timestamp;
 use tokonomi_agent::service::{
     HubServiceSpec, OsServiceInstaller, ServiceInstaller, ServicePlatform,
 };
+use tokonomi_agent::watcher::ShutdownSignal;
 use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
+
+pub type LocalCollectorFn = Box<dyn FnOnce(ShutdownSignal) -> Result<(), CliError> + Send>;
+
+pub fn serve_hub_with_collector(
+    hub: HubState,
+    collector: Option<LocalCollectorFn>,
+    shutdown: ShutdownSignal,
+    stderr: Arc<Mutex<dyn std::io::Write + Send>>,
+) -> Result<(), CliError> {
+    let _ = (hub, collector, shutdown, stderr);
+    todo!("implement serve_hub_with_collector")
+}
 
 use crate::cli::{CliError, next_value};
 use crate::config::{configured_db_path, default_config_path, home_dir, resolve_hub_db_path};
@@ -193,6 +206,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
                 log_dir: home_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join(".local/state/tokonomi/logs"),
+                no_scan: false,
             };
             let path = installer
                 .install_hub(platform, &spec)

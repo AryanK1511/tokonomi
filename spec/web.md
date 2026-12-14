@@ -1,6 +1,6 @@
 # Tokonomi Specification — Web: Hub Web UI & Embedded Web Assets
 
-> Scope: The embedded static SPA asset crate `crates/web-assets` (`tokonomi-web-assets`) and the React single-page observability dashboard in `web/` served by the Tokonomi Hub without Node.js in production.
+> Scope: The embedded static SPA asset crate `crates/web-assets` (`tokonomi-web-assets`) and the React single-page observability web UI in `web/` served by the Tokonomi **Hub** without Node.js in production.
 >
 > Out of scope: Built-in UI login (deployment relies on Tailscale or a reverse proxy), calibration, and external alert notifications.
 
@@ -27,18 +27,22 @@
 
 ## Integration experience
 
-- `R-VIEW-1` [golden, negative]: When rendering **Tools** in charts, filters, **Sessions** and settings, the dashboard shall use the Hub catalog through generated API types, preserve existing tool colors, render local icons with accessible names and distinguishable chart colors in both themes and fall back to a monogram for missing or unsafe artwork without external requests.
+- `R-VIEW-1` [golden, negative]: When rendering **Tools** in charts, filters, **Sessions** and settings, the web UI shall use the **Hub** catalog through generated API types, preserve existing tool colors, render local icons with accessible names and distinguishable chart colors in both themes and fall back to a monogram for missing or unsafe artwork without external requests.
 - `R-VIEW-2` [golden]: When users select a range or multiple **Tools** through searchable filters, overview charts shall show only contributing **Tools**, preserve all totals and allow expansion of any grouped Other series.
 
 ### Phase 2 · Integrations page
 
-- `R-VIEW-3` [golden]: When opening Integrations from navigation, the dashboard shall separate connected sources, detected sources needing setup and the searchable catalog, showing capabilities, last success, latest error and enablement by **Machine**.
-- `R-VIEW-4` [golden, negative]: When configuring a custom **Integration** on the **Local Machine**, the dashboard shall support creation and editing of its name, icon, color, source and field mappings, report validation failures and preserve the previous valid definition on failure.
+- `R-VIEW-3` [golden]: When opening Integrations from navigation, the web UI shall separate connected sources, detected sources needing setup and the searchable catalog, showing capabilities, last success, latest error and enablement by **Machine**.
+- `R-VIEW-4` [golden, negative]: When configuring a custom **Integration** on the **Local Machine**, the web UI shall support creation and editing of its name, icon, color, source and field mappings, report validation failures and preserve the previous valid definition on failure.
 
 ### Phase 3 · Account reporting
 
-- `R-VIEW-5` [golden, negative]: Where account data is available, the dashboard shall support account and provider breakdowns, label measured, estimated and unavailable values separately, and show reported allowances, credits and reset times independently of token totals.
-- `R-VIEW-6` [golden]: When displaying spending, the dashboard shall default to monthly **Effective Cost** and distinguish **Actual Spend**, **API-Equivalent Value**, payer and ROI.
+- `R-VIEW-5` [golden, negative]: Where account data is available, the web UI shall support account and provider breakdowns, label measured, estimated and unavailable values separately, and show reported allowances, credits and reset times independently of token totals.
+- `R-VIEW-6` [golden]: When displaying spending, the web UI shall default to monthly **Effective Cost** and distinguish **Actual Spend**, **API-Equivalent Value**, payer and ROI.
+
+### Config parity
+
+- `R-VIEW-7` [golden, negative]: When editing **Tokonomi Config** in Settings, the web UI shall provide structured controls for every top-level editable section outside `sources`—including `capture`, `watcher`, `sync`, `db_path` (marked as taking effect on restart), `hub.local_collection` (marked as taking effect on restart), `hub.server.url`, `hub.logging`, `hub.machines`, `subscriptions`, `billing`, `model_aliases`, and `pricing_overrides`—saving updates via `PUT /api/v1/config` with `If-Match` optimistic locking and preserving untouched fields.
 
 ## Hub UI REST & SSE Contract (Informative)
 
