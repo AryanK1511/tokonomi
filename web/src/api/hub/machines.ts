@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { hubFetch, sendJson } from "./client";
+import { getMetrics, hubFetch, sendJson } from "./client";
 import type { CreateJoinTokenRequest } from "./generated/CreateJoinTokenRequest";
 import type { CreateJoinTokenResponse } from "./generated/CreateJoinTokenResponse";
 import type { MachineSummary } from "./generated/MachineSummary";
@@ -12,12 +12,10 @@ export type { CreateJoinTokenResponse } from "./generated/CreateJoinTokenRespons
 export type { MachineSummary } from "./generated/MachineSummary";
 
 export async function getMachines(): Promise<MachineSummary[]> {
-  return (await hubFetch<MachinesResponse>("/machines")).machines;
+  return (await getMetrics<MachinesResponse>("/machines")).machines;
 }
 
-export function createJoinToken(
-  req: CreateJoinTokenRequest,
-): Promise<CreateJoinTokenResponse> {
+export function createJoinToken(req: CreateJoinTokenRequest): Promise<CreateJoinTokenResponse> {
   return hubFetch("/join-tokens", sendJson("POST", req.machine_id ? req : {}));
 }
 
@@ -39,8 +37,7 @@ export function useCreateJoinTokenMutation(
 ) {
   return useMutation({
     ...callbacks,
-    mutationFn: (machineId?: string) =>
-      createJoinToken(machineId ? { machine_id: machineId } : {}),
+    mutationFn: (machineId?: string) => createJoinToken(machineId ? { machine_id: machineId } : {}),
   });
 }
 

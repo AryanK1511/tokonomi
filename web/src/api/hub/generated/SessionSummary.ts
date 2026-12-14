@@ -2,4 +2,4 @@
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolId } from "./ToolId";
 
-export type SessionSummary = { machine_id: string, machine_hostname: string, session_id: string, parent_session_id: string | null, tool: ToolId, model: string, project: string | null, started_at: string, last_event_at: string, duration_ms: number, tokens: TokenCounts, total_tokens: number, cost_nanodollars: number, event_count: number, subagent_count: number, has_traces: boolean, };
+export type SessionSummary = { machine_id: string, machine_hostname: string, session_id: string, parent_session_id: string | null, tool: ToolId, model: string, project: string | null, started_at: string, last_event_at: string, duration_ms: number, tokens: TokenCounts, total_tokens: number | bigint, cost_nanodollars: number | bigint, event_count: number, unpriced_events: number, subagent_count: number, has_traces: boolean, };

@@ -2,4 +2,4 @@
 import type { AttributionGroupBy } from "./AttributionGroupBy";
 import type { AttributionRow } from "./AttributionRow";
 
-export type AttributionResponse = { group_by: AttributionGroupBy, range: string, total_cost_nanodollars: number, total_tokens: number, rows: Array<AttributionRow>, };
+export type AttributionResponse = { group_by: AttributionGroupBy, range: string, total_cost_nanodollars: number | bigint, total_tokens: number | bigint, rows: Array<AttributionRow>, };

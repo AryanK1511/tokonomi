@@ -7,13 +7,7 @@ import {
   type SortingState,
   useReactTable,
 } from "@tanstack/react-table";
-import {
-  ArrowUpDown,
-  ChevronRight,
-  FileText,
-  GitBranch,
-  Search,
-} from "lucide-react";
+import { ArrowUpDown, ChevronRight, FileText, GitBranch, Search } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMachinesQuery } from "@/api/hub/machines";
 import { type SessionSummary, useSessionsQuery } from "@/api/hub/sessions";
@@ -25,26 +19,22 @@ import {
   ToolBadge,
 } from "@/components/ui/primitives";
 import {
-  ALL_TOOLS,
   formatDuration,
   formatRelativeTime,
   formatTokens,
-  formatUsdFromNanodollars,
+  formatApiValue,
   shortProjectName,
-  TOOL_META,
 } from "@/lib/format";
-import { cn } from "@/lib/utils";
+import { ToolFilter } from "@/components/integrations/ToolFilter";
 
 const columnHelper = createColumnHelper<SessionSummary>();
 
 export function SessionsPage() {
   const navigate = useNavigate();
-  const [toolFilter, setToolFilter] = useState<string>("all");
+  const [toolFilter, setToolFilter] = useState<string>("");
   const [machineFilter, setMachineFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
-  const [sorting, setSorting] = useState<SortingState>([
-    { id: "started_at", desc: true },
-  ]);
+  const [sorting, setSorting] = useState<SortingState>([{ id: "started_at", desc: true }]);
 
   const machinesQuery = useMachinesQuery();
 
@@ -62,7 +52,7 @@ export function SessionsPage() {
           const s = info.row.original;
           return (
             <div className="flex items-center gap-2">
-              <ToolBadge tool={s.tool} compact />
+              <ToolBadge tool={s.tool} machine={s.machine_id} compact />
               <div>
                 <Link
                   to={`/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}?tool=${s.tool}`}
@@ -81,17 +71,13 @@ export function SessionsPage() {
       columnHelper.accessor("machine_hostname", {
         header: "Machine",
         cell: (info) => (
-          <span className="font-mono text-xs text-[var(--text-secondary)]">
-            {info.getValue()}
-          </span>
+          <span className="font-mono text-xs text-[var(--text-secondary)]">{info.getValue()}</span>
         ),
       }),
       columnHelper.accessor("model", {
         header: "Model",
         cell: (info) => (
-          <span className="font-mono text-xs text-[var(--text-primary)]">
-            {info.getValue()}
-          </span>
+          <span className="font-mono text-xs text-[var(--text-primary)]">{info.getValue()}</span>
         ),
       }),
       columnHelper.accessor("subagent_count", {
@@ -109,16 +95,18 @@ export function SessionsPage() {
       columnHelper.accessor("total_tokens", {
         header: "Tokens",
         cell: (info) => (
-          <span className="font-mono text-xs tabular-nums">
-            {formatTokens(info.getValue())}
-          </span>
+          <span className="font-mono text-xs tabular-nums">{formatTokens(info.getValue())}</span>
         ),
       }),
       columnHelper.accessor("cost_nanodollars", {
-        header: "API Cost",
+        header: "Est. API value",
         cell: (info) => (
           <span className="font-mono text-xs font-semibold tabular-nums">
-            {formatUsdFromNanodollars(info.getValue())}
+            {formatApiValue(
+              info.getValue(),
+              info.row.original.unpriced_events,
+              info.row.original.event_count,
+            )}
           </span>
         ),
       }),
@@ -187,35 +175,13 @@ export function SessionsPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setToolFilter("all")}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                toolFilter === "all"
-                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              )}
-            >
-              All Tools
-            </button>
-            {ALL_TOOLS.map((tool) => (
-              <button
-                key={tool}
-                type="button"
-                onClick={() => setToolFilter(tool)}
-                className={cn(
-                  "rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer",
-                  toolFilter === tool
-                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                )}
-              >
-                {TOOL_META[tool].shortLabel}
-              </button>
-            ))}
-          </div>
+          <ToolFilter
+            single
+            selected={toolFilter ? [toolFilter] : []}
+            onChange={(selected) => {
+              setToolFilter(selected[0] ?? "");
+            }}
+          />
 
           <select
             aria-label="Filter by machine"
@@ -259,10 +225,7 @@ export function SessionsPage() {
                         onClick={header.column.getToggleSortingHandler()}
                         className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        {flexRender(
-                          header.column.columnDef.header,
-                          header.getContext(),
-                        )}
+                        {flexRender(header.column.columnDef.header, header.getContext())}
                         <ArrowUpDown className="h-3 w-3 opacity-50" />
                       </button>
                     </th>
@@ -303,14 +266,8 @@ export function SessionsPage() {
                       className="cursor-pointer border-b border-[var(--border-hairline)] last:border-b-0 hover:bg-[var(--bg-elevated)]/55"
                     >
                       {row.getVisibleCells().map((cell) => (
-                        <td
-                          key={cell.id}
-                          className="px-3.5 py-2.5 whitespace-nowrap"
-                        >
-                          {flexRender(
-                            cell.column.columnDef.cell,
-                            cell.getContext(),
-                          )}
+                        <td key={cell.id} className="px-3.5 py-2.5 whitespace-nowrap">
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </td>
                       ))}
                     </tr>

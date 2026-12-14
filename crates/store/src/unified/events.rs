@@ -14,13 +14,15 @@ use super::cursors::SourceCursor;
 
 const EVENT_COLUMNS: &str = "machine_id, event_id, tool, model, session_id, is_subagent, \
     subagent_id, project, parent_session_id, timestamp_us, input_tokens, output_tokens, \
-    thinking_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens";
+    thinking_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, provider, response_hash";
 
 fn row_to_event(row: &Row<'_>) -> rusqlite::Result<(String, UsageEvent)> {
     let timestamp_us: i64 = row.get(9)?;
     Ok((
         row.get(0)?,
         UsageEvent {
+            provider: row.get(16)?,
+            response_hash: row.get(17)?,
             event_id: row.get(1)?,
             tool: parse_tool(&row.get::<_, String>(2)?)?,
             model: row.get(3)?,
@@ -81,7 +83,7 @@ impl TokonomiStore {
                 &format!(
                     "INSERT INTO usage_events ({EVENT_COLUMNS}, day_utc, synced_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, NULL)
+                        ?16, ?17, ?18, ?19, NULL)
                      ON CONFLICT (machine_id, event_id) DO UPDATE SET
                         tool = excluded.tool, model = excluded.model,
                         session_id = excluded.session_id, is_subagent = excluded.is_subagent,
@@ -94,7 +96,8 @@ impl TokonomiStore {
                         cache_read_tokens = excluded.cache_read_tokens,
                         cache_write_5m_tokens = excluded.cache_write_5m_tokens,
                         cache_write_1h_tokens = excluded.cache_write_1h_tokens,
-                        synced_at = CASE WHEN ?18 THEN NULL ELSE usage_events.synced_at END"
+                        provider = excluded.provider, response_hash = excluded.response_hash,
+                        synced_at = CASE WHEN ?20 THEN NULL ELSE usage_events.synced_at END"
                 ),
                 params![
                     machine_id,
@@ -113,6 +116,8 @@ impl TokonomiStore {
                     to_i64(t.cache_read_tokens),
                     to_i64(t.cache_write_5m_tokens),
                     to_i64(t.cache_write_1h_tokens),
+                    merged.provider,
+                    merged.response_hash,
                     merged.timestamp.strftime("%Y-%m-%d").to_string(),
                     reset_sync,
                 ],
@@ -191,7 +196,7 @@ impl TokonomiStore {
                 self.local_machine_id,
                 filter.since.map(Timestamp::as_microsecond),
                 filter.until.map(Timestamp::as_microsecond),
-                filter.tool.map(|t| t.as_str()),
+                filter.tool.as_ref().map(|t| t.as_str()),
                 filter.model,
                 subagent,
             ],
@@ -290,6 +295,8 @@ mod tests {
     fn acknowledgements_count_only_unchanged_unsynced_events() -> Result<(), StoreError> {
         let mut store = TokonomiStore::open_in_memory()?;
         let sent = ["a", "b", "changed", "synced"].map(|id| UsageEvent {
+            provider: None,
+            response_hash: None,
             event_id: id.to_owned(),
             tool: Tool::Codex,
             model: "model".to_owned(),

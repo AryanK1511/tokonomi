@@ -109,6 +109,8 @@ fn make_event(
     project: Option<&str>,
 ) -> Result<UsageEvent, Box<dyn std::error::Error>> {
     Ok(UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: compute_event_id(tool, session_id, key),
         tool,
         model: "claude-opus-5-5".to_owned(),
@@ -173,7 +175,7 @@ fn trace_capturer_saves_redacted_zst_chunks_locally_for_jsonl_and_antigravity_wi
     let mut store = TokonomiStore::open_in_memory()?;
     let blobs = MemBlobStore::default();
     let local_id = store.local_machine_id()?;
-    let policy = CapturePolicy::default();
+    let policy = tokonomi_integrations::config::default_capture();
     let mut capturer = TraceCapturer::new();
 
     // 1) Claude JSONL file idle past 5-min tail flush threshold.
@@ -248,7 +250,7 @@ fn trace_capturer_recovers_idempotently_after_blob_write_failure_keeping_source_
     let mut store = TokonomiStore::open_in_memory()?;
     let blobs = MemBlobStore::default();
     let local_id = store.local_machine_id()?;
-    let policy = CapturePolicy::default();
+    let policy = tokonomi_integrations::config::default_capture();
     let mut capturer = TraceCapturer::new();
 
     let claude = dir.path().join("crash.jsonl");
@@ -316,7 +318,7 @@ fn trace_capturer_skips_when_traces_disabled_tool_omitted_or_project_excluded() 
     // 1) capture.traces = false
     let no_traces = CapturePolicy {
         traces: false,
-        ..CapturePolicy::default()
+        ..tokonomi_integrations::config::default_capture()
     };
     let out = capturer.capture_jsonl_file(
         &mut store,
@@ -332,7 +334,7 @@ fn trace_capturer_skips_when_traces_disabled_tool_omitted_or_project_excluded() 
     // 2) Tool omitted
     let codex_only = CapturePolicy {
         tools: vec![Tool::Codex],
-        ..CapturePolicy::default()
+        ..tokonomi_integrations::config::default_capture()
     };
     let out = capturer.capture_jsonl_file(
         &mut store,
@@ -349,7 +351,7 @@ fn trace_capturer_skips_when_traces_disabled_tool_omitted_or_project_excluded() 
     let excl = CapturePolicy {
         exclude_projects: vec!["github.com/acme/secret".to_owned()],
         exclude_trace_projects: vec!["github.com/acme/no-traces/*".to_owned()],
-        ..CapturePolicy::default()
+        ..tokonomi_integrations::config::default_capture()
     };
     for proj in ["github.com/acme/secret", "github.com/acme/no-traces/repo"] {
         let out = capturer.capture_jsonl_file(
@@ -376,7 +378,7 @@ fn captured_usage_and_traces_survive_source_log_deletion_and_sync_later() -> Tes
     let mut store = TokonomiStore::open_in_memory()?;
     let blobs = MemBlobStore::default();
     let local_id = store.local_machine_id()?;
-    let capture = CapturePolicy::default();
+    let capture = tokonomi_integrations::config::default_capture();
     let mut capturer = TraceCapturer::new();
 
     let claude = dir.path().join("day1.jsonl");
@@ -476,7 +478,7 @@ fn unified_event_syncer_uploads_only_local_unsynced_allowed_events_never_remote_
     let mut hub = client(&recorder)?;
     let capture = CapturePolicy {
         exclude_projects: vec!["github.com/acme/secret".to_owned()],
-        ..CapturePolicy::default()
+        ..tokonomi_integrations::config::default_capture()
     };
     let mut syncer = EventSyncer::new();
     let outcome = syncer.drain_once(
@@ -603,7 +605,7 @@ fn trace_syncer_uploads_only_local_unsynced_chunks_in_order_with_backfill_thrott
         &mut store,
         &blobs,
         &mut hub,
-        &CapturePolicy::default(),
+        &tokonomi_integrations::config::default_capture(),
         &SyncPolicy::default(),
         true,
         Timestamp::from_second(1_765_000_000)?,
@@ -672,7 +674,7 @@ fn trace_syncer_streams_verbatim_when_policy_matches_and_reredacts_in_memory_whe
         &mut store,
         &blobs,
         &mut hub_same,
-        &CapturePolicy::default(),
+        &tokonomi_integrations::config::default_capture(),
         &SyncPolicy::default(),
         false,
         Timestamp::from_second(1_765_000_000)?,
@@ -702,7 +704,7 @@ fn trace_syncer_streams_verbatim_when_policy_matches_and_reredacts_in_memory_whe
             enabled: true,
             extra_patterns: Vec::new(),
         },
-        ..CapturePolicy::default()
+        ..tokonomi_integrations::config::default_capture()
     };
     syncer.drain_once(
         &mut store,
@@ -810,7 +812,7 @@ fn trace_syncer_warns_and_skips_missing_or_corrupt_local_blobs_without_stalling(
         &mut store,
         &blobs,
         &mut hub,
-        &CapturePolicy::default(),
+        &tokonomi_integrations::config::default_capture(),
         &SyncPolicy::default(),
         false,
         Timestamp::from_second(1_765_000_000)?,

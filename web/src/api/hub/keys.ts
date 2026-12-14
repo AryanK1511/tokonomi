@@ -4,14 +4,16 @@ import type { SessionFilters } from "./sessions";
 import type { TraceFilters } from "./traces";
 
 function resource<P extends object>(name: string) {
-  return (params?: P): QueryKey =>
-    params ? ["hub", name, params] : ["hub", name];
+  return (params?: P): QueryKey => (params ? ["hub", name, params] : ["hub", name]);
 }
 
 export const hubKeys = {
   all: ["hub"] as const,
-  overview: resource<{ range: string }>("overview"),
-  attribution: resource<{ groupBy: AttributionGroupBy; range: string }>(
+  integrations: resource<never>("integrations"),
+  integration: resource<{ id: string }>("integration"),
+  billing: resource<{ month?: string }>("billing"),
+  overview: resource<{ range: string; tools: string[] }>("overview"),
+  attribution: resource<{ groupBy: AttributionGroupBy; range: string; tools: string[] }>(
     "attribution",
   ),
   sessions: resource<SessionFilters>("sessions"),

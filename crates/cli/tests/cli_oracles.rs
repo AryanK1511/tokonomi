@@ -696,3 +696,69 @@ fn auto_review_estimates_are_labeled_and_keep_the_original_model()
     assert_eq!(v["total_cost_nanodollars"], 51_000_000);
     Ok(())
 }
+
+// Covers: R-INT-3 R-INT-5 R-MAN-1 R-MAN-4 R-CLI-3 R-DISC-1 R-HIST-2 R-INIT-6
+#[test]
+fn portable_fourth_tool_traverses_cli_and_keeps_history_when_disabled()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    let definition = root.join("integrations/fourth");
+    let source = root.join("selected");
+    std::fs::create_dir_all(&definition)?;
+    std::fs::create_dir_all(&source)?;
+    std::fs::write(
+        definition.join("manifest.json"),
+        include_str!("../../integrations/tests/fixtures/fourth/manifest.json"),
+    )?;
+    let logs = include_str!("../../integrations/tests/fixtures/fourth/log.jsonl");
+    let path = source.join("active.jsonl");
+    std::fs::write(&path, logs.trim_end())?;
+    std::fs::write(root.join("outside.jsonl"), logs.replace("r1", "outside"))?;
+    let config = root.join("config.json");
+    let save = |enabled: bool| {
+        std::fs::write(&config,serde_json::json!({
+    "db_path":root.join("store.db"),"sources":{"fourth":{"dirs":[source],"enabled":enabled}},
+    "model_aliases":{"short":"gpt-5.2-codex"},
+    "pricing_overrides":{"gpt-5.2-codex":{"base":{
+        "input_micro_per_mtok":1000000,"output_micro_per_mtok":2000000,
+        "cache_read_micro_per_mtok":100000,"cache_write_5m_micro_per_mtok":0,
+        "cache_write_1h_micro_per_mtok":0,"thinking_micro_per_mtok":2000000
+    }}}
+ }).to_string())
+    };
+    let run = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_str(&run_cli_with_fetcher(
+            [
+                "tokonomi",
+                "local",
+                "--config",
+                config.to_str().ok_or("config")?,
+                "--tool",
+                "fourth",
+                "--by",
+                "model",
+                "--json",
+            ],
+            &root.join("cache"),
+            &MockFetcher::ok_fixtures(),
+            ts(1796810600),
+        )?)?)
+    };
+    save(true)?;
+    for _ in 0..2 {
+        let report = run()?;
+        assert_eq!(report["total_token_count"], 27);
+        assert_eq!(report["total_cost_nanodollars"], 28300);
+        assert_eq!(report["total_events"], 1);
+        assert!(report["breakdowns"].to_string().contains("short"));
+    }
+    save(false)?;
+    std::fs::write(&path, logs)?;
+    assert_eq!(run()?["total_events"], 1);
+    save(true)?;
+    let report = run()?;
+    assert_eq!(report["total_events"], 2);
+    assert_eq!(report["total_cost_nanodollars"], 44300);
+    Ok(())
+}

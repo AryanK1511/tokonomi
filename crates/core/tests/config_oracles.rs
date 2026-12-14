@@ -1,11 +1,11 @@
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use tokonomi_core::config::{
+use tokonomi_core::model::Tool;
+use tokonomi_integrations::config::{
     CollectionPolicy, ConfigError, HubConfig, RedactionPolicy, Subscription, bundled_plan_catalog,
     default_tokonomi_config_json, parse_tokonomi_config, parse_usd_nanodollars, provider_for_tool,
     resolve_plan_prices,
 };
-use tokonomi_core::model::Tool;
 
 fn default_config() -> Value {
     json!({
@@ -14,7 +14,6 @@ fn default_config() -> Value {
             "server": { "url": "http://127.0.0.1:7742" },
             "logging": {
                 "traces": true,
-                "tools": ["claude_code", "codex", "antigravity"],
                 "exclude_projects": [],
                 "exclude_trace_projects": [],
                 "redaction": { "enabled": true, "extra_patterns": [] }
@@ -356,7 +355,10 @@ fn collection_policy_replaces_set_fields_and_inherits_omitted_ones()
     assert!(b.exclude_projects.is_empty());
     assert!(b.redaction.enabled);
     assert_eq!(b.redaction.extra_patterns, vec!["b-[0-9]+".to_owned()]);
-    assert_eq!(b.tools.len(), 3);
+    assert_eq!(
+        b.tools,
+        tokonomi_integrations::registry::Registry::builtin().tools()
+    );
 
     assert_eq!(parsed.collection_policy("m_c"), parsed.logging);
     assert_eq!(parsed.collection_policy("m_unknown"), parsed.logging);

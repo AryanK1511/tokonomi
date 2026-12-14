@@ -13,7 +13,7 @@
 
 ## Tokonomi Config Shape
 
-Default path `~/.config/tokonomi/config.json`. Default shape:
+Default path `~/.config/tokonomi/config.json`. The default file omits `hub.logging.tools`. Omission resolves to the registered built-in **Tools** at load time. Every explicit list, including a legacy three-Tool list or an empty list, remains fixed.
 
 ```json
 {
@@ -40,7 +40,6 @@ Default path `~/.config/tokonomi/config.json`. Default shape:
     "server": { "url": "http://127.0.0.1:7742" },
     "logging": {
       "traces": true,
-      "tools": ["claude_code", "codex", "antigravity"],
       "exclude_projects": [],
       "exclude_trace_projects": [],
       "redaction": { "enabled": true, "extra_patterns": [] }
@@ -50,7 +49,7 @@ Default path `~/.config/tokonomi/config.json`. Default shape:
 }
 ```
 
-Tool-keyed `sources` shape (every key is optional; `<home>` is the absolute home directory):
+Legacy-compatible example of the tool-keyed `sources` shape (every key is optional; `<home>` is the absolute home directory):
 
 ```json
 "sources": {
@@ -71,23 +70,33 @@ Tool-keyed `sources` shape (every key is optional; `<home>` is the absolute home
 
 ## Config File Parsing & Reload (`LFT`)
 
-- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, `capture`, `sync`, and `hub` sections using the defaults above when omitted and parsing `sources` under `R-INIT-1` to `R-INIT-4`; if any unknown key, invalid regex in `extra_patterns`, invalid tool name, invalid `hub.server.url`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
+- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, optional model aliases, pricing overrides and billing preferences, `capture`, `sync`, and `hub` sections using the defaults above when omitted and parsing `sources` under `R-INIT-1` to `R-INIT-4`; if any unknown key, invalid regex in `extra_patterns`, invalid tool name, invalid `hub.server.url`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
 - `R-LFT-7` [golden, negative]: While running, the **Agent** shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each scan pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then the **Agent** shall keep the last valid config active and continue scanning.
 - `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) and rejecting unknown keys.
 
 ## Sources Parsing & Resolution (`INIT`)
 
-- `R-INIT-1` [golden, negative]: The **Tokonomi Config** parser shall accept `sources` as an object whose only allowed keys are `claude_code` (`enabled`, `projects_dirs`), `codex` (`enabled`, `sessions_dirs`), and `antigravity` (`enabled`, `conversations_dirs`), defaulting each omitted `enabled` to `true`; if any other key appears inside `sources` or a tool entry, then the config parser shall reject the file with an error naming that key.
-- `R-INIT-3` [golden]: Where a tool entry or its folder list is omitted from `sources`, the source resolver shall use that tool's default folders: `<home>/.claude/projects` for `claude_code`, `<home>/.codex/sessions` for `codex`, and `<home>/.gemini/antigravity-cli/conversations` plus `<home>/Library/Application Support/orca/agy-sessions/*/conversations` for `antigravity`.
+- `R-INIT-1` [golden, negative]: The **Tokonomi Config** parser shall accept `sources` as an object keyed by locally registered **Tool** IDs, accepting each manifest’s declared settings and retaining `claude_code` (`enabled`, `projects_dirs`), `codex` (`enabled`, `sessions_dirs`), and `antigravity` (`enabled`, `conversations_dirs`), defaulting each omitted `enabled` to `true`; if any other key appears inside `sources` or a tool entry, then the config parser shall reject the file with an error naming that key.
+- `R-INIT-3` [golden]: Where a tool entry or its folder list is omitted from `sources`, the source resolver shall use the **Integration Manifest** defaults, including `<home>/.claude/projects` for `claude_code`, `<home>/.codex/sessions` for `codex`, and `<home>/.gemini/antigravity-cli/conversations` plus `<home>/Library/Application Support/orca/agy-sessions/*/conversations` for `antigravity`.
 - `R-INIT-4` [golden]: Where a tool's folder list is an empty array, the source resolver shall resolve no folders for that tool.
 - `R-INIT-5` [golden, proptest]: Where a folder path component is exactly `*`, the source resolver shall expand it to every existing directory name at that position, in byte-wise sorted order, on watcher startup and on every periodic rescan; a `*` inside a longer component shall match only a literal `*`.
 - `R-INIT-6` [golden]: Where `sources.<tool>.enabled = false`, the **Agent** and `tokonomi local` shall scan no folder of that Tool, store no **Usage Event** from it, and capture no **Trace Chunk** from it.
+
+## Custom definitions · Phase 2
+
+- `R-MAN-1` [golden]: When starting or periodically rescanning, the registry shall discover custom `~/.config/tokonomi/integrations/<id>/manifest.json` definitions and optional local logos, keeping source overrides, enablement, model aliases and pricing overrides in **Tokonomi Config**.
+- `R-MAN-2` [negative]: If a custom definition collides with a built-in, differs from its folder ID, escapes its folder for assets or requests executable code, then the registry shall reject that definition, report its ID and preserve unrelated **Integrations**.
+- `R-MAN-3` [golden, negative]: Where a custom **Integration** is configured, the registry shall accept only declarative field mappings and user-selected source locations and shall exclude raw file contents from **Traces**.
+
+A custom definition lives beside the active config at `integrations/<id>/manifest.json`. Copying that folder transfers its definition. The JSON object contains `id`, `name` (1–64 printable characters), `color` (#RRGGBB), optional `icon` (a sibling PNG filename or an inline PNG data URL, at most 64 KiB decoded, no links) and `fields`. A missing icon uses a monogram. Allowed mappings are JSON Pointers into a single object. Required keys are `timestamp` (RFC 3339), `session_id`, `response_id`, `model`, `input_tokens` and `output_tokens`. Optional keys are `provider`, `project` (working directory), `thinking_tokens`, `cache_read_tokens`, `cache_write_5m_tokens` and `cache_write_1h_tokens`. Counts are disjoint integers from zero through SQLite's signed maximum. Only explicitly configured `sources.<id>.dirs` are scanned for custom Tools. A rejected definition cannot enable scanning. Source settings for a present but rejected folder remain inactive.
+
+- `R-MAN-4` [golden, negative]: When pricing usage, the Hub and CLI shall resolve an exact `model_aliases` entry once, prefer a matching `pricing_overrides` **Rate Card** over the **Price Catalog**, preserve the recorded **Model** and reject alias chains, blank IDs and malformed rates.
 
 ## Initial Config Creation (`INIT`)
 
 - `R-INIT-7` [golden]: When `tokonomi local`, any `tokonomi agent` subcommand, `tokonomi hub serve`, or `tokonomi dashboard` runs without `--config` and `~/.config/tokonomi/config.json` does not exist, the CLI shall create that file with the **Initial Config** before loading configuration and then load the created file.
 - `R-INIT-8` [negative]: Where `--config <path>` is passed or the command is `tokonomi pricing update`, the CLI shall create no **Tokonomi Config** file.
-- `R-INIT-9` [golden]: The config initializer shall write the **Initial Config** as the `R-LFT-6` default shape with `db_path` set to the absolute path `<home>/.local/share/tokonomi/tokonomi.sqlite`, `sources` set to the Tool-Keyed Sources Shape above with every default folder written as an absolute path whether or not it exists, and `subscriptions` set to the inferred entries of `R-INIT-16` to `R-INIT-20` in the order `anthropic`, `openai`; the written file shall parse under `R-LFT-6`.
+- `R-INIT-9` [golden]: The config initializer shall write the **Initial Config** as the `R-LFT-6` default shape with `db_path` set to the absolute path `<home>/.local/share/tokonomi/tokonomi.sqlite`, `sources` set to the Tool-Keyed Sources Shape above with the original three absolute default folder lists for compatibility and no generated entries for additional **Tools**, and `subscriptions` set to the inferred entries of `R-INIT-16` to `R-INIT-20` in the order `anthropic`, `openai`; the written file shall parse under `R-LFT-6`.
 - `R-INIT-10` [golden, negative]: The config initializer shall create the file by writing a temporary file in the target directory and hard-linking it to the target path; if the target path exists at link time, then the config initializer shall remove its temporary file, leave the existing file byte-for-byte unchanged, and load the existing file.
 - `R-INIT-11` [golden]: When the config initializer creates the file, the CLI shall write exactly one line `tokonomi: created config at <path>` to `stderr` and nothing to `stdout`; where the file already exists, the CLI shall write no such line.
 - `R-INIT-12` [negative]: If `tokonomi local` or a `tokonomi agent` subcommand cannot create the config directory or file, then the CLI shall write one line naming the path and the OS error to `stderr`, continue with the **Initial Config** held in memory, and leave its exit status unaffected by the failure.
@@ -107,18 +116,27 @@ Tool-keyed `sources` shape (every key is optional; `<home>` is the absolute home
 ## Plan Catalog & Subscription Pricing (`CFG`)
 
 - `R-CFG-1` [golden]: The **Plan Catalog** shall ship compiled into `tokonomi-core` with these monthly prices in integer nanodollars: `anthropic` (`free` 0, `pro` 20_000_000_000, `max` 100_000_000_000, `ultra` 200_000_000_000), `openai` (`free` 0, `go` 8_000_000_000, `plus` 20_000_000_000, `pro_100` 100_000_000_000, `pro_200` 200_000_000_000, `pro_500` 500_000_000_000, `business` 25_000_000_000), and `google` (`free` 0, `ai_pro` 19_990_000_000, `ai_ultra_5x` 99_990_000_000, `ai_ultra_20x` 199_990_000_000, `enterprise` 30_000_000_000).
-- `R-CFG-2` [golden, proptest]: When resolving the plan price for a Tool, the pricing engine shall map `claude_code` to `anthropic`, `codex` to `openai`, and `antigravity` to `google`, and sum with saturating integer addition the monthly price of every subscription for that provider, using `custom_monthly_usd` when present and the **Plan Catalog** price otherwise.
+- `R-CFG-2` [golden, proptest]: When resolving the plan price for a Tool, the pricing engine shall use the manifest’s default subscription mapping, preserving `claude_code` to `anthropic`, `codex` to `openai`, and `antigravity` to `google`, and shall sum with saturating integer addition the monthly price of every subscription for that provider, using `custom_monthly_usd` when present and the **Plan Catalog** price otherwise.
 - `R-CFG-3` [golden]: Where a subscription names a provider that no Tool maps to, the pricing engine shall add its monthly price to the overall plan price used for overall ROI and to no per-Tool plan price.
 - `R-CFG-4` [golden, proptest, negative]: When parsing `custom_monthly_usd`, the config parser shall accept only a non-negative JSON number literal without an exponent and with at most 9 fractional digits, converting it to nanodollars with integer arithmetic; if the value is a string, negative, uses an exponent, has more than 9 fractional digits, or exceeds `u64` nanodollars, then the config parser shall reject the config.
 - `R-CFG-5` [negative]: If a subscription names a provider or plan absent from the **Plan Catalog** and omits `custom_monthly_usd`, then the config parser shall reject the config with an error naming that subscription.
 - `R-CFG-41` [golden]: When `tokonomi local` computes plan prices and ROI, the CLI shall resolve them from the `subscriptions` array in the **Tokonomi Config** under `R-CFG-2` to `R-CFG-5`.
+
+## Billing preferences · Phase 3
+
+- `R-PAY-1` [golden, negative]: Where the user configures **Billing Accounts**, **Tokonomi Config** shall support named personal and employer-paid accounts, shared subscriptions, monthly, quarterly, annual and custom periods, dated price overrides, prepaid and metered billing, free plans and self-hosted usage without requiring changes to legacy subscriptions.
+- `R-PAY-2` [golden]: When reporting across **Machines**, the **Hub** shall use its own subscription prices and account assignments while preserving each **Machine**’s local settings.
+
+The optional `billing` object holds `accounts`, `assignments` and `reports` arrays. Account IDs and charge IDs follow the Integration ID grammar. Each account has an `id`, `name`, `payer` (personal or employer), `kind` (subscription, metered, prepaid, free or self_hosted), optional `provider`, provider-specific `scope_id` (account, team or username for scoped APIs), `prices` and `charges`. Prices specify a UTC start `month` (YYYY-MM), `months` (1–120) and `nanodollars` for that whole recurring period, until superseded at another month. Charges specify `id`, `month`, `kind` and `nanodollars`. The file stores nanodollars as unsigned decimal strings for lossless browser editing. Unknown references, duplicate IDs within their scope, duplicate price months and malformed periods or amounts invalidate a save.
+
+An assignment names an `account` and at least one of `machine_id`, `tool`, `session_id` or `provider`. All specified values must match. The most specific match (most fields) wins. A tie between accounts leaves usage unattributed. Account choices never overwrite event metadata. Reports contain `account`, `provider`, UTC `month`, `tokens`, a `definition` (disjoint or other) and optionally a `response_hash`. A monthly aggregate and response-level reports are independent evidence.
 
 ## Hub Settings Validation (`CFG`)
 
 - `R-CFG-6` [golden, negative]: If `hub.server.url` is not an absolute URL, uses a scheme other than `http` or `https`, contains userinfo, a query, or a fragment, has a path other than empty or `/`, or uses `http` with a host other than `127.0.0.1`, `localhost`, or `[::1]`, then the config parser shall reject the config.
 - `R-CFG-7` [golden]: When the **Hub** starts, the **Hub** shall bind the host and port of `hub.server.url` where it uses `http` (default port 80), and bind `127.0.0.1:7742` where it uses `https`.
 - `R-CFG-8` [negative]: If any entry of `redaction.extra_patterns` in `capture`, `hub.logging`, or a **Machine** override fails to compile as a regular expression, then the config parser shall reject the config with an error naming that pattern.
-- `R-CFG-9` [negative]: If a **Tokonomi Config** contains an unknown key at any level or a `tools` entry other than `claude_code`, `codex`, or `antigravity`, then the config parser shall reject the config with an error naming that key or entry.
+- `R-CFG-9` [negative]: If a **Tokonomi Config** contains an unknown key at any level or a `tools` entry unknown to both the registry and the authenticated fleet inventory, then the config parser shall reject the config with an error naming that key or entry.
 
 ## Config File Lifecycle on the Hub (`CFG`)
 

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Tool, sha256_hex};
 
-use super::policy::{ALL_TOOLS, CollectionPolicy, RedactionPolicy, matches_any_pattern};
+use super::policy::{CollectionPolicy, RedactionPolicy, matches_any_pattern};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -20,7 +20,7 @@ impl Default for CapturePolicy {
     fn default() -> Self {
         Self {
             traces: true,
-            tools: ALL_TOOLS.to_vec(),
+            tools: Vec::new(),
             exclude_projects: Vec::new(),
             exclude_trace_projects: Vec::new(),
             redaction: RedactionPolicy::default(),

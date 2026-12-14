@@ -1,25 +1,9 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAppQueryClient, HubRoutes } from "@/App";
-import { ThemeProvider } from "@/lib/theme";
 import { hubFetchMock } from "./hub-fetch";
 import { hubFixture } from "./hub-fixture";
-
-function renderAppAt(initialRoute: string) {
-  const queryClient = createAppQueryClient();
-  return render(
-    <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[initialRoute]}>
-          <HubRoutes />
-        </MemoryRouter>
-      </QueryClientProvider>
-    </ThemeProvider>,
-  );
-}
+import { renderAppAt } from "./render-app";
 
 describe("Tokonomi Hub Web UI pages", () => {
   beforeEach(() => {

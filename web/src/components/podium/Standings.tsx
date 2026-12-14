@@ -2,17 +2,23 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import type { ToolRoiSummary } from "@/api/hub/overview";
 import { Button, Panel } from "@/components/ui/primitives";
-import { formatUsdFromNanodollars, TOOL_META } from "@/lib/format";
+import { useCatalog } from "@/components/integrations/Catalog";
+import { formatUsdFromNanodollars } from "@/lib/format";
 import type { Podium } from "./scene";
 
 function rankTools(tools: ToolRoiSummary[]) {
   return tools
     .filter((item) => item.api_cost_nanodollars > 0)
-    .sort((a, b) => b.api_cost_nanodollars - a.api_cost_nanodollars || a.tool.localeCompare(b.tool))
+    .sort(
+      (a, b) =>
+        Number(BigInt(b.api_cost_nanodollars) - BigInt(a.api_cost_nanodollars)) ||
+        a.tool.localeCompare(b.tool),
+    )
     .slice(0, 3);
 }
 
 function Stage({ leaders }: { leaders: ToolRoiSummary[] }) {
+  const catalog = useCatalog();
   const canvas = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<Podium | null>(null);
   const [failed, setFailed] = useState(false);
@@ -46,8 +52,11 @@ function Stage({ leaders }: { leaders: ToolRoiSummary[] }) {
   }, []);
 
   useEffect(() => {
-    scene?.update(leaders.map((item) => item.tool), playing);
-  }, [leaders, scene, playing]);
+    scene?.update(
+      leaders.map(({ tool }) => ({ id: tool, color: catalog.meta(tool).color })),
+      playing,
+    );
+  }, [leaders, scene, playing, catalog]);
 
   return (
     <>
@@ -69,11 +78,11 @@ function Stage({ leaders }: { leaders: ToolRoiSummary[] }) {
         {leaders.map((item, index) => (
           <li
             key={item.tool}
-            className="row-start-1 text-center text-xs"
+            className="row-start-1 min-w-0 break-words text-center text-xs"
             style={{ gridColumn: [2, 1, 3][index] }}
           >
             <span className="font-mono text-[var(--text-muted)]">#{index + 1} </span>
-            {TOOL_META[item.tool].label}
+            {catalog.meta(item.tool).label}
             <div className="mt-1 font-mono tabular-nums text-[var(--text-secondary)]">
               {formatUsdFromNanodollars(item.api_cost_nanodollars)}
             </div>

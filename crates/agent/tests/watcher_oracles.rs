@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use tokonomi_core::model::Tool;
 
 use tempfile::TempDir;
 use tokonomi_agent::config::{SourcesConfig, WatcherConfig};
@@ -98,11 +99,11 @@ fn live_notify_watcher_detects_real_file_changes_debounces_and_shuts_down_cleanl
     let claude_dir = dir.path().join("claude_projects");
     std::fs::create_dir_all(&claude_dir)?;
 
-    let sources = SourcesConfig {
-        claude_projects_dirs: vec![claude_dir.clone()],
-        codex_sessions_dirs: Vec::new(),
-        antigravity_dirs: Vec::new(),
-    };
+    let sources = SourcesConfig::from([
+        (Tool::ClaudeCode, vec![claude_dir.clone()]),
+        (Tool::Codex, Vec::new()),
+        (Tool::Antigravity, Vec::new()),
+    ]);
     let cfg = WatcherConfig {
         debounce_ms: 100,
         rescan_interval_secs: 300,
@@ -161,11 +162,11 @@ fn live_watcher_handles_debounce_periodic_wake_jump_missing_dir_recovery_and_shu
     let missing_codex = dir.path().join("codex");
     std::fs::create_dir_all(&existing_claude)?;
 
-    let sources = SourcesConfig {
-        claude_projects_dirs: vec![existing_claude.clone()],
-        codex_sessions_dirs: vec![missing_codex.clone()],
-        antigravity_dirs: Vec::new(),
-    };
+    let sources = SourcesConfig::from([
+        (Tool::ClaudeCode, vec![existing_claude.clone()]),
+        (Tool::Codex, vec![missing_codex.clone()]),
+        (Tool::Antigravity, Vec::new()),
+    ]);
     let cfg = WatcherConfig::default();
 
     let mono0 = Instant::now();

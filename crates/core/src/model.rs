@@ -6,49 +6,132 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use ts_rs::TS;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(rename = "ToolId")]
-pub enum Tool {
-    ClaudeCode,
-    Codex,
-    Antigravity,
-}
+/// Validated inline wire ID. Reading historical data never requires its parser.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, TS)]
+#[ts(export, rename = "ToolId", type = "string")]
+pub struct Tool([u8; 64]);
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
-#[error("unknown tool: {0}")]
+#[error("invalid tool ID: {0}")]
 pub struct ParseToolError(pub String);
 
-impl Tool {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude_code",
-            Self::Codex => "codex",
-            Self::Antigravity => "antigravity",
+// Archive codecs and the original public constants survive even if a reader is removed.
+macro_rules! archive_formats {
+    ($($constant:ident => $codec:ident($id:literal)),+ $(,)?) => {
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        pub enum TraceFormat {
+            $($codec),+
         }
+
+        #[allow(non_upper_case_globals, reason = "preserve the original public Tool constants")]
+        impl Tool {
+            $(pub const $constant: Self = Self::literal($id);)+
+
+            pub fn archive_format(self) -> Option<TraceFormat> {
+                match self {
+                    $(Self::$constant => Some(TraceFormat::$codec),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+archive_formats!(
+    ClaudeCode => ClaudeJsonl("claude_code"),
+    Codex => CodexJsonl("codex"),
+    Antigravity => AntigravityDb("antigravity"),
+);
+
+impl Tool {
+    pub const fn matches_literal(self, id: &str) -> bool {
+        let other = Self::literal(id);
+        let mut index = 0;
+        while index < self.0.len() {
+            if self.0[index] != other.0[index] {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+
+    pub const fn literal(id: &str) -> Self {
+        let bytes = id.as_bytes();
+        assert!(!bytes.is_empty() && bytes.len() <= 64 && bytes[0].is_ascii_lowercase());
+        let mut i = 1;
+        while i < bytes.len() {
+            assert!(bytes[i].is_ascii_lowercase() || bytes[i].is_ascii_digit() || bytes[i] == b'_');
+            i += 1;
+        }
+        Self::from_bytes(bytes)
+    }
+
+    const fn from_bytes(id: &[u8]) -> Self {
+        let mut bytes = [0; 64];
+        let mut i = 0;
+        while i < id.len() {
+            bytes[i] = id[i];
+            i += 1;
+        }
+        Self(bytes)
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0)
+            .unwrap_or_default()
+            .trim_end_matches('\0')
     }
 }
 
 impl FromStr for Tool {
     type Err = ParseToolError;
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "claude_code" | "claude-code" | "claude" => Ok(Self::ClaudeCode),
-            "codex" | "openai_codex" | "openai-codex" => Ok(Self::Codex),
-            "antigravity" | "agy" => Ok(Self::Antigravity),
-            _ => Err(ParseToolError(s.to_owned())),
+        if s.len() <= 64
+            && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            Ok(Self::from_bytes(s.as_bytes()))
+        } else {
+            Err(ParseToolError(s.to_string()))
         }
+    }
+}
+
+impl std::fmt::Debug for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Tool {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Tool {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct TokenCounts {
+    #[ts(type = "number | bigint")]
     pub input_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub output_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub thinking_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub cache_read_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub cache_write_5m_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub cache_write_1h_tokens: u64,
 }
 
@@ -121,6 +204,10 @@ impl SubagentFilter {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UsageEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_hash: Option<String>,
     pub event_id: String,
     pub tool: Tool,
     pub model: String,
@@ -220,6 +307,12 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
     };
 
     UsageEvent {
+        provider: pick_optional(&existing.provider, &incoming.provider, incoming_is_newer),
+        response_hash: pick_optional(
+            &existing.response_hash,
+            &incoming.response_hash,
+            incoming_is_newer,
+        ),
         event_id: existing.event_id.clone(),
         tool: existing.tool,
         model,

@@ -67,7 +67,7 @@ impl HubStore {
         let rows: Vec<HitRow> = diesel::sql_query(SEARCH_SQL)
             .bind::<Text, _>(fts)
             .bind::<Nullable<Text>, _>(filter.machine_id.as_deref())
-            .bind::<Nullable<Text>, _>(filter.tool.map(|t| t.as_str()))
+            .bind::<Nullable<Text>, _>(filter.tool.as_ref().map(|t| t.as_str()))
             .bind::<Nullable<Text>, _>(filter.project.as_deref())
             .bind::<Nullable<Text>, _>(filter.session_id.as_deref())
             .bind::<Nullable<BigInt>, _>(filter.since_us)

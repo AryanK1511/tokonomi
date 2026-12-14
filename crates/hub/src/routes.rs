@@ -20,6 +20,12 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/machines/{machine_id}",
             delete(revoke_machine_route),
         )
+        .route("/api/v1/integrations", get(api::integrations_route))
+        .route(
+            "/api/v1/integrations/{id}",
+            get(api::integration_route).put(api::update_integration_route),
+        )
+        .route("/api/v1/billing", get(api::billing_route))
         .route("/api/v1/overview", get(api::overview_route))
         .route("/api/v1/attribution", get(api::attribution_route))
         .route("/api/v1/sessions", get(api::sessions_route))

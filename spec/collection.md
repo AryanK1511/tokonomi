@@ -6,11 +6,38 @@
 
 ## Crate Boundaries
 
-- **`crates/core` (`tokonomi-core`)**: Pure, sans-IO domain types, SHA-256 deterministic event IDs, incremental JSONL parsers (Claude Code, Codex), Antigravity `gen_metadata`/`steps` protobuf parser, monotonic event merger, and integer nanodollar pricing/ROI engine.
-- **`crates/store` (`tokonomi-store`)**: **Usage Event** upserts, atomic cursor/checkpoint commits, query aggregations over the **Tokonomi Store**, and the read-only Antigravity SQLite conversation reader.
+- **`crates/core` (`tokonomi-core`)**: Pure, sans-IO domain types, SHA-256 deterministic event IDs, stable **Tool** identifiers, monotonic event merger, and integer nanodollar pricing/ROI engine.
+- **`crates/integrations` (`tokonomi-integrations`)**: explicit registry, manifests, icons, shared readers and source-specific decoding including the original JSONL parsers and read-only Antigravity SQLite and protobuf reader.
+- **`crates/store` (`tokonomi-store`)**: **Usage Event** upserts, atomic cursor/checkpoint commits and query aggregations over the **Tokonomi Store**.
 - **`crates/cli` (`tokonomi-cli`, binary `tokonomi`)**: OS filesystem watcher with debounce, periodic/wake rescan loop, and the `tokonomi local` and `tokonomi pricing update` commands.
 
+## Delivery phases
+
+1. **Foundation.** Move Claude Code, Codex and Antigravity behind one registry. Exercise the complete path with a fourth fixture **Tool** before adding production readers.
+2. **Expansion.** Start with Muse Code if verified local samples are available. Ship additional readers, custom JSONL mappings, fleet discovery and the Integrations page. Require a redacted sample with expected output and a failure case for each advertised capability.
+3. **Accounts.** Release optional connections, allowances and billing as each account source is verified. Local-only installs continue to work offline.
+
+Priority candidates beyond the original three are Cursor, Grok Build, Muse Code, OpenCode, Gemini CLI, GitHub Copilot CLI and Windsurf. Next are Cline, Roo Code, Kilo Code, Amp, Pi, Hermes Agent, Aider, Goose, Kimi Code, Qwen Code, Droid, OpenClaw, Continue and Warp. Provider and gateway candidates include OpenRouter, Anthropic, OpenAI, Google AI, xAI, DeepSeek, Mistral, Groq, Together AI, Fireworks AI, Z.ai, MiniMax, Ollama and LM Studio. Only verified capabilities appear in the catalog.
+
+## Integration registry · Phase 1
+
+Keep each built-in under `crates/integrations/src/tools/<id>/` or `providers/<id>/` with its manifest, logo and source-specific code. Register it explicitly in `registry.rs`. Share readers under `sources/` as formats recur. Use the application version for diagnostics.
+
+- `R-INT-1` [golden, negative]: The registry shall expose one **Integration Manifest** per stable ID with display name, icon, color, capabilities and source defaults, rejecting duplicate built-in IDs and IDs outside `[a-z][a-z0-9_]{0,63}`.
+- `R-INT-2` [differential]: When reading the original three **Tools**, the registry-backed scanner shall preserve their wire IDs, event IDs, token buckets, timestamps, **Session** relationships, **Project** attribution, warnings and resumable **Source Cursors** for identical inputs.
+- `R-INT-3` [golden, lint]: When a fourth **Tool** uses an existing source format, its folder and registration shall suffice for discovery, incremental collection, pricing, CLI filtering, policy enforcement, sync, Hub aggregation and dashboard display without another tool list, schema column or tool-specific branch outside the registry and integration folders.
+- `R-INT-4` [negative]: If an **Integration** lacks a capability, then collection shall omit its unsupported data and continue collecting supported data without synthesizing **Sessions**, token counts or prices.
+
+## Declarative collection · Phase 2
+
+- `R-INT-5` [golden, negative]: When a custom JSONL record maps a timestamp, **Session** ID, native response ID, **Model** and token counts, the shared reader shall apply built-in normalization, deterministic IDs, cursor commits and pricing, retaining optional **Provider** and **Project** mappings.
+- `R-INT-6` [negative]: If a complete record lacks required fields or contains invalid counts, then the declarative reader shall report its location without record content, skip it and continue, leaving an incomplete trailing line for the next pass.
+
+- `R-INT-7` [golden, negative, differential]: When importing additional local formats, the scanner shall count only measured usage with stable response identity, keep mutable snapshots idempotent across updates, ignore mirrored totals and exclude content and unsupported trace formats.
+
 ## Explicit Non-Goals
+
+- Exclude OTLP receivers, general-purpose ingestion APIs, executable plugins and independent integration updaters.
 
 - Never proxy or intercept API requests between coding tools and model providers.
 - Never require OAuth, provider API keys, or external network access for local collection or `tokonomi local`.
@@ -80,7 +107,7 @@ Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-ho
 
 - `R-PR-1` [lint, proptest, differential]: The pricing engine shall compute token costs in integer nanodollars using `u128` intermediate arithmetic from rates specified in integer microdollars per 1,000,000 tokens, rounding half-up (`(picodollars + 500) / 1_000`) without floating-point operations.
 - `R-PR-3` [golden, negative]: If a model does not match any **Rate Card** in the active **Price Catalog** after exact lookup, fallback normalization and any applicable R-PR-10 estimate, then the pricing engine shall return `cost_nanodollars = 0` and record the model in `unpriced_models` and `unpriced_events` without failing the query.
-- `R-PR-4` [golden, proptest]: When computing subscription ROI for a tool or overall summary, the pricing engine shall compute `roi_bps = (api_cost_nanodollars * 10_000) / plan_price_nanodollars` in integer arithmetic; if `plan_price_nanodollars` is zero or unconfigured, then the pricing engine shall return `None` for ROI.
+- `R-PR-4` [golden, proptest]: Where legacy subscription pricing applies, when computing subscription ROI for a tool or overall summary, the pricing engine shall compute `roi_bps = (api_cost_nanodollars * 10_000) / plan_price_nanodollars` in integer arithmetic; if `plan_price_nanodollars` is zero or unconfigured, then the pricing engine shall return `None` for ROI.
 - `R-PR-5` [golden, proptest]: When pricing a set of **Usage Events** on read, the pricing engine shall evaluate long-context thresholds (`> 200_000` tokens) per **Usage Event** — applying whole-request `above_200k` rates for Anthropic, Google, and xAI models whenever `input + cache_read + cache_write_5m + cache_write_1h > 200_000`, and marginal `above_200k` rates for other tiered models — accumulating exact `u128` picodollars across events before rounding half-up once per aggregate so updated **Price Catalogs** reprice historical usage without rewriting stored events.
 - `R-PR-6` [golden, proptest, lint]: When ingesting upstream LiteLLM (`USD/token`) or `models.dev` (`USD/1M tokens`) catalog JSON into a **Price Catalog**, the pricing engine shall parse decimal and scientific-notation rates strictly via integer arithmetic into `u64` microdollars per 1,000,000 tokens without floating-point operations, skipping entries that lack valid non-negative `input` or `output` rates, and deriving omitted secondary rates from vendor multipliers (`thinking = output`; Anthropic and default `cache_read = 1/10` input, `cache_write_5m = 5/4` input, `cache_write_1h = 2` input; OpenAI and Google `cache_read = 1/10` input, `cache_write_5m = input`, `cache_write_1h = input`).
 - `R-PR-7` [golden]: When assembling the active **Price Catalog**, the pricing engine shall merge LiteLLM **Rate Cards** as primary with `models.dev` **Rate Cards** filling only absent model IDs, using only valid cached sources. If neither source is available, the active **Price Catalog** shall be empty and usage shall be reported as unpriced.
@@ -89,6 +116,16 @@ Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-ho
 - `R-PR-10` [golden, negative]: When a Codex **Usage Event** records exactly `codex-auto-review` without a matching **Rate Card**, the pricing engine shall estimate API-equivalent cost using the event UTC date and the [ccusage timeline](https://github.com/ccusage/ccusage/blob/main/rust/adapters/codex/src/codex-auto-review-fallbacks.json). Use `gpt-5` before 2025-09-15, then `gpt-5-codex` from 2025-09-15, `gpt-5.1-codex` from 2025-11-13, `gpt-5.2-codex` from 2025-12-11, `gpt-5.3-codex` from 2026-02-05, `gpt-5.4` from 2026-03-05 and `gpt-5.6-luna` from 2026-07-30, inclusive. The engine shall preserve the recorded model and tokens, count estimates by target model in `auto_review_estimates`, and leave the event unpriced if the target is unavailable.
 
 ---
+
+## Billing · Phase 3
+
+- `R-BILL-1` [golden, negative]: When reporting **Actual Spend**, the pricing engine shall use reported or manually entered payments in their payment period, keeping unknown charges distinct from zero and from **API-Equivalent Value**.
+- `R-BILL-2` [golden, differential]: When computing **Effective Cost**, the pricing engine shall allocate subscription fees over their covered months at historical prices, include metered usage and overages once and count prepaid credit consumption instead of top-ups.
+- `R-BILL-3` [golden, negative]: Where period billing is configured, the pricing engine shall compute ROI in integer basis points as **API-Equivalent Value** times 10,000 divided by **Effective Cost** for the same scope and period, returning no ROI for zero, unknown or unallocated shared cost.
+
+Billing uses UTC calendar months. Payments and top-ups enter **Actual Spend** once on the payment date. Subscription schedules, metered, overage and consumption entries affect **Effective Cost** only. A paid metered invoice can carry both a payment and a metered entry. Divide subscription price by covered months, assigning one residual nanodollar to each earliest month until exhausted. Free accounts have known zero cost. For other accounts absent evidence means unavailable. Missing rates make ROI unavailable for the affected scope. A shared fee belongs to the whole account. Legacy subscriptions continue to use R-PR-4 in legacy summaries.
+
+- `R-BILL-4` [proptest, differential]: When allocating a subscription period, the sum of its monthly costs shall equal its price exactly, including periods spanning year boundaries and prices smaller than the month count.
 
 ## Scan Commits & Cursors (`ST`)
 

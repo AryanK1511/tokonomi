@@ -1,3 +1,4 @@
+use crate::model::TraceFormat;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,12 +103,14 @@ pub fn visit_trace_blocks(
         let Ok(line) = serde_json::from_slice::<Value>(raw) else {
             continue;
         };
-        let ts = (tool != Tool::Antigravity)
+        let ts = (tool.archive_format() != Some(TraceFormat::AntigravityDb))
             .then(|| timestamp_us(&line))
             .flatten();
         let mut emit = |block: &Value, doc: Option<(TraceDocKind, String)>| {
             let doc = doc
-                .filter(|(_, text)| !text.is_empty() || tool == Tool::Antigravity)
+                .filter(|(_, text)| {
+                    !text.is_empty() || tool.archive_format() == Some(TraceFormat::AntigravityDb)
+                })
                 .map(|(kind, text)| TraceDoc {
                     kind,
                     text,
@@ -115,8 +118,8 @@ pub fn visit_trace_blocks(
                 });
             visit(&line, block, ts, doc);
         };
-        match tool {
-            Tool::ClaudeCode => match &line["message"]["content"] {
+        match tool.archive_format() {
+            Some(TraceFormat::ClaudeJsonl) => match &line["message"]["content"] {
                 Value::Array(items) => {
                     for item in items {
                         emit(item, claude_doc(&line, item));
@@ -125,11 +128,11 @@ pub fn visit_trace_blocks(
                 item @ Value::String(_) => emit(item, claude_doc(&line, item)),
                 _ => {}
             },
-            Tool::Codex if line["type"] == "response_item" => {
+            Some(TraceFormat::CodexJsonl) if line["type"] == "response_item" => {
                 let payload = &line["payload"];
                 emit(payload, codex_doc(payload));
             }
-            Tool::Antigravity if line["table"] == "steps" => {
+            Some(TraceFormat::AntigravityDb) if line["table"] == "steps" => {
                 visit_strings(&line["fields"], &mut |item| {
                     emit(item, Some((TraceDocKind::Reply, value_text(item))));
                 });

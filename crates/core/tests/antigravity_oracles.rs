@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use tokonomi_core::model::Tool;
-use tokonomi_core::parsers::antigravity::{
+use tokonomi_integrations::parsers::antigravity::{
     AntigravityRowContext, decode_step_timestamp, extract_step_indices, parse_gen_metadata_blob,
 };
 

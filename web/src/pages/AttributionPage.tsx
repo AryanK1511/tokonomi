@@ -15,6 +15,14 @@ import {
   type AttributionRow,
   useAttributionQuery,
 } from "@/api/hub/attribution";
+import {
+  attributionBars,
+  attributionLimit,
+  chartAmount,
+  toolSeries,
+} from "@/components/charts/tool-series";
+import { useCatalog } from "@/components/integrations/Catalog";
+import { ToolFilter } from "@/components/integrations/ToolFilter";
 import { EChart } from "@/components/charts/EChart";
 import {
   HubUnavailableBanner,
@@ -23,14 +31,7 @@ import {
   Panel,
   ToolBadge,
 } from "@/components/ui/primitives";
-import {
-  formatInteger,
-  formatPercentFromBps,
-  formatTokens,
-  formatUsdFromNanodollars,
-  NANODOLLARS_PER_USD,
-  TOOL_META,
-} from "@/lib/format";
+import { formatInteger, formatPercentFromBps, formatTokens, formatApiValue } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -38,6 +39,8 @@ const GROUP_OPTIONS: Array<{ id: AttributionGroupBy; label: string }> = [
   { id: "machine", label: "Machine" },
   { id: "project", label: "Project" },
   { id: "tool", label: "Tool" },
+  { id: "provider", label: "Provider" },
+  { id: "account", label: "Billing account" },
   { id: "model", label: "Model" },
   { id: "subagent", label: "Subagent" },
   { id: "day", label: "Day" },
@@ -48,13 +51,27 @@ const columnHelper = createColumnHelper<AttributionRow>();
 export function AttributionPage() {
   const [groupBy, setGroupBy] = useState<AttributionGroupBy>("project");
   const [range, setRange] = useState("30d");
+  const [expanded, setExpanded] = useState(false);
   const [globalFilter, setGlobalFilter] = useState("");
-  const [sorting, setSorting] = useState<SortingState>([
-    { id: "cost_nanodollars", desc: true },
-  ]);
+  const [sorting, setSorting] = useState<SortingState>([{ id: "cost_nanodollars", desc: true }]);
   const { theme } = useTheme();
+  const catalog = useCatalog();
+  const [tools, setTools] = useState<string[]>([]);
 
-  const { data, isLoading, error, refetch } = useAttributionQuery(groupBy, range);
+  const { data, isLoading, error, refetch } = useAttributionQuery(groupBy, range, tools);
+
+  const rows = useMemo(
+    () =>
+      (data?.rows ?? []).map((row) => {
+        if (groupBy === "tool" && row.tool) return { ...row, label: catalog.meta(row.tool).label };
+        if (groupBy === "provider") {
+          const provider = catalog.providers.find((integration) => integration.id === row.key);
+          if (provider) return { ...row, label: provider.name };
+        }
+        return row;
+      }),
+    [data, groupBy, catalog],
+  );
 
   const columns = useMemo(
     () => [
@@ -73,10 +90,14 @@ export function AttributionPage() {
         },
       }),
       columnHelper.accessor("cost_nanodollars", {
-        header: "API Cost",
+        header: "API Value",
         cell: (info) => (
           <span className="font-mono font-medium tabular-nums">
-            {formatUsdFromNanodollars(info.getValue())}
+            {formatApiValue(
+              info.getValue(),
+              info.row.original.unpriced_events,
+              info.row.original.event_count,
+            )}
           </span>
         ),
       }),
@@ -121,7 +142,7 @@ export function AttributionPage() {
         ),
       }),
       columnHelper.accessor(
-        (row) => row.tokens.output_tokens + row.tokens.thinking_tokens,
+        (row) => BigInt(row.tokens.output_tokens) + BigInt(row.tokens.thinking_tokens),
         {
           id: "output_thinking",
           header: "Out + Think",
@@ -153,7 +174,7 @@ export function AttributionPage() {
   );
 
   const table = useReactTable({
-    data: data?.rows ?? [],
+    data: rows,
     columns,
     state: { sorting, globalFilter },
     onSortingChange: setSorting,
@@ -165,8 +186,8 @@ export function AttributionPage() {
 
   const chartOption = useMemo<EChartsOption>(() => {
     const isDark = theme === "dark";
-    const rows = (data?.rows ?? []).slice(0, 14);
-    const categories = rows.map((r) => r.label);
+    const chartRows = attributionBars(rows, expanded);
+    const categories = chartRows.map((r) => r.label);
     const gridColor = isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.07)";
     const axisColor = isDark ? "#6b7280" : "#64748b";
     const tooltipBg = isDark ? "#161920" : "#ffffff";
@@ -177,6 +198,8 @@ export function AttributionPage() {
       animationDuration: 300,
       tooltip: {
         trigger: "axis",
+        renderMode: "richText",
+        confine: true,
         axisPointer: { type: "shadow" },
         backgroundColor: tooltipBg,
         borderColor: tooltipBorder,
@@ -184,11 +207,13 @@ export function AttributionPage() {
         textStyle: {
           color: textColor,
           fontSize: 12,
-          fontFamily: "JetBrains Mono, monospace",
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
         },
-        valueFormatter: (val) => `$${Number(val ?? 0).toFixed(2)}`,
+        valueFormatter: chartAmount,
       },
       legend: {
+        type: "scroll",
+        left: 0,
         top: 0,
         right: 0,
         icon: "roundRect",
@@ -196,7 +221,7 @@ export function AttributionPage() {
         itemHeight: 8,
         textStyle: { color: axisColor, fontSize: 11 },
       },
-      grid: { top: 32, right: 16, bottom: 28, left: 52 },
+      grid: { top: 32, right: 22, bottom: 28, left: 52 },
       xAxis: {
         type: "category",
         data: categories,
@@ -205,9 +230,13 @@ export function AttributionPage() {
         axisLabel: {
           color: axisColor,
           fontSize: 11,
-          fontFamily: "JetBrains Mono, monospace",
-          interval: 0,
-          rotate: categories.length > 6 ? 25 : 0,
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
+          interval: "auto",
+          hideOverlap: true,
+          width: 78,
+          overflow: "truncate",
+          formatter: (label: string) =>
+            groupBy === "project" ? (label.split("/").filter(Boolean).at(-1) ?? label) : label,
         },
       },
       yAxis: {
@@ -216,56 +245,33 @@ export function AttributionPage() {
         axisLabel: {
           color: axisColor,
           fontSize: 11,
-          fontFamily: "JetBrains Mono, monospace",
+          fontFamily: "JetBrains Mono Variable, JetBrains Mono, monospace",
           formatter: (v: number) => `$${v}`,
         },
       },
-      series: [
-        {
-          name: "Claude Code",
-          type: "bar",
-          stack: "cost",
-          barMaxWidth: 36,
-          itemStyle: { color: TOOL_META.claude_code.color, borderRadius: [0, 0, 0, 0] },
-          data: rows.map((r) =>
-            Number((r.by_tool_nanodollars.claude_code / NANODOLLARS_PER_USD).toFixed(2)),
-          ),
+      series: toolSeries(chartRows, catalog, isDark).map((item, index) => ({
+        ...item,
+        type: "bar" as const,
+        stack: "cost",
+        barMaxWidth: 36,
+        itemStyle: {
+          ...item.itemStyle,
+          borderWidth: 0.75,
+          borderColor: tooltipBg,
+          opacity: index % 2 ? 0.9 : 1,
         },
-        {
-          name: "OpenAI Codex",
-          type: "bar",
-          stack: "cost",
-          barMaxWidth: 36,
-          itemStyle: { color: TOOL_META.codex.color },
-          data: rows.map((r) =>
-            Number((r.by_tool_nanodollars.codex / NANODOLLARS_PER_USD).toFixed(2)),
-          ),
-        },
-        {
-          name: "Antigravity",
-          type: "bar",
-          stack: "cost",
-          barMaxWidth: 36,
-          itemStyle: { color: TOOL_META.antigravity.color, borderRadius: [3, 3, 0, 0] },
-          data: rows.map((r) =>
-            Number((r.by_tool_nanodollars.antigravity / NANODOLLARS_PER_USD).toFixed(2)),
-          ),
-        },
-      ],
+      })),
     };
-  }, [data, theme]);
+  }, [rows, expanded, groupBy, theme, catalog]);
 
   if (error) {
     return (
       <div>
         <PageHeader
           title="Attribution"
-          subtitle="Slice API-equivalent spend across machines, projects, tools, models, subagents, and days"
+          subtitle="Measured tokens and estimated API-equivalent value by source, provider and payer"
         />
-        <HubUnavailableBanner
-          error={error as Error}
-          onRetry={() => void refetch()}
-        />
+        <HubUnavailableBanner error={error as Error} onRetry={() => void refetch()} />
       </div>
     );
   }
@@ -274,7 +280,7 @@ export function AttributionPage() {
     <div className="space-y-5">
       <PageHeader
         title="Attribution"
-        subtitle="Stacked cost and token breakdowns by machine, project, tool, model, subagent, and day"
+        subtitle="Measured tokens and estimated API-equivalent value by source, provider and payer"
         actions={
           <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5">
             {["24h", "7d", "30d"].map((r) => (
@@ -297,6 +303,7 @@ export function AttributionPage() {
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
+        <ToolFilter selected={tools} onChange={setTools} />
         <div
           role="tablist"
           aria-label="Attribution grouping"
@@ -333,18 +340,34 @@ export function AttributionPage() {
       </div>
 
       <Panel className="p-4">
-        <div className="mb-2 flex items-center justify-between">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
           <h2 className="text-sm font-semibold">
-            Spend by {groupBy.charAt(0).toUpperCase() + groupBy.slice(1)}
+            API value by {GROUP_OPTIONS.find((o) => o.id === groupBy)?.label}
           </h2>
           {data && (
             <div className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
-              Total {formatUsdFromNanodollars(data.total_cost_nanodollars)} ·{" "}
-              {formatTokens(data.total_tokens)} tokens
+              Total{" "}
+              {formatApiValue(
+                data.total_cost_nanodollars,
+                data.rows.reduce((sum, row) => sum + row.unpriced_events, 0),
+                data.rows.reduce((sum, row) => sum + row.event_count, 0),
+              )}{" "}
+              · {formatTokens(data.total_tokens)} tokens
             </div>
           )}
         </div>
         <EChart option={chartOption} height={260} />
+        {rows.length > attributionLimit && (
+          <button
+            className="mt-2 cursor-pointer text-xs font-medium underline underline-offset-4"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded
+              ? "Collapse chart"
+              : "Expand Other · Show all " + formatInteger(rows.length) + " groups"}
+          </button>
+        )}
       </Panel>
 
       <Panel className="overflow-hidden">
@@ -363,10 +386,7 @@ export function AttributionPage() {
                         onClick={header.column.getToggleSortingHandler()}
                         className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        {flexRender(
-                          header.column.columnDef.header,
-                          header.getContext(),
-                        )}
+                        {flexRender(header.column.columnDef.header, header.getContext())}
                         <ArrowUpDown className="h-3 w-3 opacity-50" />
                       </button>
                     </th>

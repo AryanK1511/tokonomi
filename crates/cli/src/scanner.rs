@@ -1,26 +1,13 @@
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-
-use tokonomi_core::fs::file_identity;
-use tokonomi_core::model::{ParseWarning, Tool, UsageEvent};
-use tokonomi_core::parsers::codex::is_codex_archived_path;
-use tokonomi_store::StoreError;
-use tokonomi_store::TokonomiStore;
-use tokonomi_store::{SourceCursor, effective_jsonl_cursor};
-
 use crate::config::SourcesConfig;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use tokonomi_core::inventory::{IntegrationError, IntegrationStatus};
+use tokonomi_core::model::{ParseWarning, Tool, UsageEvent};
+use tokonomi_integrations::registry::Registry;
+use tokonomi_store::{StoreError, TokonomiStore};
 
-mod antigravity;
 mod attribution;
-mod claude;
-mod codex;
-
-use antigravity::scan_antigravity_db;
 pub(crate) use attribution::{ProjectAttribution, agent_sources, scan_into_store};
-use claude::scan_claude_file;
-use codex::scan_codex_file;
-
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
 struct Scanner<'a> {
@@ -44,69 +31,143 @@ impl ScanStats {
 }
 
 impl Scanner<'_> {
-    fn commit(
+    fn scan_file(
         &mut self,
-        mut events: Vec<UsageEvent>,
-        cursor: &SourceCursor,
-    ) -> Result<(), StoreError> {
-        for event in &mut events {
-            (self.hook)(event);
-        }
-        self.store
-            .commit_local_scan_batch(cursor, &events)
-            .map(|_| ())
-    }
-}
-
-fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
-    let mut results = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        registry: &Registry,
+        tool: Tool,
+        path: &Path,
+    ) -> Result<Option<ScanStats>, StoreError> {
+        // Archive readers must find their original path-only checkpoints. New readers
+        // can share a directory without consuming each other's offsets or decoder state.
+        let source = path.to_string_lossy();
+        let key = if tool.archive_format().is_some() {
+            source.to_string()
+        } else {
+            format!("{}:{source}", tool.as_str())
         };
-        let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        children.sort();
-        for path in children {
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
+        let mut saved = self.store.get_source_cursor(&key)?;
+        if let Some(cursor) = &mut saved {
+            cursor.source_path = source.into_owned();
+        }
+        let batch = match registry.read(tool, path, saved.as_ref()) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => return Ok(Some(ScanStats::default())),
+            Err(_) => return Ok(None),
+        };
+        if registry.manifest(tool).is_some() && !batch.warnings.is_empty() {
+            // Report record locations locally without logging a filename, field or raw value.
+            for warning in batch.warnings.iter().take(10) {
+                if let Some(line) = warning.line {
+                    eprintln!("warning: {tool:?}: invalid mapped usage record at line {line}");
+                }
             }
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
-                results.push(path);
+            if batch.warnings.len() > 10 {
+                eprintln!(
+                    "warning: {tool:?}: {} more invalid records",
+                    batch.warnings.len() - 10
+                );
+            }
+        }
+        let mut events = batch.events;
+        for e in &mut events {
+            (self.hook)(e);
+        }
+        if !events.is_empty() || saved.as_ref() != Some(&batch.cursor) {
+            let mut cursor = batch.cursor;
+            cursor.source_path = key;
+            self.store.commit_local_scan_batch(&cursor, &events)?;
+        }
+        Ok(Some(ScanStats {
+            files_scanned: 1,
+            events_upserted: u64::try_from(events.len()).unwrap_or(u64::MAX),
+            warnings: batch.warnings,
+        }))
+    }
+}
+
+#[derive(Default)]
+struct Discovery {
+    files: Vec<(Tool, PathBuf)>,
+    failed: BTreeSet<Tool>,
+}
+
+impl Discovery {
+    fn visit(&mut self, registry: &Registry, id: Tool, root: &Path, start: &Path) {
+        let Ok(relative) = start.strip_prefix(root) else {
+            return;
+        };
+        if relative
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+            || start
+                .ancestors()
+                .take_while(|p| *p != root)
+                .any(Path::is_symlink)
+        {
+            return;
+        }
+        let mut pending = vec![start.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let meta = match std::fs::metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    self.failed.insert(id);
+                    continue;
+                }
+            };
+            if meta.is_file() && registry.accepts(id, &path) {
+                self.files.push((id, path));
+            } else if meta.is_dir() {
+                let Ok(entries) = std::fs::read_dir(&path) else {
+                    self.failed.insert(id);
+                    continue;
+                };
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        self.failed.insert(id);
+                        continue;
+                    };
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_dir() || kind.is_file() => pending.push(entry.path()),
+                        Err(_) => {
+                            self.failed.insert(id);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
-    results.sort();
-    results
-}
 
-fn read_jsonl_tail(
-    store: &TokonomiStore,
-    path: &Path,
-) -> Result<Option<(SourceCursor, Vec<u8>)>, StoreError> {
-    let mut file = File::open(path)?;
-    let meta = file.metadata()?;
-    let size = meta.len();
-    let file_id = file_identity(&meta);
-    let source_path = path.to_string_lossy().into_owned();
-    let saved = store.get_source_cursor(&source_path)?;
-    let cursor = effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), size);
-
-    if cursor.byte_offset == size && saved.as_ref() == Some(&cursor) {
-        return Ok(None);
+    fn collect(sources: &SourcesConfig, changed: Option<&[PathBuf]>) -> Self {
+        let mut found = Self::default();
+        for (tool, root) in sources.roots() {
+            if let Some(paths) = changed {
+                for path in paths {
+                    found.visit(&sources.registry, tool, root, path);
+                }
+            } else {
+                found.visit(&sources.registry, tool, root, root);
+            }
+        }
+        let order: BTreeMap<_, _> = sources
+            .registry
+            .tools()
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        found.files.sort_unstable_by(|(a, left), (b, right)| {
+            order
+                .get(a)
+                .cmp(&order.get(b))
+                .then_with(|| left.cmp(right))
+        });
+        found.files.dedup();
+        found
     }
-
-    file.seek(SeekFrom::Start(cursor.byte_offset))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(Some((cursor, bytes)))
 }
-
 pub fn scan_sources(
     store: &mut TokonomiStore,
     sources: &SourcesConfig,
@@ -119,7 +180,7 @@ pub fn scan_sources_with(
     sources: &SourcesConfig,
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    scan_files(store, &source_files(sources, None), hook)
+    scan_files(store, sources, None, hook).map(|(stats, _)| stats)
 }
 
 pub fn scan_paths(
@@ -136,90 +197,98 @@ pub fn scan_paths_with(
     changed_paths: &[PathBuf],
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    scan_files(store, &source_files(sources, Some(changed_paths)), hook)
+    scan_files(store, sources, Some(changed_paths), hook).map(|(stats, _)| stats)
 }
 
+type ScanPass = (ScanStats, Vec<(Tool, PathBuf)>);
+
+pub(crate) fn scan_files(
+    store: &mut TokonomiStore,
+    sources: &SourcesConfig,
+    changed: Option<&[PathBuf]>,
+    hook: EventHook<'_>,
+) -> Result<ScanPass, StoreError> {
+    let Discovery { files, mut failed } = Discovery::collect(sources, changed);
+    let mut sc = Scanner { store, hook };
+    let mut totals = ScanStats::default();
+    let mut successful = Vec::new();
+    let mut visited = BTreeSet::new();
+    for (tool, path) in files {
+        if let Some(stats) = sc.scan_file(&sources.registry, tool, &path)? {
+            totals.merge(stats);
+            visited.insert(tool);
+            successful.push((tool, path));
+        } else {
+            failed.insert(tool);
+        }
+    }
+
+    let previous: BTreeMap<_, _> = store
+        .local_inventory()?
+        .into_iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let mut inventory = Vec::new();
+    let now = jiff::Timestamp::now().as_microsecond();
+    for id in sources.registry.tools() {
+        if changed.is_some()
+            && !visited.contains(&id)
+            && !failed.contains(&id)
+            && let Some(last) = previous.get(&id)
+        {
+            inventory.push(last.clone());
+            continue;
+        }
+        let Some(mut item) = sources.registry.inventory(id, false) else {
+            continue;
+        };
+        item.last_success_us = previous.get(&id).and_then(|v| v.last_success_us);
+        if sources.disabled(id) {
+            item.status = IntegrationStatus::Disabled;
+        } else if failed.contains(&id) {
+            item.status = IntegrationStatus::Error;
+            item.error = Some(IntegrationError::SourceUnavailable);
+            totals.warnings.push(ParseWarning {
+                line: None,
+                message: format!("{}: source unavailable", id.as_str()),
+            });
+        } else if visited.contains(&id) {
+            item.status = IntegrationStatus::Connected;
+            item.last_success_us = Some(now);
+        } else if sources.dirs(id).iter().any(|dir| dir.is_dir()) {
+            item.status = IntegrationStatus::Detected;
+        }
+        inventory.push(item);
+    }
+    for rejected in sources.registry.rejected() {
+        let message = format!("{rejected}: invalid integration definition");
+        if changed.is_none() {
+            eprintln!("warning: {message}");
+        }
+        totals.warnings.push(ParseWarning {
+            line: None,
+            message,
+        });
+    }
+    store.set_inventory(&store.local_machine_id()?, &inventory)?;
+    Ok((totals, successful))
+}
+
+#[cfg(test)]
 pub(crate) fn source_files(
     sources: &SourcesConfig,
     changed: Option<&[PathBuf]>,
 ) -> Vec<(Tool, PathBuf)> {
-    let mut files = Vec::new();
-    let groups = [
-        (Tool::ClaudeCode, &sources.claude_projects_dirs, "jsonl"),
-        (Tool::Codex, &sources.codex_sessions_dirs, "jsonl"),
-        (Tool::Antigravity, &sources.antigravity_dirs, "db"),
-    ];
-    let directory = |tool, dir: &Path, ext: &str| {
-        collect_files_with_ext(dir, ext)
-            .into_iter()
-            .map(move |file| (tool, file))
-    };
-    if let Some(paths) = changed {
-        for path in paths.iter().collect::<std::collections::BTreeSet<_>>() {
-            let Some((tool, root, ext)) = groups.iter().find_map(|&(tool, roots, ext)| {
-                roots
-                    .iter()
-                    .find(|root| path.starts_with(root))
-                    .map(|root| (tool, root, ext))
-            }) else {
-                continue;
-            };
-            if path
-                .components()
-                .skip(root.components().count())
-                .any(|c| c == std::path::Component::ParentDir)
-                || path
-                    .ancestors()
-                    .take_while(|p| *p != root)
-                    .any(Path::is_symlink)
-            {
-                continue;
-            }
-            if path.is_dir() {
-                files.extend(directory(tool, path, ext));
-            } else if path.is_file() && path.extension().is_some_and(|e| e == ext) {
-                files.push((tool, path.clone()));
-            }
-        }
-        files.sort();
-        files.dedup();
-    } else {
-        for (tool, roots, ext) in groups {
-            for root in roots {
-                files.extend(directory(tool, root, ext));
-            }
-        }
-    }
-    files.retain(|(tool, path)| match tool {
-        Tool::ClaudeCode => true,
-        Tool::Codex => !is_codex_archived_path(path),
-        Tool::Antigravity => !path
-            .file_name()
-            .is_some_and(|n| n == "conversation_summaries.db"),
-    });
-    files
+    Discovery::collect(sources, changed).files
 }
 
-pub(crate) fn scan_files(
-    store: &mut TokonomiStore,
-    files: &[(Tool, PathBuf)],
-    hook: EventHook<'_>,
-) -> Result<ScanStats, StoreError> {
-    let sc = &mut Scanner { store, hook };
-    let mut totals = ScanStats::default();
-    for (tool, path) in files {
-        totals.merge(match tool {
-            Tool::ClaudeCode => scan_claude_file(sc, path)?,
-            Tool::Codex => scan_codex_file(sc, path)?,
-            Tool::Antigravity => scan_antigravity_db(sc, path)?,
-        });
-    }
-    Ok(totals)
-}
+#[cfg(test)]
+mod antigravity;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
 
     #[test]
@@ -243,10 +312,7 @@ mod tests {
         }
         paths.push(root.join("missing.jsonl"));
         paths.push(root.join("../disabled.jsonl"));
-        let sources = SourcesConfig {
-            codex_sessions_dirs: vec![root],
-            ..SourcesConfig::default()
-        };
+        let sources = SourcesConfig::from([(tokonomi_core::model::Tool::Codex, vec![root])]);
         assert_eq!(
             source_files(&sources, Some(&paths)),
             vec![(Tool::Codex, active)]
@@ -271,10 +337,8 @@ mod tests {
         let linked_dir = root.join("linked");
         symlink(&outside, &link)?;
         symlink(tmp.path().join("drive"), &linked_dir)?;
-        let sources = SourcesConfig {
-            codex_sessions_dirs: vec![root.clone()],
-            ..SourcesConfig::default()
-        };
+        let sources =
+            SourcesConfig::from([(tokonomi_core::model::Tool::Codex, vec![root.clone()])]);
         let expected = vec![(Tool::Codex, active.clone())];
         assert_eq!(source_files(&sources, None), expected);
         assert_eq!(
@@ -296,11 +360,16 @@ mod tests {
     fn resumed_scans_preserve_offset_ids_and_codex_checkpoints()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let sources = SourcesConfig {
-            claude_projects_dirs: vec![dir.path().join("claude")],
-            codex_sessions_dirs: vec![dir.path().join("codex")],
-            ..SourcesConfig::default()
-        };
+        let sources = SourcesConfig::from([
+            (
+                tokonomi_core::model::Tool::ClaudeCode,
+                vec![dir.path().join("claude")],
+            ),
+            (
+                tokonomi_core::model::Tool::Codex,
+                vec![dir.path().join("codex")],
+            ),
+        ]);
         let mut resumed = TokonomiStore::open_in_memory()?;
         let mut full = TokonomiStore::open_in_memory()?;
         let mut incremental = TokonomiStore::open_in_memory()?;
@@ -332,7 +401,11 @@ mod tests {
             )?;
             assert_eq!(stats.events_upserted, 1);
             assert_eq!(seen.len(), 1);
-            let (_, tail) = read_jsonl_tail(&resumed, &path)?.unwrap();
+            let (_, tail) = tokonomi_integrations::read_jsonl_tail(
+                &path,
+                resumed.get_source_cursor(&path.to_string_lossy())?.as_ref(),
+            )?
+            .unwrap();
             assert_eq!(tail, format!("{record}\n").as_bytes());
             assert_eq!(scan_sources(&mut resumed, &sources)?.events_upserted, 1);
             assert_eq!(scan_sources(&mut resumed, &sources)?.files_scanned, 0);

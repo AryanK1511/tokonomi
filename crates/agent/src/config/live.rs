@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use tokonomi_core::config::{ConfigError, TokonomiConfig, parse_tokonomi_config};
 use tokonomi_core::model::sha256_hex;
+use tokonomi_integrations::config::{ConfigError, TokonomiConfig, parse_tokonomi_config};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConfigReloadOutcome {
@@ -36,14 +36,17 @@ fn read_config(path: &Path) -> Result<Option<(TokonomiConfig, String)>, ConfigEr
         line: None,
         column: None,
     })?;
-    Ok(Some((parse_tokonomi_config(text)?, revision)))
+    Ok(Some((
+        tokonomi_integrations::config::parse_at(path, text)?,
+        revision,
+    )))
 }
 
 impl LiveConfigLoader {
     pub fn load(path: PathBuf) -> Result<Self, ConfigError> {
         let (active, revision) = match read_config(&path)? {
             Some((config, revision)) => (config, Some(revision)),
-            None => (TokonomiConfig::default(), None),
+            None => (parse_tokonomi_config("{}")?, None),
         };
         Ok(Self {
             path,
@@ -55,14 +58,15 @@ impl LiveConfigLoader {
 
     pub fn reload_if_changed(&mut self) -> ConfigReloadOutcome {
         let disk_revision = std::fs::read(&self.path).ok().map(|b| sha256_hex(&b));
-        if disk_revision.is_none()
-            || disk_revision == self.revision
-            || disk_revision == self.rejected_revision
-        {
+        if disk_revision.is_none() {
             return ConfigReloadOutcome::Unchanged;
         }
         match read_config(&self.path) {
             Ok(Some((config, revision))) => {
+                if self.revision.as_ref() == Some(&revision) && self.active == config {
+                    self.rejected_revision = None;
+                    return ConfigReloadOutcome::Unchanged;
+                }
                 self.active = config;
                 self.revision = Some(revision.clone());
                 self.rejected_revision = None;
@@ -70,6 +74,9 @@ impl LiveConfigLoader {
             }
             Ok(None) => ConfigReloadOutcome::Unchanged,
             Err(err) => {
+                if disk_revision == self.rejected_revision {
+                    return ConfigReloadOutcome::Unchanged;
+                }
                 self.rejected_revision = disk_revision;
                 ConfigReloadOutcome::RejectedKeptPrevious { error: err.message }
             }

@@ -25,10 +25,11 @@ use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
     SourcesConfig, WatcherConfig, default_config_path, default_db_path, home_dir, load_config,
 };
-use crate::scanner::{
-    ProjectAttribution, agent_sources, scan_files, scan_into_store, source_files,
-};
+#[cfg(test)]
+use crate::scanner::source_files;
+use crate::scanner::{ProjectAttribution, agent_sources, scan_files, scan_into_store};
 use tokonomi_agent::watcher::plan_watch_directories;
+use tokonomi_integrations::registry::{TraceFormat, trace_format};
 
 pub type TransportFactory<'a> = &'a dyn Fn() -> Box<dyn HubTransport>;
 
@@ -162,6 +163,10 @@ impl AgentRunContext {
             return;
         };
         let config = self.config.active();
+        self.syncer.set_account_inventory(
+            tokonomi_integrations::registry::account_inventory(&self.store, &config.billing)
+                .unwrap_or_default(),
+        );
         let outcome = self.syncer.drain_once(
             &mut self.store,
             client,
@@ -220,9 +225,12 @@ impl AgentRunContext {
         }
         let now = Timestamp::now();
         for (tool, path) in files {
-            let result = if *tool == Tool::Antigravity {
+            let Some(format) = trace_format(*tool) else {
+                continue;
+            };
+            let result = if format == TraceFormat::AntigravityDb {
                 let session_id = session_id_for(*tool, path);
-                let project = self.attribution.tracker.get(&session_id);
+                let project = self.attribution.project(*tool, &session_id);
                 self.capturer.capture_antigravity_db(
                     &mut self.store,
                     &self.blobs,
@@ -284,15 +292,11 @@ impl AgentRunContext {
     }
 
     fn handle_reason(&mut self, reason: &RescanReason) -> Result<u64, CliError> {
-        if self.client.as_ref().is_some_and(|c| c.policy().is_none()) {
-            self.sync_events();
-        }
         let changed = match reason {
             RescanReason::FsEvents(paths) => Some(paths.as_slice()),
             _ => None,
         };
-        let files = source_files(&self.sources, changed);
-        let stats = scan_files(&mut self.store, &files, &mut |e| {
+        let (stats, files) = scan_files(&mut self.store, &self.sources, changed, &mut |e| {
             self.attribution.attribute(e)
         })?;
         self.record_local_activity();
@@ -351,6 +355,7 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
     shutdown
         .register_os_signals()
         .map_err(|e| CliError::Args(e.to_string()))?;
+    let _account_worker = super::account::worker(env.config_path, env.db_path);
     let report = watcher
         .run_with_reload(&shutdown, |reason| {
             let refreshed = ctx.handle_watch_event(reason);
@@ -648,7 +653,7 @@ mod tests {
         };
         let mut ctx = AgentRunContext::new(&env, None, Box::new(|_| {}))?;
         assert!(ctx.reload_config(&RescanReason::Startup));
-        assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&a));
+        assert_eq!(ctx.sources.dirs(Tool::Codex), std::slice::from_ref(&a));
         assert!(!ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
 
         std::fs::create_dir(&b)?;
@@ -662,13 +667,13 @@ mod tests {
                 .get_trace_cursor(&log.to_string_lossy())?
                 .is_some_and(|cursor| cursor.next_seq == 1)
         );
-        assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
+        assert_eq!(ctx.sources.dirs(Tool::Codex), std::slice::from_ref(&b));
 
         std::fs::write(&config_path, "{ not json")?;
         assert!(!ctx.reload_config(&RescanReason::FsEvents(Vec::new())));
-        assert_eq!(ctx.sources.codex_sessions_dirs, std::slice::from_ref(&b));
+        assert_eq!(ctx.sources.dirs(Tool::Codex), std::slice::from_ref(&b));
         assert!(ctx.reload_config(&RescanReason::Periodic));
-        assert_eq!(ctx.sources.codex_sessions_dirs, [b]);
+        assert_eq!(ctx.sources.dirs(Tool::Codex), [b]);
         ctx.handle_reason(&RescanReason::Periodic)?;
         assert!(ctx.client.is_none());
         assert_eq!(ctx.watcher_config().rescan_interval_secs, 900);
@@ -705,10 +710,8 @@ mod tests {
                  INSERT INTO steps VALUES (1, x'0801');",
             )?;
         }
-        let sources = SourcesConfig {
-            antigravity_dirs: vec![ag.clone()],
-            ..SourcesConfig::default()
-        };
+        let sources =
+            SourcesConfig::from([(tokonomi_core::model::Tool::Antigravity, vec![ag.clone()])]);
         let mut ctx = context(dir.path(), sources.clone(), accept_all_client()?)?;
         ctx.handle_reason(&RescanReason::FsEvents(vec![ag.clone()]))?;
         assert_eq!(ctx.chunks_uploaded, 1);
@@ -750,10 +753,10 @@ mod tests {
                 "\n"
             ),
         )?;
-        let sources = SourcesConfig {
-            claude_projects_dirs: vec![dir.path().join("claude")],
-            ..SourcesConfig::default()
-        };
+        let sources = SourcesConfig::from([(
+            tokonomi_core::model::Tool::ClaudeCode,
+            vec![dir.path().join("claude")],
+        )]);
         let mut ctx = context(dir.path(), sources, accept_all_client()?)?;
         let old = proj.join("s1.jsonl");
         let changed = proj.join("changed.jsonl");
@@ -838,11 +841,11 @@ mod tests {
         )?;
         drop(conn);
 
-        let sources = SourcesConfig {
-            claude_projects_dirs: Vec::new(),
-            codex_sessions_dirs: vec![codex_dir],
-            antigravity_dirs: vec![ag_dir],
-        };
+        let sources = SourcesConfig::from([
+            (tokonomi_core::model::Tool::ClaudeCode, Vec::new()),
+            (tokonomi_core::model::Tool::Codex, vec![codex_dir]),
+            (tokonomi_core::model::Tool::Antigravity, vec![ag_dir]),
+        ]);
         let mut ctx = context(
             dir.path(),
             sources.clone(),
@@ -854,6 +857,8 @@ mod tests {
                 ..tokonomi_store::SourceCursor::default()
             },
             &[UsageEvent {
+                provider: None,
+                response_hash: None,
                 event_id: "ag-e1".to_owned(),
                 tool: Tool::Antigravity,
                 model: "gemini".to_owned(),

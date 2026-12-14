@@ -51,15 +51,33 @@ export function useHubStream(): HubStreamState {
         lastEventType: eventType,
       });
 
+      if (eventType !== "ping") {
+        void queryClient.invalidateQueries({ queryKey: hubKeys.billing() });
+      }
       if (eventType === "usage_updated") {
         void queryClient.invalidateQueries({ queryKey: hubKeys.overview() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.attribution() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.sessions() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.sessionDetail() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.machines() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.integrations() });
       } else if (eventType === "machine_heartbeat") {
+        void queryClient.invalidateQueries({ queryKey: hubKeys.integrations() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.machines() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.overview() });
       } else if (eventType === "config_changed") {
-        void queryClient.invalidateQueries({ queryKey: hubKeys.config() });
+        for (const key of [
+          hubKeys.config,
+          hubKeys.integrations,
+          hubKeys.integration,
+          hubKeys.overview,
+          hubKeys.attribution,
+          hubKeys.sessions,
+          hubKeys.sessionDetail,
+          hubKeys.machines,
+        ]) {
+          void queryClient.invalidateQueries({ queryKey: key() });
+        }
       }
     };
 
@@ -73,9 +91,7 @@ export function useHubStream(): HubStreamState {
     source.addEventListener("config_changed", (e) =>
       handleEvent(e as MessageEvent<string>, "config_changed"),
     );
-    source.addEventListener("ping", (e) =>
-      handleEvent(e as MessageEvent<string>, "ping"),
-    );
+    source.addEventListener("ping", (e) => handleEvent(e as MessageEvent<string>, "ping"));
 
     source.onerror = () => {
       setState((prev) => ({

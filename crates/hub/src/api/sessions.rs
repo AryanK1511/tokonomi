@@ -6,11 +6,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_core::pricing::{PriceCatalog, PricingConfig, price_events};
+use tokonomi_core::pricing::{ConfiguredPrices, PricingConfig, price_events};
 use tokonomi_hub_store::{SessionListFilter, SessionRollup};
 use ts_rs::TS;
 
-use super::{bad_request, format_ts_us, not_found, parse_optional_tool};
+use super::{bad_request, format_ts_us, not_found};
 use crate::{HubState, error_response, store_err};
 
 #[derive(Deserialize)]
@@ -34,9 +34,12 @@ struct SessionSummaryDto {
     last_event_at: String,
     duration_ms: u64,
     tokens: TokenCounts,
+    #[ts(type = "number | bigint")]
     total_tokens: u64,
+    #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
     event_count: u64,
+    unpriced_events: u64,
     subagent_count: u64,
     has_traces: bool,
 }
@@ -66,9 +69,9 @@ fn build_session_summary(
     events: &[UsageEvent],
     subagent_count: u64,
     has_traces: bool,
-    catalog: &PriceCatalog,
+    catalog: &ConfiguredPrices,
 ) -> SessionSummaryDto {
-    let cost = price_events(events, catalog, &PricingConfig::default()).total_cost_nanodollars;
+    let pricing = price_events(events, catalog, &PricingConfig::default());
     SessionSummaryDto {
         machine_id: rollup.machine_id.clone(),
         machine_hostname: hostname,
@@ -82,7 +85,8 @@ fn build_session_summary(
         duration_ms: duration_ms(rollup.first_event_us, rollup.last_event_us),
         tokens: rollup.tokens,
         total_tokens: rollup.tokens.total(),
-        cost_nanodollars: cost,
+        cost_nanodollars: pricing.total_cost_nanodollars,
+        unpriced_events: pricing.unpriced_events,
         event_count: rollup.event_count,
         subagent_count,
         has_traces,
@@ -100,7 +104,7 @@ pub(crate) async fn sessions_route(
     State(state): State<HubState>,
     Query(query): Query<SessionsQuery>,
 ) -> Response {
-    let tool = match parse_optional_tool(query.tool.as_deref()) {
+    let tool = match state.parse_tool(query.tool.as_deref()) {
         Ok(t) => t,
         Err(err) => return bad_request(err),
     };
@@ -157,7 +161,7 @@ pub(crate) async fn sessions_route(
             .push(row.event);
     }
 
-    let catalog = state.price_catalog();
+    let catalog = state.configured_prices();
     let summaries: Vec<SessionSummaryDto> = sessions
         .iter()
         .map(|s| {
@@ -194,6 +198,10 @@ pub(crate) struct OptionalToolQuery {
 #[derive(Serialize, TS)]
 #[ts(rename = "SessionStep")]
 struct SessionStepDto {
+    provider: Option<String>,
+    billing_account: Option<String>,
+    priced: bool,
+    estimated_using: Option<String>,
     event_id: String,
     timestamp: String,
     offset_ms: u64,
@@ -205,6 +213,7 @@ struct SessionStepDto {
     subagent_id: Option<String>,
     label: String,
     tokens: TokenCounts,
+    #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
 }
 
@@ -220,8 +229,10 @@ struct SessionTreeNodeDto {
     started_at: String,
     duration_ms: u64,
     tokens: TokenCounts,
+    #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
     event_count: u64,
+    unpriced_events: u64,
     children: Vec<SessionTreeNodeDto>,
 }
 
@@ -237,7 +248,7 @@ fn build_tree_node(
     node: &SessionRollup,
     children_map: &BTreeMap<String, Vec<&SessionRollup>>,
     events_by_session: &BTreeMap<String, Vec<UsageEvent>>,
-    catalog: &PriceCatalog,
+    catalog: &ConfiguredPrices,
     visited: &mut BTreeSet<String>,
 ) -> SessionTreeNodeDto {
     let evs = events_by_session
@@ -245,7 +256,7 @@ fn build_tree_node(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let model = dominant_model(evs);
-    let cost = price_events(evs, catalog, &PricingConfig::default()).total_cost_nanodollars;
+    let pricing = price_events(evs, catalog, &PricingConfig::default());
     let subagent_id = evs.iter().find_map(|e| e.subagent_id.clone());
     let label = if node.is_subagent {
         subagent_id
@@ -280,7 +291,8 @@ fn build_tree_node(
         started_at: format_ts_us(node.first_event_us),
         duration_ms: duration_ms(node.first_event_us, node.last_event_us),
         tokens: node.tokens,
-        cost_nanodollars: cost,
+        cost_nanodollars: pricing.total_cost_nanodollars,
+        unpriced_events: pricing.unpriced_events,
         event_count: node.event_count,
         children,
     }
@@ -291,7 +303,7 @@ pub(crate) async fn session_detail_route(
     UrlPath((machine_id, session_id)): UrlPath<(String, String)>,
     Query(query): Query<OptionalToolQuery>,
 ) -> Response {
-    let tool = match parse_optional_tool(query.tool.as_deref()) {
+    let tool = match state.parse_tool(query.tool.as_deref()) {
         Ok(t) => t,
         Err(err) => return bad_request(err),
     };
@@ -327,7 +339,7 @@ pub(crate) async fn session_detail_route(
         }
     }
 
-    let catalog = state.price_catalog();
+    let catalog = state.configured_prices();
     let root_events = events_by_session
         .get(&detail.session.session_id)
         .map(Vec::as_slice)
@@ -354,6 +366,7 @@ pub(crate) async fn session_detail_route(
 
     let start_us = detail.session.first_event_us;
     let empty_cfg = PricingConfig::default();
+    let billing = state.with_document(|config| config.billing.clone());
     let mut steps = Vec::with_capacity(detail.steps.len());
     for (idx, ev) in detail.steps.iter().enumerate() {
         let ts_us = ev.timestamp.as_microsecond();
@@ -363,8 +376,7 @@ pub(crate) async fn session_detail_route(
             .get(idx + 1)
             .map(|next| duration_ms(ts_us, next.timestamp.as_microsecond()).max(1_000))
             .unwrap_or(1_000);
-        let step_cost =
-            price_events(std::slice::from_ref(ev), &catalog, &empty_cfg).total_cost_nanodollars;
+        let pricing = price_events(std::slice::from_ref(ev), &catalog, &empty_cfg);
         let label = match ev.subagent_id.as_deref() {
             Some(sub) => format!("{} · {sub}", ev.model),
             None => format!("{} · turn {}", ev.model, idx + 1),
@@ -381,7 +393,11 @@ pub(crate) async fn session_detail_route(
             subagent_id: ev.subagent_id.clone(),
             label,
             tokens: ev.tokens,
-            cost_nanodollars: step_cost,
+            provider: ev.provider.clone(),
+            billing_account: billing.account_for(&machine_id, ev).map(str::to_owned),
+            priced: pricing.unpriced_events == 0,
+            estimated_using: pricing.auto_review_estimates.into_keys().next(),
+            cost_nanodollars: pricing.total_cost_nanodollars,
         });
     }
 

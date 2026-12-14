@@ -7,7 +7,6 @@ use crate::model::Tool;
 
 use super::catalog::catalog_price;
 use super::error::ConfigError;
-use super::policy::ALL_TOOLS;
 
 const NANOS_PER_USD: u64 = 1_000_000_000;
 
@@ -57,14 +56,6 @@ pub struct PlanPrices {
     pub overall_nanodollars: u64,
 }
 
-pub fn provider_for_tool(tool: Tool) -> &'static str {
-    match tool {
-        Tool::ClaudeCode => "anthropic",
-        Tool::Codex => "openai",
-        Tool::Antigravity => "google",
-    }
-}
-
 pub fn parse_usd_nanodollars(json_literal: &str) -> Result<u64, ConfigError> {
     let invalid = || {
         ConfigError::invalid(format!(
@@ -83,21 +74,10 @@ pub fn parse_usd_nanodollars(json_literal: &str) -> Result<u64, ConfigError> {
         .ok_or_else(invalid)
 }
 
-pub fn resolve_plan_prices(subscriptions: &[Subscription]) -> PlanPrices {
-    let mut prices = PlanPrices::default();
-    for sub in subscriptions {
-        let price = sub
-            .custom_monthly_nanodollars
-            .or_else(|| catalog_price(&sub.provider, &sub.plan))
-            .unwrap_or(0);
-        prices.overall_nanodollars = prices.overall_nanodollars.saturating_add(price);
-        if let Some(tool) = ALL_TOOLS
-            .into_iter()
-            .find(|t| provider_for_tool(*t) == sub.provider)
-        {
-            let slot = prices.by_tool.entry(tool).or_insert(0);
-            *slot = slot.saturating_add(price);
-        }
+impl Subscription {
+    pub fn price(&self) -> u64 {
+        self.custom_monthly_nanodollars
+            .or_else(|| catalog_price(&self.provider, &self.plan))
+            .unwrap_or_default()
     }
-    prices
 }

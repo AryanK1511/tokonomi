@@ -76,7 +76,7 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local`, `agent`, `pricing`, or `hub`)".to_owned(),
+            "missing subcommand (expected `local`, `agent`, `account`, `pricing`, `dashboard`, or `hub`)".to_owned(),
         ));
     };
 
@@ -90,6 +90,7 @@ where
 
     match subcommand {
         "local" => crate::commands::local::run_local(&strings[2..], cache_dir, fetcher, now),
+        "account" => crate::commands::account::run(&strings[2..]),
         "agent" => crate::commands::agent::run_agent(&strings[2..]),
         "pricing" => crate::commands::pricing::run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
@@ -97,11 +98,11 @@ where
         #[cfg(feature = "hub")]
         "dashboard" => crate::commands::dashboard::run_dashboard(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub|dashboard> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n  dashboard  Serve the Hub dashboard over the local Tokonomi Store (`dashboard [--db <path>] [--config <path>]`)\n"
+            "Usage: tokonomi <local|agent|account|pricing|hub|dashboard> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  account    Connect or disconnect a Billing Account (account connect|disconnect <id> [--config <path>], key on stdin)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n  dashboard  Serve the Hub dashboard over the local Tokonomi Store (`dashboard [--db <path>] [--config <path>]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local`, `agent`, `pricing`, or `hub`)"
+            "unknown subcommand `{other}` (expected `local`, `agent`, `account`, `pricing`, `dashboard`, or `hub`)"
         ))),
     }
 }

@@ -97,11 +97,35 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 - `R-API-9` [golden]: When `POST /api/v1/agent/enroll`, `POST /api/v1/agent/heartbeat`, `POST /api/v1/agent/ingest`, or `POST /api/v1/agent/traces/chunks` succeeds for a **Machine**, the **Hub** shall record `last_seen_at_us` and persist any non-empty `os`, `arch`, and `agent_version` telemetry supplied in enroll or heartbeat JSON bodies without clearing previously stored metadata when omitted.
 - `R-API-10` [golden, proptest]: When `POST /api/v1/agent/ingest` receives **Usage Events** whose `project` is excluded by the **Machine**'s **Collection Policy** `exclude_projects` under the matching rules of `R-POL-1`, the **Hub** shall discard those **Usage Events** and respond `200` with the current `collection_policy`, while storing events with empty, missing, or non-matching `project` values.
 
+## Integration catalog and reporting
+
+- `R-CAT-1` [golden, negative]: When serving `GET /api/v1/integrations`, the **Hub** shall expose IDs, labels, icons, colors, capabilities and per-**Machine** status without credentials, local paths or executable definitions.
+- `R-CAT-2` [golden, differential]: When serving overview burn points and attribution breakdowns, the **Hub** shall return values keyed by **Tool** ID, preserving integer totals and including every contributing **Tool** without fixed per-tool fields.
+
+### Phase 2 · Fleet discovery
+
+- `R-CAT-3` [golden, negative]: When a non-revoked **Machine** advertises an unfamiliar valid ID, the **Hub** shall associate its display metadata with that **Machine** without installing code, replacing built-in metadata or expanding an explicit **Collection Policy**.
+- `R-CAT-4` [golden, negative]: Where policy permits an advertised **Tool**, the **Hub** shall aggregate its **Usage Events** without a local parser, accept older heartbeats without inventory and restrict **Trace Chunk** ingest to supported trace formats.
+
+### Phase 3 · Accounts
+
+- `R-ACCT-1` [golden, negative]: When attributing usage, the **Hub** shall distinguish **Tool**, **Provider**, **Model** and **Billing Account**, retain unknown values, support manual account assignments and never infer a **Provider** solely from a **Model**.
+- `R-ACCT-2` [golden, differential]: When local and account data identify the same response within the same account and provider scope, the **Hub** shall count it once and retain local **Session** and **Project** detail.
+- `R-ACCT-3` [golden, negative]: Where only an account aggregate is available, the **Hub** shall keep it separate from event totals and show a positive unattributed difference only for matching account, period and token definitions, flagging negative differences as discrepancies.
+- `R-ACCT-4` [golden, proptest]: When combining multiple **Machines** or **Tools** sharing a **Billing Account**, the **Hub** shall count each charge once, separate personal and employer-paid amounts and exclude employer-paid usage and costs from personal ROI.
+
+The catalog returns `integrations`, each with display metadata, capabilities and `machines`. Historical IDs lacking metadata remain filterable. Only built-in trace readers accept chunks. The Hub accepts an unfamiliar Tool for ingest only from a Machine that advertised it and only under an explicit matching policy. Old clients can continue to send built-in usage. Inventory does not change the config revision. Tool filters accept registered or historical IDs. Repeated `tool` values form a union. Each burn point and attribution row has a `by_tool_nanodollars` map. Rounding remainders go to the largest fractional contributions with stable ties.
+
+- `R-CAT-5` [golden, negative]: When the dashboard sends `PUT /api/v1/integrations/{id}` with `If-Match`, `enabled`, optional `dirs` and optional custom `manifest`, the Hub shall validate the definition and source settings before replacing either on the Local Machine, reject built-in redefinition, enforce the config conflict rules and preserve unrelated settings.
+- `R-ACCT-5` [golden, negative]: When serving `GET /api/v1/billing?month=YYYY-MM`, the Hub shall return account and payer totals for that UTC month, default to the current month, reject invalid months, and expose sanitized connection state, allowances, resets, matched response counts and aggregate discrepancies separately from Usage Events.
+
+Event `provider` and `response_hash` (lowercase SHA-256 of an explicitly supplied provider response ID) are optional. Report matches require this hash plus an assigned account and known matching provider. A report never creates a Session. Reports with no matching event remain separate from local token totals. Compare only an aggregate covering the same month, provider, account and disjoint buckets. Positive residuals are unattributed tokens, negative residuals are discrepancies. No matching scope means no comparison. Monetary values on the billing route are nullable decimal strings in nanodollars.
+
 ## Hub Pricing Catalog, Overview & Attribution API (`API`)
 
 - `R-API-11` [golden, lint]: The **Hub** shall initialize its active **Price Catalog** from the **Cached Catalog** or an empty catalog when unavailable, allow replacing it at runtime without restarting, and compute all API-equivalent costs, subscription plan totals, ROI basis points, and percentage shares across HTTP endpoints strictly in integer `u64`/`u128` arithmetic without floating-point operations.
-- `R-API-12` [golden, negative]: When `GET /api/v1/overview` is requested with `range` in `24h`, `7d`, `30d`, `90d`, or `all` (default `30d`), the **Hub** shall respond `200` with exact token totals, API-equivalent cost, resolved subscription plan prices and ROI (`roi_bps`), per-tool summaries, daily burn series, fleet machine summaries, unpriced model diagnostics and `auto_review_estimates` grouped by target model; if `range` is unrecognized, then the **Hub** shall respond `400`.
-- `R-API-13` [golden, negative]: When `GET /api/v1/attribution` is requested with `by` in `machine`, `project`, `tool`, `model`, `subagent`, or `day` (default `project`) and optional `range`, `tool`, `machine_id`, and `subagents` filters, the **Hub** shall respond `200` with exact integer cost, token, share basis points, and per-tool breakdown rows summing to the filtered total; if any query filter parameter is unrecognized, then the **Hub** shall respond `400`.
+- `R-API-12` [golden, negative]: When `GET /api/v1/overview` is requested with optional repeatable `tool` filters and `range` in `24h`, `7d`, `30d`, `90d`, or `all` (default `30d`), the **Hub** shall respond `200` with exact token totals, API-equivalent cost, resolved subscription plan prices and ROI (`roi_bps`), per-tool summaries, daily burn series, fleet machine summaries, unpriced model diagnostics and `auto_review_estimates` grouped by target model; if `range` is unrecognized, then the **Hub** shall respond `400`.
+- `R-API-13` [golden, negative]: When `GET /api/v1/attribution` is requested with `by` in `machine`, `project`, `tool`, `model`, `subagent`, `day` or (Phase 3) `provider` or `account` (default `project`) and optional `range`, repeatable `tool`, `machine_id`, and `subagents` filters, the **Hub** shall respond `200` with exact integer cost, token, share basis points, and per-tool breakdown rows summing to the filtered total; if any query filter parameter is unrecognized, then the **Hub** shall respond `400`.
 
 ## Sessions, Traces & Machines API (`API`)
 

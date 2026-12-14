@@ -1,69 +1,19 @@
-use std::path::{Path, PathBuf};
-
-use tokonomi_store::StoreError;
-use tokonomi_store::effective_jsonl_cursor;
-use tokonomi_store::read_antigravity_conversation_db;
-
-use tokonomi_core::fs::file_identity;
-
-use super::{ScanStats, Scanner};
-
-fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
-    if let Some(candidate) = db_path
-        .parent()
-        .and_then(Path::parent)
-        .map(|p| p.join("conversation_summaries.db"))
-        && candidate.is_file()
-    {
-        return Some(candidate);
-    }
-    if let Some(candidate) = db_path
-        .parent()
-        .map(|p| p.join("conversation_summaries.db"))
-        && candidate.is_file()
-    {
-        return Some(candidate);
-    }
-    None
-}
-
-pub(super) fn scan_antigravity_db(
-    sc: &mut Scanner<'_>,
-    db_path: &Path,
-) -> Result<ScanStats, StoreError> {
-    if db_path.file_name().and_then(|n| n.to_str()) == Some("conversation_summaries.db") {
-        return Ok(ScanStats::default());
-    }
-
-    let meta = std::fs::metadata(db_path)?;
-    let file_id = file_identity(&meta);
-    let source_path = db_path.to_string_lossy().into_owned();
-    let saved = sc.store.get_source_cursor(&source_path)?;
-    // Database cursors always have a zero byte offset, so only identity can reset them.
-    let mut cursor =
-        effective_jsonl_cursor(&source_path, saved.as_ref(), file_id.as_deref(), meta.len());
-    let summaries = find_summaries_db(db_path);
-    let result =
-        read_antigravity_conversation_db(db_path, summaries.as_deref(), cursor.last_row_idx)?;
-    if result.next_row_idx >= 0 {
-        cursor.last_row_idx = Some(result.next_row_idx);
-    }
-
-    let result_count = u64::try_from(result.events.len()).unwrap_or(u64::MAX);
-    if !result.events.is_empty() || saved.as_ref() != Some(&cursor) {
-        sc.commit(result.events, &cursor)?;
-    }
-
-    Ok(ScanStats {
-        files_scanned: 1,
-        events_upserted: result_count,
-        warnings: result.warnings,
-    })
-}
-
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
+    use super::super::*;
+    use tokonomi_core::fs::file_identity;
+
+    fn scan_antigravity_db(
+        sc: &mut Scanner<'_>,
+        path: &std::path::Path,
+    ) -> Result<ScanStats, StoreError> {
+        sc.scan_file(
+            &tokonomi_integrations::registry::Registry::builtin(),
+            Tool::Antigravity,
+            path,
+        )?
+        .ok_or_else(|| StoreError::Other("reader failed".into()))
+    }
     use rusqlite::Connection;
     use tokonomi_store::TokonomiStore;
 

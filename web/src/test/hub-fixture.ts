@@ -1,8 +1,17 @@
+import { formatConfigJson } from "@/api/hub/config";
 import type {
   AttributionGroupBy,
   AttributionResponse,
   AttributionRow,
 } from "@/api/hub/attribution";
+import type { BillingResponse, PayerTotals, AccountSummary } from "@/api/hub/billing";
+import type {
+  Integration,
+  IntegrationSettings,
+  IntegrationsResponse,
+  UpdateIntegration,
+} from "@/api/hub/integrations";
+import bundledPlans from "../../../crates/core/src/bundled_plans.json";
 import type { HubConfigResponse, TokonomiConfig } from "@/api/hub/config";
 import type {
   CreateJoinTokenRequest,
@@ -26,15 +35,41 @@ import type {
 } from "@/api/hub/traces";
 import type { TokenCounts, ToolId } from "@/api/hub/types";
 import { NANODOLLARS_PER_USD, sumTokens } from "@/lib/format";
-import {
-  providerForTool,
-  resolvePlanLabel,
-  resolvePlanPriceNanodollars,
-} from "@/lib/plans";
+import { plansForProvider, resolvePlanLabel, resolvePlanPriceNanodollars } from "@/lib/plans";
 
 const USD = (dollars: number): number => Math.round(dollars * NANODOLLARS_PER_USD);
 
 const INITIAL_CONFIG: TokonomiConfig = {
+  billing: {
+    accounts: [
+      {
+        id: "personal",
+        name: "Personal plan",
+        payer: "personal",
+        kind: "subscription",
+        provider: "openrouter",
+        scope_id: null,
+        prices: [{ month: "2026-01", months: 12, nanodollars: "120000000000" }],
+        charges: [
+          { id: "invoice", month: "2026-01", kind: "payment", nanodollars: "120000000000" },
+        ],
+      },
+      {
+        id: "work",
+        name: "Office account",
+        payer: "employer",
+        kind: "metered",
+        provider: null,
+        scope_id: null,
+        prices: [],
+        charges: [],
+      },
+    ],
+    assignments: [
+      { account: "personal", tool: "codex", provider: null, machine_id: null, session_id: null },
+    ],
+    reports: [],
+  },
   subscriptions: [
     { provider: "anthropic", plan: "ultra" },
     { provider: "openai", plan: "pro_200" },
@@ -82,6 +117,8 @@ function makeInitialMachines(): MachineSummary[] {
       revoked_at: null,
       is_local: false,
       event_count_24h: 418,
+      event_count_30d: 390,
+      unpriced_events_30d: 0,
       cost_nanodollars_30d: USD(482.64),
       active_tools: ["claude_code", "codex", "antigravity"],
     },
@@ -97,6 +134,8 @@ function makeInitialMachines(): MachineSummary[] {
       revoked_at: null,
       is_local: false,
       event_count_24h: 264,
+      event_count_30d: 390,
+      unpriced_events_30d: 0,
       cost_nanodollars_30d: USD(309.18),
       active_tools: ["claude_code", "codex"],
     },
@@ -112,13 +151,15 @@ function makeInitialMachines(): MachineSummary[] {
       revoked_at: null,
       is_local: false,
       event_count_24h: 52,
+      event_count_30d: 390,
+      unpriced_events_30d: 0,
       cost_nanodollars_30d: USD(96.42),
       active_tools: ["claude_code", "antigravity"],
     },
   ];
 }
 
-function makeBurnSeries(): BurnPoint[] {
+function makeBurnSeries() {
   const days = 14;
   const now = new Date();
   const profile: Array<[number, number, number]> = [
@@ -144,13 +185,11 @@ function makeBurnSeries(): BurnPoint[] {
     const total = claude + codex + agy;
     return {
       bucket,
-      claude_code_nanodollars: USD(claude),
-      codex_nanodollars: USD(codex),
-      antigravity_nanodollars: USD(agy),
+      by_tool_nanodollars: { claude_code: USD(claude), codex: USD(codex), antigravity: USD(agy) },
       total_nanodollars: USD(total),
       total_tokens: Math.round(total * 340_000),
     };
-  });
+  }) satisfies BurnPoint[];
 }
 
 function makeInitialSessions(): SessionSummary[] {
@@ -177,6 +216,7 @@ function makeInitialSessions(): SessionSummary[] {
       },
       total_tokens: 3_388_400,
       cost_nanodollars: USD(29.84),
+      unpriced_events: 0,
       event_count: 42,
       subagent_count: 3,
       has_traces: true,
@@ -202,6 +242,7 @@ function makeInitialSessions(): SessionSummary[] {
       },
       total_tokens: 2_451_100,
       cost_nanodollars: USD(18.62),
+      unpriced_events: 0,
       event_count: 31,
       subagent_count: 2,
       has_traces: true,
@@ -227,6 +268,7 @@ function makeInitialSessions(): SessionSummary[] {
       },
       total_tokens: 1_955_800,
       cost_nanodollars: USD(11.48),
+      unpriced_events: 0,
       event_count: 27,
       subagent_count: 2,
       has_traces: true,
@@ -252,6 +294,7 @@ function makeInitialSessions(): SessionSummary[] {
       },
       total_tokens: 1_408_200,
       cost_nanodollars: USD(7.92),
+      unpriced_events: 0,
       event_count: 19,
       subagent_count: 1,
       has_traces: false,
@@ -277,6 +320,7 @@ function makeInitialSessions(): SessionSummary[] {
       },
       total_tokens: 803_700,
       cost_nanodollars: USD(4.15),
+      unpriced_events: 0,
       event_count: 15,
       subagent_count: 0,
       has_traces: true,
@@ -286,23 +330,30 @@ function makeInitialSessions(): SessionSummary[] {
 
 function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
   const startMs = Date.parse(session.started_at);
+  const share = (total: number | bigint, fraction: number) => Math.round(Number(total) * fraction);
   const sub1Tokens: TokenCounts = {
-    input_tokens: Math.round(session.tokens.input_tokens * 0.24),
-    output_tokens: Math.round(session.tokens.output_tokens * 0.22),
-    thinking_tokens: Math.round(session.tokens.thinking_tokens * 0.28),
-    cache_read_tokens: Math.round(session.tokens.cache_read_tokens * 0.2),
-    cache_write_5m_tokens: Math.round(session.tokens.cache_write_5m_tokens * 0.18),
+    input_tokens: share(session.tokens.input_tokens, 0.24),
+    output_tokens: share(session.tokens.output_tokens, 0.22),
+    thinking_tokens: share(session.tokens.thinking_tokens, 0.28),
+    cache_read_tokens: share(session.tokens.cache_read_tokens, 0.2),
+    cache_write_5m_tokens: share(session.tokens.cache_write_5m_tokens, 0.18),
     cache_write_1h_tokens: 0,
   };
   const sub2Tokens: TokenCounts = {
-    input_tokens: Math.round(session.tokens.input_tokens * 0.18),
-    output_tokens: Math.round(session.tokens.output_tokens * 0.19),
-    thinking_tokens: Math.round(session.tokens.thinking_tokens * 0.21),
-    cache_read_tokens: Math.round(session.tokens.cache_read_tokens * 0.16),
-    cache_write_5m_tokens: Math.round(session.tokens.cache_write_5m_tokens * 0.14),
+    input_tokens: share(session.tokens.input_tokens, 0.18),
+    output_tokens: share(session.tokens.output_tokens, 0.19),
+    thinking_tokens: share(session.tokens.thinking_tokens, 0.21),
+    cache_read_tokens: share(session.tokens.cache_read_tokens, 0.16),
+    cache_write_5m_tokens: share(session.tokens.cache_write_5m_tokens, 0.14),
     cache_write_1h_tokens: 0,
   };
 
+  const priceCounts = (count: number) => ({
+    event_count: count,
+    unpriced_events: session.event_count
+      ? Math.round((count * session.unpriced_events) / session.event_count)
+      : 0,
+  });
   const tree: SessionTreeNode = {
     session_id: session.session_id,
     subagent_id: null,
@@ -314,7 +365,7 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
     duration_ms: session.duration_ms,
     tokens: session.tokens,
     cost_nanodollars: session.cost_nanodollars,
-    event_count: session.event_count,
+    ...priceCounts(session.event_count),
     children:
       session.subagent_count > 0
         ? [
@@ -328,8 +379,8 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
               started_at: new Date(startMs + 4 * 60_000).toISOString(),
               duration_ms: Math.round(session.duration_ms * 0.28),
               tokens: sub1Tokens,
-              cost_nanodollars: Math.round(session.cost_nanodollars * 0.22),
-              event_count: Math.max(4, Math.round(session.event_count * 0.24)),
+              cost_nanodollars: share(session.cost_nanodollars, 0.22),
+              ...priceCounts(Math.max(4, Math.round(session.event_count * 0.24))),
               children: [],
             },
             ...(session.subagent_count > 1
@@ -344,8 +395,8 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
                     started_at: new Date(startMs + 18 * 60_000).toISOString(),
                     duration_ms: Math.round(session.duration_ms * 0.34),
                     tokens: sub2Tokens,
-                    cost_nanodollars: Math.round(session.cost_nanodollars * 0.19),
-                    event_count: Math.max(3, Math.round(session.event_count * 0.2)),
+                    cost_nanodollars: share(session.cost_nanodollars, 0.19),
+                    ...priceCounts(Math.max(3, Math.round(session.event_count * 0.2))),
                     children: [
                       {
                         session_id: `${session.session_id}-sub-2a`,
@@ -364,8 +415,8 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
                           cache_write_5m_tokens: 12_000,
                           cache_write_1h_tokens: 0,
                         },
-                        cost_nanodollars: Math.round(session.cost_nanodollars * 0.06),
-                        event_count: 3,
+                        cost_nanodollars: share(session.cost_nanodollars, 0.06),
+                        ...priceCounts(3),
                         children: [],
                       },
                     ],
@@ -383,12 +434,48 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
     share: number;
     subagentId: string | null;
   }> = [
-    { label: "Prompt ingest & repo index warmup", offsetPct: 0.0, durPct: 0.1, share: 0.14, subagentId: null },
-    { label: "Subagent scan: spec & schema lookup", offsetPct: 0.09, durPct: 0.18, share: 0.13, subagentId: session.subagent_count > 0 ? "subagent-explorer" : null },
-    { label: "Architecture plan & type synthesis", offsetPct: 0.26, durPct: 0.16, share: 0.19, subagentId: null },
-    { label: "Implementation patch batch #1", offsetPct: 0.42, durPct: 0.19, share: 0.21, subagentId: null },
-    { label: "Subagent verification & test generation", offsetPct: 0.6, durPct: 0.21, share: 0.18, subagentId: session.subagent_count > 1 ? "subagent-verifier" : null },
-    { label: "Clippy / fmt pass & final summary", offsetPct: 0.82, durPct: 0.18, share: 0.15, subagentId: null },
+    {
+      label: "Prompt ingest & repo index warmup",
+      offsetPct: 0.0,
+      durPct: 0.1,
+      share: 0.14,
+      subagentId: null,
+    },
+    {
+      label: "Subagent scan: spec & schema lookup",
+      offsetPct: 0.09,
+      durPct: 0.18,
+      share: 0.13,
+      subagentId: session.subagent_count > 0 ? "subagent-explorer" : null,
+    },
+    {
+      label: "Architecture plan & type synthesis",
+      offsetPct: 0.26,
+      durPct: 0.16,
+      share: 0.19,
+      subagentId: null,
+    },
+    {
+      label: "Implementation patch batch #1",
+      offsetPct: 0.42,
+      durPct: 0.19,
+      share: 0.21,
+      subagentId: null,
+    },
+    {
+      label: "Subagent verification & test generation",
+      offsetPct: 0.6,
+      durPct: 0.21,
+      share: 0.18,
+      subagentId: session.subagent_count > 1 ? "subagent-verifier" : null,
+    },
+    {
+      label: "Clippy / fmt pass & final summary",
+      offsetPct: 0.82,
+      durPct: 0.18,
+      share: 0.15,
+      subagentId: null,
+    },
   ];
 
   const steps: SessionStep[] = stepSpecs.map((spec, idx) => {
@@ -399,23 +486,28 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
       timestamp: new Date(startMs + offsetMs).toISOString(),
       offset_ms: offsetMs,
       duration_ms: durationMs,
-      model: spec.subagentId === "subagent-explorer" && session.tool === "claude_code"
-        ? "claude-sonnet-4-5"
-        : session.model,
+      model:
+        spec.subagentId === "subagent-explorer" && session.tool === "claude_code"
+          ? "claude-sonnet-4-5"
+          : session.model,
       tool: session.tool,
       session_id: spec.subagentId ? `${session.session_id}-${spec.subagentId}` : session.session_id,
       is_subagent: spec.subagentId !== null,
       subagent_id: spec.subagentId,
       label: spec.label,
+      provider: session.tool === "codex" && idx === 0 ? "gateway" : null,
+      billing_account: session.tool === "codex" ? "personal" : null,
+      priced: session.unpriced_events === 0 || idx >= session.unpriced_events,
+      estimated_using: null,
       tokens: {
-        input_tokens: Math.round(session.tokens.input_tokens * spec.share),
-        output_tokens: Math.round(session.tokens.output_tokens * spec.share),
-        thinking_tokens: Math.round(session.tokens.thinking_tokens * spec.share),
-        cache_read_tokens: Math.round(session.tokens.cache_read_tokens * spec.share),
-        cache_write_5m_tokens: Math.round(session.tokens.cache_write_5m_tokens * spec.share),
-        cache_write_1h_tokens: Math.round(session.tokens.cache_write_1h_tokens * spec.share),
+        input_tokens: share(session.tokens.input_tokens, spec.share),
+        output_tokens: share(session.tokens.output_tokens, spec.share),
+        thinking_tokens: share(session.tokens.thinking_tokens, spec.share),
+        cache_read_tokens: share(session.tokens.cache_read_tokens, spec.share),
+        cache_write_5m_tokens: share(session.tokens.cache_write_5m_tokens, spec.share),
+        cache_write_1h_tokens: share(session.tokens.cache_write_1h_tokens, spec.share),
       },
-      cost_nanodollars: Math.round(session.cost_nanodollars * spec.share),
+      cost_nanodollars: share(session.cost_nanodollars, spec.share),
     };
   });
 
@@ -560,7 +652,210 @@ LIMIT 50;`,
   };
 }
 
+const LOCAL_ID = "mach-mbp-01";
+
+function makeIntegrations(): Integration[] {
+  function item(
+    id: string,
+    name: string,
+    color: string,
+    state: Integration["machines"][number]["status"],
+    subscription_provider: string | null = null,
+    access: string | null = null,
+    scope_label: string | null = null,
+  ): Integration {
+    const built_in = id !== "studio";
+    return {
+      id,
+      name,
+      color,
+      icon: null,
+      capabilities: access ? ["account"] : subscription_provider ? ["usage", "traces"] : ["usage"],
+      built_in,
+      editable: !access && built_in,
+      subscription_provider,
+      access,
+      scope_label,
+      machines: [
+        {
+          machine_id: built_in ? LOCAL_ID : "mach-linux-02",
+          name: null,
+          icon: null,
+          color: null,
+          status: state,
+          allowed: built_in && state !== "disabled",
+          error: state === "error" ? "source_unavailable" : null,
+          last_success_us: state === "connected" ? Date.now() * 1000 : null,
+        },
+      ],
+    };
+  }
+  return [
+    item("claude_code", "Claude Code", "#D97757", "connected", "anthropic"),
+    item("codex", "OpenAI Codex", "#10B981", "connected", "openai"),
+    item("antigravity", "Antigravity", "#818CF8", "connected", "google"),
+    item("studio", "Remote Studio", "#D946EF", "connected"),
+    item("muse_code", "Muse Code", "#3164EE", "detected"),
+    item("opencode", "OpenCode", "#657490", "error"),
+    item("pi", "Pi", "#399D62", "disabled"),
+    item("gemini_cli", "Gemini CLI", "#3B85FD", "missing"),
+    item("openrouter", "OpenRouter", "#6566AD", "connected", null, "API key · limits and usage"),
+    item(
+      "github",
+      "GitHub Copilot",
+      "#455566",
+      "missing",
+      null,
+      "Personal access token · net AI credits",
+      "GitHub username",
+    ),
+    item("cursor", "Cursor", "#895577", "missing", null, "Team Admin API key · team token usage"),
+  ];
+}
+
+function billingData(month: string, config: TokonomiConfig): BillingResponse {
+  const settings = config.billing ?? { accounts: [], assignments: [], reports: [] };
+  const personal: PayerTotals = {
+    tokens: 52800,
+    unpriced_events: 0,
+    actual_spend_nanodollars: "120000000000",
+    effective_cost_nanodollars: "10000000000",
+    api_value_nanodollars: "35250000000",
+    roi_bps: 35250,
+  };
+  const employer: PayerTotals = {
+    tokens: 21000,
+    unpriced_events: 2,
+    actual_spend_nanodollars: null,
+    effective_cost_nanodollars: null,
+    api_value_nanodollars: null,
+    roi_bps: null,
+  };
+  const accounts: AccountSummary[] = settings.accounts.map((a) => ({
+    ...a,
+    ...(a.payer === "personal" ? personal : employer),
+    reported_tokens: null,
+    unattributed_tokens: null,
+    discrepancy_tokens: null,
+    matched_responses: 0,
+    unmatched_responses: 0,
+    connection:
+      a.id === "personal"
+        ? {
+            status: "connected",
+            last_attempt_us: Date.now() * 1000,
+            last_success_us: Date.now() * 1000,
+            measurements: [
+              {
+                label: "Remaining",
+                unit: "USD",
+                value: "74.5",
+                reset_interval: "monthly",
+                reset_at: "2026-02-01T00:00:00Z",
+                month: null,
+              },
+            ],
+          }
+        : null,
+  }));
+  return { month, settings, personal, employer, unassigned_tokens: 542, accounts };
+}
+
 class HubFixture {
+  integrations = makeIntegrations();
+  settings = new Map<string, IntegrationSettings>();
+  getIntegrations(): IntegrationsResponse {
+    return {
+      integrations: this.integrations,
+      local_machine_id: LOCAL_ID,
+      revision: this.currentRevision(),
+      rejected: [],
+      plans: bundledPlans,
+    };
+  }
+
+  getIntegration(id: string): IntegrationSettings | null {
+    const local = this.integrations.find((t) => t.id === id && t.editable);
+    if (!local) return null;
+    return {
+      ...(this.settings.get(id) ?? {
+        id,
+        enabled: local.machines[0].status !== "disabled",
+        manifest: null,
+        dirs: null,
+        manifest_revision: null,
+      }),
+      revision: this.currentRevision(),
+    };
+  }
+
+  saveIntegration(id: string, body: UpdateIntegration, ifMatch: string) {
+    if (ifMatch !== this.currentEtag()) return { error: "conflict", status: 409 };
+    const existing = this.integrations.find((t) => t.id === id);
+    const current = this.getIntegration(id);
+    if (
+      body.manifest &&
+      (existing?.built_in ||
+        body.manifest.id !== id ||
+        Object.values(body.manifest.fields).some(
+          (path) => !path.startsWith("/") || /~(?![01])/.test(path),
+        ))
+    )
+      return { error: "invalid definition", status: 400 };
+    if (
+      (body.create_only && current?.manifest) ||
+      (body.manifest_revision && body.manifest_revision !== current?.manifest_revision)
+    )
+      return { error: "conflict", status: 409 };
+    const others = (existing?.machines ?? [])
+      .filter((m) => m.machine_id !== LOCAL_ID)
+      .map((m) => ({
+        ...m,
+        name: m.name ?? existing?.name ?? null,
+        icon: m.icon ?? existing?.icon ?? null,
+        color: m.color ?? existing?.color ?? null,
+      }));
+    const obj = body.manifest ?? current?.manifest;
+    const machine = {
+      machine_id: LOCAL_ID,
+      status: body.enabled ? ("detected" as const) : ("disabled" as const),
+      allowed: body.enabled,
+      error: null,
+      last_success_us: null,
+      name: null,
+      icon: null,
+      color: null,
+    };
+    const item: Integration = {
+      id,
+      name: obj?.name ?? existing?.name ?? id,
+      color: obj?.color ?? existing?.color ?? "#123456",
+      icon: obj?.icon ?? null,
+      built_in: existing?.built_in ?? false,
+      editable: true,
+      capabilities: existing?.capabilities ?? ["usage"],
+      machines: [machine, ...others],
+      access: null,
+      scope_label: null,
+      subscription_provider: existing?.subscription_provider ?? null,
+    };
+    this.integrations = [...this.integrations.filter((t) => t.id !== id), item];
+    this.configVersion++;
+    this.settings.set(id, {
+      ...current,
+      ...body,
+      id,
+      manifest: obj ?? null,
+      revision: this.currentRevision(),
+      manifest_revision: obj ? "rev-manifest-" + this.configVersion : null,
+    });
+    return { revision: this.currentRevision(), status: 200 };
+  }
+
+  getBilling(month = new Date().toISOString().slice(0, 7)) {
+    return billingData(month, this.config);
+  }
+
   machines: MachineSummary[] = makeInitialMachines();
   sessions: SessionSummary[] = makeInitialSessions();
   transcripts: Record<string, TraceTurn[]> = makeTraceTranscripts();
@@ -571,6 +866,8 @@ class HubFixture {
   configUpdatedAt = new Date().toISOString();
 
   reset(): void {
+    this.integrations = makeIntegrations();
+    this.settings.clear();
     this.machines = makeInitialMachines();
     this.sessions = makeInitialSessions();
     this.transcripts = makeTraceTranscripts();
@@ -589,9 +886,12 @@ class HubFixture {
     return `"${this.currentRevision()}"`;
   }
 
-  getOverview(range = "30d"): OverviewResponse {
+  getOverview(range = "30d", tools: string[] = []): OverviewResponse {
     const scale = range === "24h" ? 0.08 : range === "7d" ? 0.34 : 1;
-    const toolStats: Record<ToolId, { cost: number; tokens: TokenCounts; events: number; sessions: number }> = {
+    const toolStats: Record<
+      ToolId,
+      { cost: number; tokens: Record<keyof TokenCounts, number>; events: number; sessions: number }
+    > = {
       claude_code: {
         cost: Math.round(USD(514.28) * scale),
         tokens: {
@@ -633,35 +933,38 @@ class HubFixture {
       },
     };
 
-    const byTool: ToolRoiSummary[] = (["claude_code", "codex", "antigravity"] as ToolId[]).map((tool) => {
-      const provider = providerForTool(tool);
-      const matching = this.config.subscriptions.filter((s) => s.provider === provider);
-      const primary = matching[0];
-      const planNanoRaw = matching.reduce(
-        (sum, s) =>
-          sum + (resolvePlanPriceNanodollars(tool, s.plan, s.custom_monthly_usd) ?? 0),
-        0,
-      );
-      const planNano = planNanoRaw > 0 ? planNanoRaw : null;
-      const apiNano = toolStats[tool].cost;
-      const roiBps =
-        planNano && planNano > 0 ? Math.round((apiNano * 10_000) / planNano) : null;
-      return {
-        tool,
-        plan_id: primary ? primary.plan : null,
-        plan_label: primary
-          ? resolvePlanLabel(tool, primary.plan, primary.custom_monthly_usd)
-          : null,
-        plan_price_nanodollars: planNano,
-        api_cost_nanodollars: apiNano,
-        roi_bps: roiBps,
-        tokens: toolStats[tool].tokens,
-        event_count: toolStats[tool].events,
-        session_count: toolStats[tool].sessions,
-      };
-    });
+    const byTool = Object.keys(toolStats)
+      .filter((id) => !tools.length || tools.includes(id))
+      .map((tool) => {
+        const provider =
+          this.integrations.find((item) => item.id === tool)?.subscription_provider ?? "";
+        const plans = plansForProvider(bundledPlans, provider);
+        const matching = this.config.subscriptions.filter((s) => s.provider === provider);
+        const primary = matching[0];
+        const planNanoRaw = matching.reduce(
+          (sum, s) => sum + (resolvePlanPriceNanodollars(plans, s.plan, s.custom_monthly_usd) ?? 0),
+          0,
+        );
+        const planNano = matching.length ? planNanoRaw : null;
+        const apiNano = toolStats[tool].cost;
+        const roiBps = planNano && planNano > 0 ? Math.round((apiNano * 10_000) / planNano) : null;
+        return {
+          tool,
+          plan_id: primary ? primary.plan : null,
+          plan_label: primary
+            ? resolvePlanLabel(plans, primary.plan, primary.custom_monthly_usd)
+            : null,
+          plan_price_nanodollars: planNano,
+          api_cost_nanodollars: apiNano,
+          roi_bps: roiBps,
+          tokens: toolStats[tool].tokens,
+          event_count: toolStats[tool].events,
+          unpriced_events: tool === "claude_code" ? 7 : 0,
+          session_count: toolStats[tool].sessions,
+        };
+      }) satisfies ToolRoiSummary[];
 
-    const totalTokens: TokenCounts = byTool.reduce(
+    const totalTokens = byTool.reduce(
       (acc, t) => ({
         input_tokens: acc.input_tokens + t.tokens.input_tokens,
         output_tokens: acc.output_tokens + t.tokens.output_tokens,
@@ -682,7 +985,7 @@ class HubFixture {
 
     const totalApi = byTool.reduce((s, t) => s + t.api_cost_nanodollars, 0);
     const totalPlanRaw = byTool.reduce((s, t) => s + (t.plan_price_nanodollars ?? 0), 0);
-    const totalPlan = totalPlanRaw > 0 ? totalPlanRaw : null;
+    const totalPlan = byTool.some((t) => t.plan_price_nanodollars !== null) ? totalPlanRaw : null;
     const overallRoi =
       totalPlan && totalPlan > 0 ? Math.round((totalApi * 10_000) / totalPlan) : null;
 
@@ -709,15 +1012,32 @@ class HubFixture {
       subagent_share_bps: 3140,
       cache_hit_ratio_bps: cacheHitBps,
       by_tool: byTool,
-      burn_series: makeBurnSeries(),
+      burn_series: makeBurnSeries().map((point) => {
+        const values = Object.fromEntries(
+          Object.entries(point.by_tool_nanodollars).filter(
+            ([id]) => !tools.length || tools.includes(id),
+          ),
+        );
+        return {
+          ...point,
+          by_tool_nanodollars: values,
+          total_nanodollars: Object.values(values).reduce((n, x) => n + x, 0),
+        };
+      }),
       machines: this.machines,
-      unpriced_models: ["claude-experimental-preview-202612"],
-      unpriced_events: 7,
+      unpriced_models: byTool.some((row) => row.unpriced_events)
+        ? ["claude-experimental-preview-202612"]
+        : [],
+      unpriced_events: byTool.reduce((sum, row) => sum + row.unpriced_events, 0),
       auto_review_estimates: { "gpt-5.6-luna": 12 },
     };
   }
 
-  getAttribution(groupBy: AttributionGroupBy, range = "30d"): AttributionResponse {
+  getAttribution(
+    groupBy: AttributionGroupBy,
+    range = "30d",
+    tools: string[] = [],
+  ): AttributionResponse {
     const rawRows: Array<{
       key: string;
       label: string;
@@ -732,35 +1052,205 @@ class HubFixture {
       switch (groupBy) {
         case "machine":
           return [
-            { key: "mach-mbp-01", label: "mbp-m4-max.local", claude: 286.4, codex: 138.2, agy: 58.04, events: 1520, sessions: 71 },
-            { key: "mach-linux-02", label: "workstation-nixos", claude: 174.1, codex: 135.08, agy: 0, events: 990, sessions: 48 },
-            { key: "mach-hetzner-03", label: "dev-hetzner-eu1", claude: 53.78, codex: 13.46, agy: 29.18, events: 402, sessions: 20 },
+            {
+              key: "mach-mbp-01",
+              label: "mbp-m4-max.local",
+              claude: 286.4,
+              codex: 138.2,
+              agy: 58.04,
+              events: 1520,
+              sessions: 71,
+            },
+            {
+              key: "mach-linux-02",
+              label: "workstation-nixos",
+              claude: 174.1,
+              codex: 135.08,
+              agy: 0,
+              events: 990,
+              sessions: 48,
+            },
+            {
+              key: "mach-hetzner-03",
+              label: "dev-hetzner-eu1",
+              claude: 53.78,
+              codex: 13.46,
+              agy: 29.18,
+              events: 402,
+              sessions: 20,
+            },
           ];
         case "project":
           return [
-            { key: "/Users/aryank/dev/tokonomi", label: "dev/tokonomi", claude: 242.5, codex: 118.4, agy: 62.1, events: 1210, sessions: 56 },
-            { key: "/home/aryank/src/kestrel-db", label: "src/kestrel-db", claude: 141.2, codex: 109.6, agy: 12.4, events: 840, sessions: 38 },
-            { key: "/srv/dev/edge-router", label: "dev/edge-router", claude: 84.3, codex: 38.2, agy: 12.72, events: 510, sessions: 26 },
-            { key: "unattributed", label: "unattributed", claude: 46.28, codex: 20.54, agy: 0, events: 352, sessions: 19 },
+            {
+              key: "/Users/aryank/dev/tokonomi",
+              label: "dev/tokonomi",
+              claude: 242.5,
+              codex: 118.4,
+              agy: 62.1,
+              events: 1210,
+              sessions: 56,
+            },
+            {
+              key: "/home/aryank/src/kestrel-db",
+              label: "src/kestrel-db",
+              claude: 141.2,
+              codex: 109.6,
+              agy: 12.4,
+              events: 840,
+              sessions: 38,
+            },
+            {
+              key: "/srv/dev/edge-router",
+              label: "dev/edge-router",
+              claude: 84.3,
+              codex: 38.2,
+              agy: 12.72,
+              events: 510,
+              sessions: 26,
+            },
+            {
+              key: "unattributed",
+              label: "unattributed",
+              claude: 46.28,
+              codex: 20.54,
+              agy: 0,
+              events: 352,
+              sessions: 19,
+            },
           ];
         case "tool":
           return [
-            { key: "claude_code", label: "Claude Code", tool: "claude_code", claude: 514.28, codex: 0, agy: 0, events: 1420, sessions: 64 },
-            { key: "codex", label: "OpenAI Codex", tool: "codex", claude: 0, codex: 286.74, agy: 0, events: 980, sessions: 47 },
-            { key: "antigravity", label: "Antigravity", tool: "antigravity", claude: 0, codex: 0, agy: 87.22, events: 512, sessions: 28 },
+            {
+              key: "claude_code",
+              label: "Claude Code",
+              tool: "claude_code",
+              claude: 514.28,
+              codex: 0,
+              agy: 0,
+              events: 1420,
+              sessions: 64,
+            },
+            {
+              key: "codex",
+              label: "OpenAI Codex",
+              tool: "codex",
+              claude: 0,
+              codex: 286.74,
+              agy: 0,
+              events: 980,
+              sessions: 47,
+            },
+            {
+              key: "antigravity",
+              label: "Antigravity",
+              tool: "antigravity",
+              claude: 0,
+              codex: 0,
+              agy: 87.22,
+              events: 512,
+              sessions: 28,
+            },
+          ];
+        case "provider":
+          return [
+            {
+              key: "openrouter",
+              label: "OpenRouter",
+              claude: 5,
+              codex: 3,
+              agy: 0,
+              events: 20,
+              sessions: 7,
+            },
+          ];
+        case "account":
+          return [
+            {
+              key: "personal",
+              label: "Personal plan",
+              claude: 10,
+              codex: 2,
+              agy: 4,
+              events: 50,
+              sessions: 10,
+            },
           ];
         case "model":
           return [
-            { key: "claude-opus-4-5", label: "claude-opus-4-5", tool: "claude_code", claude: 362.1, codex: 0, agy: 0, events: 790, sessions: 36 },
-            { key: "gpt-5.3-codex", label: "gpt-5.3-codex", tool: "codex", claude: 0, codex: 214.5, agy: 0, events: 640, sessions: 31 },
-            { key: "claude-sonnet-4-5", label: "claude-sonnet-4-5", tool: "claude_code", claude: 152.18, codex: 0, agy: 0, events: 630, sessions: 28 },
-            { key: "gemini-2.5-pro", label: "gemini-2.5-pro", tool: "antigravity", claude: 0, codex: 0, agy: 87.22, events: 512, sessions: 28 },
-            { key: "o4-mini-high", label: "o4-mini-high", tool: "codex", claude: 0, codex: 72.24, agy: 0, events: 340, sessions: 16 },
+            {
+              key: "claude-opus-4-5",
+              label: "claude-opus-4-5",
+              tool: "claude_code",
+              claude: 362.1,
+              codex: 0,
+              agy: 0,
+              events: 790,
+              sessions: 36,
+            },
+            {
+              key: "gpt-5.3-codex",
+              label: "gpt-5.3-codex",
+              tool: "codex",
+              claude: 0,
+              codex: 214.5,
+              agy: 0,
+              events: 640,
+              sessions: 31,
+            },
+            {
+              key: "claude-sonnet-4-5",
+              label: "claude-sonnet-4-5",
+              tool: "claude_code",
+              claude: 152.18,
+              codex: 0,
+              agy: 0,
+              events: 630,
+              sessions: 28,
+            },
+            {
+              key: "gemini-2.5-pro",
+              label: "gemini-2.5-pro",
+              tool: "antigravity",
+              claude: 0,
+              codex: 0,
+              agy: 87.22,
+              events: 512,
+              sessions: 28,
+            },
+            {
+              key: "o4-mini-high",
+              label: "o4-mini-high",
+              tool: "codex",
+              claude: 0,
+              codex: 72.24,
+              agy: 0,
+              events: 340,
+              sessions: 16,
+            },
           ];
         case "subagent":
           return [
-            { key: "primary", label: "Primary Sessions", is_subagent: false, claude: 348.2, codex: 196.4, agy: 65.1, events: 1988, sessions: 139 },
-            { key: "subagent", label: "Subagent Workers", is_subagent: true, claude: 166.08, codex: 90.34, agy: 22.12, events: 924, sessions: 88 },
+            {
+              key: "primary",
+              label: "Primary Sessions",
+              is_subagent: false,
+              claude: 348.2,
+              codex: 196.4,
+              agy: 65.1,
+              events: 1988,
+              sessions: 139,
+            },
+            {
+              key: "subagent",
+              label: "Subagent Workers",
+              is_subagent: true,
+              claude: 166.08,
+              codex: 90.34,
+              agy: 22.12,
+              events: 924,
+              sessions: 88,
+            },
           ];
         case "day":
           return makeBurnSeries()
@@ -769,15 +1259,20 @@ class HubFixture {
             .map((b) => ({
               key: b.bucket,
               label: b.bucket,
-              claude: b.claude_code_nanodollars / NANODOLLARS_PER_USD,
-              codex: b.codex_nanodollars / NANODOLLARS_PER_USD,
-              agy: b.antigravity_nanodollars / NANODOLLARS_PER_USD,
+              claude: b.by_tool_nanodollars.claude_code / NANODOLLARS_PER_USD,
+              codex: b.by_tool_nanodollars.codex / NANODOLLARS_PER_USD,
+              agy: b.by_tool_nanodollars.antigravity / NANODOLLARS_PER_USD,
               events: Math.round((b.total_nanodollars / NANODOLLARS_PER_USD) * 3.8),
-              sessions: Math.max(2, Math.round((b.total_nanodollars / NANODOLLARS_PER_USD) / 6.5)),
+              sessions: Math.max(2, Math.round(b.total_nanodollars / NANODOLLARS_PER_USD / 6.5)),
             }));
       }
     })();
 
+    for (const row of rawRows) {
+      if (tools.length && !tools.includes("claude_code")) row.claude = 0;
+      if (tools.length && !tools.includes("codex")) row.codex = 0;
+      if (tools.length && !tools.includes("antigravity")) row.agy = 0;
+    }
     const totalCost = rawRows.reduce((s, r) => s + USD(r.claude + r.codex + r.agy), 0);
     const rows: AttributionRow[] = rawRows.map((r) => {
       const cost = USD(r.claude + r.codex + r.agy);
@@ -800,6 +1295,7 @@ class HubFixture {
         cost_nanodollars: cost,
         share_bps: totalCost > 0 ? Math.round((cost * 10_000) / totalCost) : 0,
         event_count: r.events,
+        unpriced_events: 0,
         session_count: r.sessions,
         by_tool_nanodollars: {
           claude_code: USD(r.claude),
@@ -813,7 +1309,7 @@ class HubFixture {
       group_by: groupBy,
       range,
       total_cost_nanodollars: totalCost,
-      total_tokens: rows.reduce((s, r) => s + r.total_tokens, 0),
+      total_tokens: rows.reduce((s, r) => s + BigInt(r.total_tokens), 0n),
       rows,
     };
   }
@@ -821,36 +1317,57 @@ class HubFixture {
   getSessions(filters?: { tool?: string; machine_id?: string; q?: string }): SessionSummary[] {
     return this.sessions.filter((s) => {
       if (filters?.tool && filters.tool !== "all" && s.tool !== filters.tool) return false;
-      if (filters?.machine_id && filters.machine_id !== "all" && s.machine_id !== filters.machine_id) return false;
+      if (
+        filters?.machine_id &&
+        filters.machine_id !== "all" &&
+        s.machine_id !== filters.machine_id
+      )
+        return false;
       if (filters?.q) {
         const q = filters.q.toLowerCase();
-        const hay = `${s.session_id} ${s.model} ${s.project ?? ""} ${s.machine_hostname}`.toLowerCase();
+        const hay =
+          `${s.session_id} ${s.model} ${s.project ?? ""} ${s.machine_hostname}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }
 
-  getSessionDetail(machineId: string, sessionId: string, tool?: string): SessionDetailResponse | null {
+  getSessionDetail(
+    machineId: string,
+    sessionId: string,
+    tool?: string,
+  ): SessionDetailResponse | null {
     const found = this.sessions.find(
       (s) => s.machine_id === machineId && s.session_id === sessionId && (!tool || s.tool === tool),
     );
     return found ? makeSessionDetail(found) : null;
   }
 
-  searchTraces(query: string, filters?: { tool?: string; machine_id?: string }): TraceSearchResponse {
+  searchTraces(
+    query: string,
+    filters?: { tool?: string; machine_id?: string },
+  ): TraceSearchResponse {
     const q = query.trim().toLowerCase();
     const hits: TraceSearchHit[] = [];
 
     for (const session of this.sessions) {
       if (!session.has_traces) continue;
       if (filters?.tool && filters.tool !== "all" && session.tool !== filters.tool) continue;
-      if (filters?.machine_id && filters.machine_id !== "all" && session.machine_id !== filters.machine_id) continue;
+      if (
+        filters?.machine_id &&
+        filters.machine_id !== "all" &&
+        session.machine_id !== filters.machine_id
+      )
+        continue;
 
       const key = `${session.machine_id}::${session.tool}::${session.session_id}`;
       const turns = this.transcripts[key] ?? [];
       for (const turn of turns) {
-        const matches = !q || turn.content.toLowerCase().includes(q) || (turn.tool_name?.toLowerCase().includes(q) ?? false);
+        const matches =
+          !q ||
+          turn.content.toLowerCase().includes(q) ||
+          (turn.tool_name?.toLowerCase().includes(q) ?? false);
         if (!matches) continue;
         const snippet = buildHighlightedSnippet(turn.content, q);
         hits.push({
@@ -880,7 +1397,11 @@ class HubFixture {
     };
   }
 
-  getTraceSession(machineId: string, sessionId: string, tool?: string): TraceSessionResponse | null {
+  getTraceSession(
+    machineId: string,
+    sessionId: string,
+    tool?: string,
+  ): TraceSessionResponse | null {
     const session = this.sessions.find(
       (s) => s.machine_id === machineId && s.session_id === sessionId && (!tool || s.tool === tool),
     );
@@ -961,7 +1482,7 @@ class HubFixture {
       return { ok: false, latest: this.getConfig() };
     }
     this.config = structuredClone(nextConfig);
-    this.rawJson = JSON.stringify(nextConfig, null, 2);
+    this.rawJson = formatConfigJson(nextConfig);
     this.configVersion += 1;
     this.parseError = null;
     this.configUpdatedAt = new Date().toISOString();
@@ -974,7 +1495,8 @@ class HubFixture {
   }
 
   simulateBrokenExternalJson(): void {
-    this.rawJson = '{\n  "hub": {\n    "server": { "url": "https://hub.tokonomi.ts.net" },\n  // trailing comma & comment syntax error\n}';
+    this.rawJson =
+      '{\n  "hub": {\n    "server": { "url": "https://hub.tokonomi.ts.net" },\n  // trailing comma & comment syntax error\n}';
     this.parseError = "JSON parse error at line 4, column 3: unexpected token '/'";
     this.configVersion += 1;
     this.configUpdatedAt = new Date().toISOString();

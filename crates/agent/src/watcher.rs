@@ -120,9 +120,7 @@ pub fn plan_watch_directories(sources: &SourcesConfig) -> WatchDirectoryPlan {
     let mut watched = Vec::new();
     let mut missing = Vec::new();
 
-    let mut candidates = sources.claude_projects_dirs.clone();
-    candidates.extend(sources.codex_sessions_dirs.iter().cloned());
-    candidates.extend(sources.antigravity_dirs.iter().cloned());
+    let candidates = sources.roots().map(|(_, path)| path.to_path_buf());
 
     for dir in candidates {
         if dir.is_dir() {
@@ -478,11 +476,14 @@ mod tests {
         let dir = TempDir::new()?;
         let watched = dir.path().join("ephemeral");
         std::fs::create_dir_all(&watched)?;
-        let sources = SourcesConfig {
-            claude_projects_dirs: vec![watched.clone()],
-            codex_sessions_dirs: Vec::new(),
-            antigravity_dirs: Vec::new(),
-        };
+        let sources = SourcesConfig::from([
+            (
+                tokonomi_core::model::Tool::ClaudeCode,
+                vec![watched.clone()],
+            ),
+            (tokonomi_core::model::Tool::Codex, Vec::new()),
+            (tokonomi_core::model::Tool::Antigravity, Vec::new()),
+        ]);
         let mut lw = LiveWatcher::new(
             RecordingBackend {
                 unwatched: Vec::new(),
@@ -535,9 +536,11 @@ mod tests {
         }
         let old = TempDir::new()?;
         let new = TempDir::new()?;
-        let sources = |dir: &TempDir| SourcesConfig {
-            codex_sessions_dirs: vec![dir.path().to_owned()],
-            ..SourcesConfig::default()
+        let sources = |dir: &TempDir| {
+            SourcesConfig::from([(
+                tokonomi_core::model::Tool::Codex,
+                vec![dir.path().to_owned()],
+            )])
         };
         let backend = OnePoll::default();
         let shutdown = backend.shutdown.clone();
@@ -592,9 +595,11 @@ mod tests {
         }
         let old = TempDir::new()?;
         let new = TempDir::new()?;
-        let sources = |dir: &TempDir| SourcesConfig {
-            codex_sessions_dirs: vec![dir.path().to_owned()],
-            ..SourcesConfig::default()
+        let sources = |dir: &TempDir| {
+            SourcesConfig::from([(
+                tokonomi_core::model::Tool::Codex,
+                vec![dir.path().to_owned()],
+            )])
         };
         let mut watcher = LiveWatcher::new(
             Recording::default(),

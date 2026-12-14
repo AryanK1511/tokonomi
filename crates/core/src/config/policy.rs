@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Tool;
 
-pub(super) const ALL_TOOLS: [Tool; 3] = [Tool::ClaudeCode, Tool::Codex, Tool::Antigravity];
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RedactionPolicy {
@@ -34,7 +32,7 @@ impl Default for CollectionPolicy {
     fn default() -> Self {
         Self {
             traces: true,
-            tools: ALL_TOOLS.to_vec(),
+            tools: Vec::new(),
             exclude_projects: Vec::new(),
             exclude_trace_projects: Vec::new(),
             redaction: RedactionPolicy::default(),

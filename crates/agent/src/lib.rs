@@ -16,12 +16,5 @@ pub use capture::source as trace_source;
 pub use config::live as live_config;
 pub use sync::traces as trace_syncer;
 
-pub mod syncer {
-    pub use crate::sync::backoff::{
-        BACKOFF_MAX_SECS, BACKOFF_MIN_SECS, BackoffState, JitterRng, SystemJitterRng,
-    };
-    pub use crate::sync::events::{
-        EventSyncer, LocalQueueStats, MAX_INGEST_BATCH, SyncError, SyncOutcome,
-        query_local_queue_stats,
-    };
-}
+pub mod accounts;
+pub mod syncer;

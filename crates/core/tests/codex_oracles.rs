@@ -2,7 +2,9 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use tokonomi_core::model::Tool;
-use tokonomi_core::parsers::codex::{CodexCheckpoint, is_codex_archived_path, parse_codex_bytes};
+use tokonomi_integrations::parsers::codex::{
+    CodexCheckpoint, is_codex_archived_path, parse_codex_bytes,
+};
 
 const GOLDEN_CODEX: &[u8] = include_bytes!("fixtures/codex/rollout_golden.jsonl");
 

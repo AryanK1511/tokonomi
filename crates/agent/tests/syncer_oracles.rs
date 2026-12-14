@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::Value;
 use tokonomi_agent::syncer::{BackoffState, EventSyncer, JitterRng, SyncOutcome};
-use tokonomi_core::config::{CapturePolicy, SyncPolicy};
+use tokonomi_core::config::SyncPolicy;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_store::SourceCursor;
 use tokonomi_store::TokonomiStore;
@@ -22,6 +22,8 @@ impl JitterRng for FixedRng {
 
 fn event(tool: Tool, seq: u64) -> UsageEvent {
     UsageEvent {
+        provider: None,
+        response_hash: None,
         event_id: format!("{}-{seq:05}", tool.as_str()),
         tool,
         model: "m".to_owned(),
@@ -60,7 +62,7 @@ fn drain(
     Ok(syncer.drain_once(
         store,
         hub,
-        &CapturePolicy::default(),
+        &tokonomi_integrations::config::default_capture(),
         &SyncPolicy::default(),
         now,
         wall,

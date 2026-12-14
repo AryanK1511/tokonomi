@@ -1,11 +1,12 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
+use tokonomi_core::model::TraceFormat;
 
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use tokonomi_core::model::Tool;
-use tokonomi_core::parsers::claude::is_claude_subagent_path;
+use tokonomi_integrations::parsers::claude::is_claude_subagent_path;
 
 pub fn session_id_for(tool: Tool, path: &Path) -> String {
     let stem = path
@@ -13,8 +14,8 @@ pub fn session_id_for(tool: Tool, path: &Path) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     // Codex names rollouts `rollout-<timestamp>-<session uuid>.jsonl`.
-    match (tool, stem.char_indices().rev().nth(35)) {
-        (Tool::Codex, Some((start, _))) => stem[start..].to_owned(),
+    match (tool.archive_format(), stem.char_indices().rev().nth(35)) {
+        (Some(TraceFormat::CodexJsonl), Some((start, _))) => stem[start..].to_owned(),
         _ => stem,
     }
 }
@@ -68,7 +69,7 @@ fn non_empty_json_str(value: Option<&Value>) -> Option<String> {
 
 pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMetadata {
     let mut meta = JsonlSourceMetadata::default();
-    if tool == Tool::ClaudeCode && is_claude_subagent_path(path) {
+    if tool.archive_format() == Some(TraceFormat::ClaudeJsonl) && is_claude_subagent_path(path) {
         meta.parent_session_id = path
             .parent()
             .and_then(Path::parent)
@@ -89,8 +90,8 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        match tool {
-            Tool::ClaudeCode => {
+        match tool.archive_format() {
+            Some(TraceFormat::ClaudeJsonl) => {
                 if meta.cwd.is_none() {
                     meta.cwd = non_empty_json_str(val.get("cwd"));
                 }
@@ -101,7 +102,7 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
                     break;
                 }
             }
-            Tool::Codex => {
+            Some(TraceFormat::CodexJsonl) => {
                 if val.get("type").and_then(Value::as_str) == Some("session_meta")
                     && let Some(payload) = val.get("payload")
                 {
@@ -112,7 +113,7 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
                     break;
                 }
             }
-            Tool::Antigravity => break,
+            _ => break,
         }
     }
     meta

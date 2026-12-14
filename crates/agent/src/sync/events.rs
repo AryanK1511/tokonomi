@@ -6,6 +6,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
+use tokonomi_core::inventory::InventoryItem;
 use tokonomi_core::model::UsageEvent;
 
 use tokonomi_store::StoreError;
@@ -48,11 +49,47 @@ pub struct EventSyncer {
     backoff: BackoffState,
     next_retry_at: Option<Instant>,
     last_contact: Option<Instant>,
+    last_heartbeat: Option<Instant>,
+    advertised: Vec<InventoryItem>,
+    accounts: Vec<InventoryItem>,
+}
+
+fn portable_project(project: &str) -> bool {
+    let Some((host, repo)) = project.split_once('/') else {
+        return false;
+    };
+    !host.starts_with('.')
+        && host.contains('.')
+        && !repo.is_empty()
+        && !repo.contains("..")
+        && !tokonomi_core::redact::contains_secret(project)
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
 }
 
 impl EventSyncer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_account_inventory(&mut self, items: Vec<InventoryItem>) {
+        self.accounts = items;
+    }
+
+    fn inventory_changed(&self, current: &[InventoryItem]) -> bool {
+        // Include connection and display changes immediately. A new scan time alone
+        // can wait for the next periodic heartbeat, even during continuous uploads.
+        self.advertised.len() != current.len()
+            || self.advertised.iter().zip(current).any(|(prev, next)| {
+                prev.id != next.id
+                    || prev.status != next.status
+                    || prev.error != next.error
+                    || prev.name != next.name
+                    || prev.color != next.color
+                    || prev.icon != next.icon
+                    || prev.capabilities != next.capabilities
+            })
     }
 
     pub fn backoff_failures(&self) -> u32 {
@@ -99,13 +136,16 @@ impl EventSyncer {
             });
         }
 
+        let mut inventory = store.local_inventory()?;
+        inventory.extend_from_slice(&self.accounts);
         // Leave a minute of margin before the next five-minute rescan.
-        if self.last_contact.is_some_and(|last| {
-            now_mono.saturating_duration_since(last) >= Duration::from_secs(240)
-        }) {
+        let due = |last| now_mono.saturating_duration_since(last) >= Duration::from_secs(240);
+        if self.last_contact.is_some_and(due)
+            || (!inventory.is_empty() && self.last_heartbeat.is_some_and(due))
+            || self.inventory_changed(&inventory)
+        {
             client.expire_policy();
         }
-
         let mut batches_sent = 0u64;
         let mut events_synced = 0u64;
         let mut cursor: Option<(Timestamp, String)> = None;
@@ -142,10 +182,27 @@ impl EventSyncer {
                 struct Ingest<'a> {
                     events: &'a [UsageEvent],
                 }
-                let body = serde_json::to_string(&Ingest { events: &batch })?;
+                // Keep original projects for policy rechecks after the reply. A local path is
+                // never portable metadata for a custom or usage-only reader.
+                let mut wire = batch.clone();
+                for event in &mut wire {
+                    if tokonomi_integrations::registry::trace_format(event.tool).is_none()
+                        && event
+                            .project
+                            .as_deref()
+                            .is_some_and(|p| !portable_project(p))
+                    {
+                        event.project = None;
+                    }
+                }
+                let body = serde_json::to_string(&Ingest { events: &wire })?;
                 (AgentEndpoint::Ingest, body, batch)
             } else {
-                (AgentEndpoint::Heartbeat, heartbeat_payload(), Vec::new())
+                let mut payload: serde_json::Value = serde_json::from_str(&heartbeat_payload())?;
+                if !inventory.is_empty() || !self.advertised.is_empty() {
+                    payload["integrations"] = serde_json::to_value(&inventory)?;
+                }
+                (AgentEndpoint::Heartbeat, payload.to_string(), Vec::new())
             };
             match client.post(endpoint, &body) {
                 Ok(resp) if resp.status == 200 => {
@@ -153,6 +210,10 @@ impl EventSyncer {
                         let reason = "hub response carried no collection policy".to_owned();
                         return Ok(self.schedule_retry(now_mono, rng, reason));
                     };
+                    if endpoint == AgentEndpoint::Heartbeat {
+                        self.last_heartbeat = Some(now_mono);
+                        self.advertised.clone_from(&inventory);
+                    }
                     self.backoff.reset();
                     self.next_retry_at = None;
                     if !batch.is_empty() {
@@ -349,6 +410,8 @@ mod tests {
 
     fn event(key: &str) -> UsageEvent {
         UsageEvent {
+            provider: None,
+            response_hash: None,
             event_id: key.to_owned(),
             tool: Tool::ClaudeCode,
             model: "m".to_owned(),
@@ -376,7 +439,7 @@ mod tests {
             let outcome = syncer.drain_once(
                 &mut store,
                 &mut hub,
-                &CapturePolicy::default(),
+                &tokonomi_integrations::config::default_capture(),
                 &SyncPolicy::default(),
                 Instant::now(),
                 Timestamp::UNIX_EPOCH,
@@ -423,7 +486,7 @@ mod tests {
             syncer.drain_once(
                 &mut store,
                 &mut hub,
-                &CapturePolicy::default(),
+                &tokonomi_integrations::config::default_capture(),
                 &SyncPolicy::default(),
                 start + Duration::from_secs(seconds),
                 Timestamp::UNIX_EPOCH,
@@ -455,7 +518,7 @@ mod tests {
             syncer.drain_once(
                 &mut store,
                 &mut hub,
-                &CapturePolicy::default(),
+                &tokonomi_integrations::config::default_capture(),
                 &SyncPolicy {
                     usage: false,
                     traces: false,
@@ -484,7 +547,7 @@ mod tests {
         let outcome = syncer.drain_once(
             &mut store,
             &mut hub,
-            &CapturePolicy::default(),
+            &tokonomi_integrations::config::default_capture(),
             &SyncPolicy::default(),
             Instant::now(),
             Timestamp::from_second(42)?,
@@ -521,7 +584,7 @@ mod tests {
             let outcome = syncer.drain_once(
                 &mut store,
                 &mut hub,
-                &CapturePolicy::default(),
+                &tokonomi_integrations::config::default_capture(),
                 &SyncPolicy::default(),
                 Instant::now(),
                 Timestamp::UNIX_EPOCH,
@@ -555,6 +618,8 @@ mod tests {
             &[
                 event("a"),
                 UsageEvent {
+                    provider: None,
+                    response_hash: None,
                     tool: Tool::Codex,
                     ..event("b")
                 },
@@ -578,7 +643,7 @@ mod tests {
             let outcome = syncer.drain_once(
                 &mut store,
                 &mut hub,
-                &CapturePolicy::default(),
+                &tokonomi_integrations::config::default_capture(),
                 &SyncPolicy::default(),
                 Instant::now(),
                 Timestamp::UNIX_EPOCH,
@@ -608,6 +673,8 @@ mod tests {
             .map(|i| event(&format!("a{i:04}")))
             .collect();
         events.push(UsageEvent {
+            provider: None,
+            response_hash: None,
             tool: Tool::Codex,
             ..event("z")
         });
@@ -621,7 +688,7 @@ mod tests {
         let outcome = EventSyncer::new().drain_once(
             &mut store,
             &mut hub,
-            &CapturePolicy::default(),
+            &tokonomi_integrations::config::default_capture(),
             &SyncPolicy::default(),
             Instant::now(),
             Timestamp::UNIX_EPOCH,
@@ -647,6 +714,8 @@ mod tests {
         let mut store = TokonomiStore::open_in_memory()?;
         let events: Vec<_> = (0..2 * MAX_INGEST_BATCH + 2)
             .map(|i| UsageEvent {
+                provider: None,
+                response_hash: None,
                 tool: if i % 2 == 0 {
                     Tool::ClaudeCode
                 } else {
@@ -661,7 +730,7 @@ mod tests {
         let outcome = EventSyncer::new().drain_once(
             &mut store,
             &mut hub,
-            &CapturePolicy::default(),
+            &tokonomi_integrations::config::default_capture(),
             &SyncPolicy::default(),
             Instant::now(),
             Timestamp::UNIX_EPOCH,
@@ -703,7 +772,10 @@ mod tests {
         store.commit_local_scan_batch(&SourceCursor::default(), &[event("e1")])?;
         let now = Instant::now();
         let wall = Timestamp::UNIX_EPOCH;
-        let (cap, sync) = (CapturePolicy::default(), SyncPolicy::default());
+        let (cap, sync) = (
+            tokonomi_integrations::config::default_capture(),
+            SyncPolicy::default(),
+        );
 
         let (mut hub, _) = client(&[(200, "{}")])?;
         let mut syncer = EventSyncer::new();
@@ -776,7 +848,7 @@ mod tests {
         let outcome = EventSyncer::new().drain_once(
             &mut TokonomiStore::open_in_memory()?,
             &mut hub,
-            &CapturePolicy::default(),
+            &tokonomi_integrations::config::default_capture(),
             &SyncPolicy::default(),
             Instant::now(),
             Timestamp::UNIX_EPOCH,

@@ -4,6 +4,31 @@ use rusqlite::Row;
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::num::to_u64;
 
+pub(super) const INTEGRATIONS_VERSION: &str = "20261213000002";
+pub(super) const INTEGRATIONS_SQL: &str = "
+ALTER TABLE usage_events ADD COLUMN provider TEXT;
+ALTER TABLE usage_events ADD COLUMN response_hash TEXT;
+CREATE TABLE integration_inventory (
+ machine_id TEXT NOT NULL REFERENCES machines(machine_id),
+ integration_id TEXT NOT NULL,
+ metadata TEXT NOT NULL,
+ advertised INTEGER NOT NULL,
+ PRIMARY KEY(machine_id, integration_id)
+);
+CREATE TABLE account_connections (
+ account_id TEXT PRIMARY KEY NOT NULL,
+ provider TEXT NOT NULL,
+ scope_id TEXT,
+ credential_id TEXT,
+ status TEXT NOT NULL,
+ last_attempt_us INTEGER,
+ last_success_us INTEGER,
+ measurements TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE account_observations (
+ account_id TEXT NOT NULL, provider TEXT NOT NULL, scope_id TEXT, at_us INTEGER NOT NULL, measurements TEXT NOT NULL
+);
+CREATE INDEX idx_account_history ON account_observations(account_id,provider,scope_id,at_us);";
 pub(super) const CAPTURE_REDACTION_VERSION: &str = "20261213000001";
 pub const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
 

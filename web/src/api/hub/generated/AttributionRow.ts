@@ -3,4 +3,4 @@ import type { ByToolNanodollars } from "./ByToolNanodollars";
 import type { TokenCounts } from "./TokenCounts";
 import type { ToolId } from "./ToolId";
 
-export type AttributionRow = { key: string, label: string, tool?: ToolId, machine_id?: string, is_subagent?: boolean, tokens: TokenCounts, total_tokens: number, cost_nanodollars: number, share_bps: number, event_count: number, session_count: number, by_tool_nanodollars: ByToolNanodollars, };
+export type AttributionRow = { key: string, label: string, tool?: ToolId, machine_id?: string, is_subagent?: boolean, tokens: TokenCounts, total_tokens: number | bigint, cost_nanodollars: number | bigint, share_bps: number, event_count: number, unpriced_events: number, session_count: number, by_tool_nanodollars: ByToolNanodollars, };

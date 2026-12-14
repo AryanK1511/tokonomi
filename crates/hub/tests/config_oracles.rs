@@ -21,7 +21,9 @@ fn default_config() -> Value {
 }
 
 fn default_policy() -> Value {
-    default_config()["hub"]["logging"].clone()
+    let mut policy = default_config()["hub"]["logging"].clone();
+    policy["tools"] = json!(tokonomi_integrations::registry::Registry::builtin().tools());
+    policy
 }
 
 fn revision(bytes: &[u8]) -> String {

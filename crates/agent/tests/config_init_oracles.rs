@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 use std::time::{Duration, SystemTime};
+use tokonomi_core::model::Tool;
 
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -10,9 +11,8 @@ use tokonomi_agent::init::{
     CreateOutcome, build_initial_config, create_config_no_clobber, initial_config_json,
 };
 use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
-use tokonomi_core::config::{
-    AntigravitySource, ClaudeCodeSource, CodexSource, SourcesSection, Subscription, TokonomiConfig,
-    parse_tokonomi_config,
+use tokonomi_integrations::config::{
+    SourcesSection, Subscription, TokonomiConfig, parse_tokonomi_config,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -85,11 +85,14 @@ fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestR
     let bare = resolve_sources(&SourcesSection::default(), h);
     assert_eq!(
         bare,
-        SourcesConfig {
-            claude_projects_dirs: vec![h.join(".claude/projects")],
-            codex_sessions_dirs: vec![h.join(".codex/sessions")],
-            antigravity_dirs: vec![h.join(".gemini/antigravity-cli/conversations")],
-        }
+        SourcesConfig::from([
+            (Tool::ClaudeCode, vec![h.join(".claude/projects")]),
+            (Tool::Codex, vec![h.join(".codex/sessions")]),
+            (
+                Tool::Antigravity,
+                vec![h.join(".gemini/antigravity-cli/conversations")]
+            )
+        ])
     );
 
     for name in ["s-b", "s-a"] {
@@ -99,15 +102,12 @@ fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestR
         serde_json::from_str(r#"{"claude_code":{"enabled":true},"codex":{}}"#)?;
     let resolved = resolve_sources(&partial, h);
     assert_eq!(
-        resolved.claude_projects_dirs,
+        resolved.dirs(Tool::ClaudeCode),
         vec![h.join(".claude/projects")]
     );
+    assert_eq!(resolved.dirs(Tool::Codex), vec![h.join(".codex/sessions")]);
     assert_eq!(
-        resolved.codex_sessions_dirs,
-        vec![h.join(".codex/sessions")]
-    );
-    assert_eq!(
-        resolved.antigravity_dirs,
+        resolved.dirs(Tool::Antigravity),
         vec![
             h.join(".gemini/antigravity-cli/conversations"),
             h.join(ORCA).join("s-a/conversations"),
@@ -143,23 +143,13 @@ fn single_segment_star_expands_sorted_and_is_re_expanded_each_call() -> TestResu
     fs::create_dir_all(r.join("lit*eral"))?;
     fs::create_dir_all(r.join("litXeral"))?;
 
-    let configured = SourcesSection {
-        claude_code: ClaudeCodeSource {
-            enabled: true,
-            projects_dirs: Some(vec![r.join("x/*/logs"), r.join("lit*eral")]),
-        },
-        codex: CodexSource {
-            enabled: true,
-            sessions_dirs: Some(Vec::new()),
-        },
-        antigravity: AntigravitySource {
-            enabled: true,
-            conversations_dirs: Some(Vec::new()),
-        },
-    };
+    let configured: SourcesSection = serde_json::from_value(serde_json::json!({
+        "claude_code":{"projects_dirs":[r.join("x/*/logs"),r.join("lit*eral")]},
+        "codex":{"sessions_dirs":[]}, "antigravity":{"conversations_dirs":[]}
+    }))?;
     let first = resolve_sources(&configured, r);
     assert_eq!(
-        first.claude_projects_dirs,
+        first.dirs(Tool::ClaudeCode),
         vec![
             r.join("x/alpha/logs"),
             r.join("x/m*/logs"),
@@ -171,7 +161,7 @@ fn single_segment_star_expands_sorted_and_is_re_expanded_each_call() -> TestResu
     fs::create_dir_all(r.join("x/beta"))?;
     let second = resolve_sources(&configured, r);
     assert_eq!(
-        second.claude_projects_dirs,
+        second.dirs(Tool::ClaudeCode),
         vec![
             r.join("x/alpha/logs"),
             r.join("x/beta/logs"),
@@ -195,14 +185,14 @@ proptest! {
             fs::create_dir_all(root.path().join("p").join(name))
                 .map_err(|e| TestCaseError::fail(e.to_string()))?;
         }
-        let configured = SourcesSection {
-            claude_code: ClaudeCodeSource { enabled: false, projects_dirs: Some(Vec::new()) },
-            codex: CodexSource { enabled: true, sessions_dirs: Some(vec![root.path().join("p/*/c")]) },
-            antigravity: AntigravitySource { enabled: false, conversations_dirs: None },
-        };
+        let configured:SourcesSection = serde_json::from_value(serde_json::json!({
+            "claude_code":{"enabled":false,"projects_dirs":[]},
+            "codex":{"sessions_dirs":[root.path().join("p/*/c")]},
+            "antigravity":{"enabled":false}
+        })).map_err(|e| TestCaseError::fail(e.to_string()))?;
         let expected: Vec<PathBuf> =
             names.iter().map(|n| root.path().join("p").join(n).join("c")).collect();
-        prop_assert_eq!(resolve_sources(&configured, root.path()).codex_sessions_dirs, expected);
+        let resolved=resolve_sources(&configured, root.path()); prop_assert_eq!(resolved.dirs(Tool::Codex), expected);
     }
 }
 
@@ -218,11 +208,11 @@ fn disabled_tools_resolve_to_no_folders_even_with_dirs_listed() -> TestResult {
     ))?;
     assert_eq!(
         resolve_sources(&configured, h),
-        SourcesConfig {
-            claude_projects_dirs: Vec::new(),
-            codex_sessions_dirs: Vec::new(),
-            antigravity_dirs: vec![h.join("ag")],
-        }
+        SourcesConfig::from([
+            (Tool::ClaudeCode, Vec::new()),
+            (Tool::Codex, Vec::new()),
+            (Tool::Antigravity, vec![h.join("ag")])
+        ])
     );
     Ok(())
 }
@@ -252,7 +242,6 @@ fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_
             "server": { "url": "http://127.0.0.1:7742" },
             "logging": {
                 "traces": true,
-                "tools": ["claude_code", "codex", "antigravity"],
                 "exclude_projects": [],
                 "exclude_trace_projects": [],
                 "redaction": { "enabled": true, "extra_patterns": [] }

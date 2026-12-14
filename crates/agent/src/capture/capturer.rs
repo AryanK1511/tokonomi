@@ -72,7 +72,12 @@ impl TraceCapturer {
         project: Option<&str>,
         now_wall: Timestamp,
     ) -> Result<CaptureOutcome, TraceCaptureError> {
-        if !policy.allows_trace_capture(tool, project) {
+        use tokonomi_integrations::registry::{TraceFormat, trace_format};
+        if !matches!(
+            trace_format(tool),
+            Some(TraceFormat::ClaudeJsonl | TraceFormat::CodexJsonl)
+        ) || !policy.allows_trace_capture(tool, project)
+        {
             return Ok(CaptureOutcome::default());
         }
         let source_path = path.to_string_lossy().into_owned();
@@ -281,7 +286,7 @@ mod tests {
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open(&db)?;
         let machine = store.local_machine_id()?;
-        let mut policy = CapturePolicy::default();
+        let mut policy = tokonomi_integrations::config::default_capture();
         let capture = |store: &mut TokonomiStore, policy: &CapturePolicy| {
             TraceCapturer::new().capture_jsonl_file(
                 store,

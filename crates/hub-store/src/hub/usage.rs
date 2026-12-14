@@ -32,17 +32,21 @@ pub(super) struct HubEventRow {
     cache_read_tokens: i64,
     cache_write_5m_tokens: i64,
     cache_write_1h_tokens: i64,
+    provider: Option<String>,
+    response_hash: Option<String>,
 }
 
 pub(super) const USAGE_TABLE: &str = "usage_events";
 
 pub(super) const EVENT_COLUMNS: &str = "machine_id, event_id, tool, model, session_id, is_subagent, \
     subagent_id, project, parent_session_id, timestamp_us, day_utc, input_tokens, output_tokens, \
-    thinking_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens";
+    thinking_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, provider, response_hash";
 
 fn event_to_row(machine_id: &str, e: &UsageEvent) -> HubEventRow {
     HubEventRow {
         machine_id: machine_id.to_owned(),
+        provider: e.provider.clone(),
+        response_hash: e.response_hash.clone(),
         event_id: e.event_id.clone(),
         tool: e.tool.as_str().to_owned(),
         model: e.model.clone(),
@@ -71,6 +75,8 @@ fn row_to_hub_event(row: HubEventRow) -> Result<HubUsageEvent, HubStoreError> {
 
 pub(super) fn row_to_event(r: HubEventRow) -> Result<UsageEvent, HubStoreError> {
     Ok(UsageEvent {
+        provider: r.provider,
+        response_hash: r.response_hash,
         tool: parse_tool(&r.tool)?,
         event_id: r.event_id,
         model: r.model,
@@ -115,7 +121,7 @@ impl HubStore {
     ) -> Result<(), HubStoreError> {
         diesel::sql_query(format!(
             "INSERT INTO {} ({EVENT_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT (machine_id, event_id) DO UPDATE SET
                 tool = excluded.tool, model = excluded.model, session_id = excluded.session_id,
                 is_subagent = excluded.is_subagent, subagent_id = excluded.subagent_id,
@@ -125,7 +131,8 @@ impl HubStore {
                 thinking_tokens = excluded.thinking_tokens,
                 cache_read_tokens = excluded.cache_read_tokens,
                 cache_write_5m_tokens = excluded.cache_write_5m_tokens,
-                cache_write_1h_tokens = excluded.cache_write_1h_tokens",
+                cache_write_1h_tokens = excluded.cache_write_1h_tokens,
+                provider = excluded.provider, response_hash = excluded.response_hash",
             USAGE_TABLE
         ))
         .bind::<Text, _>(&row.machine_id)
@@ -145,6 +152,8 @@ impl HubStore {
         .bind::<BigInt, _>(row.cache_read_tokens)
         .bind::<BigInt, _>(row.cache_write_5m_tokens)
         .bind::<BigInt, _>(row.cache_write_1h_tokens)
+        .bind::<Nullable<Text>, _>(&row.provider)
+        .bind::<Nullable<Text>, _>(&row.response_hash)
         .execute(conn)?;
         Ok(())
     }
@@ -208,7 +217,7 @@ impl HubStore {
         ))
         .bind::<Nullable<BigInt>, _>(filter.since_us)
         .bind::<Nullable<BigInt>, _>(filter.until_us)
-        .bind::<Nullable<Text>, _>(filter.tool.map(|t| t.as_str()))
+        .bind::<Nullable<Text>, _>(filter.tool.as_ref().map(|t| t.as_str()))
         .bind::<Nullable<Text>, _>(filter.machine_id.as_deref())
         .bind::<Nullable<Bool>, _>(subagent)
         .load(&mut *self.conn()?)?;
@@ -254,6 +263,8 @@ mod tests {
         let dir = tempfile::TempDir::new()?;
         let hub = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
         let event = |id: &str, tool, session: &str| UsageEvent {
+            provider: None,
+            response_hash: None,
             event_id: id.to_owned(),
             tool,
             session_id: session.to_owned(),

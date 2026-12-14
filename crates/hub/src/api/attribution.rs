@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_core::pricing::{PricingConfig, price_events};
+use tokonomi_core::pricing::{PricingConfig, grouped_prices, price_events};
 use tokonomi_hub_store::{HubUsageEvent, UsageQueryFilter};
 use ts_rs::TS;
 
-use super::{bad_request, parse_optional_tool, parse_range, parse_subagent_filter, ratio_bps};
+use super::{bad_request, parse_range, parse_subagent_filter, ratio_bps};
 use crate::{HubState, error_response, store_err};
 
 pub(super) fn short_project_label(project: Option<&str>) -> String {
@@ -26,19 +26,16 @@ pub(super) fn short_project_label(project: Option<&str>) -> String {
     }
 }
 
-pub(super) fn tool_display_label(tool: Tool) -> &'static str {
-    match tool {
-        Tool::ClaudeCode => "Claude Code",
-        Tool::Codex => "OpenAI Codex",
-        Tool::Antigravity => "Antigravity",
-    }
+pub(super) fn tool_display_label(tool: Tool) -> String {
+    tokonomi_integrations::registry::builtin(tool)
+        .map_or_else(|| tool.as_str().to_owned(), |m| m.name.to_owned())
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AttributionQuery {
     by: Option<String>,
     range: Option<String>,
-    tool: Option<String>,
     machine_id: Option<String>,
     subagents: Option<String>,
 }
@@ -51,6 +48,8 @@ enum AttributionDim {
     Tool,
     Model,
     Subagent,
+    Provider,
+    Account,
     Day,
 }
 
@@ -62,9 +61,11 @@ impl AttributionDim {
             "tool" => Ok(Self::Tool),
             "model" => Ok(Self::Model),
             "subagent" => Ok(Self::Subagent),
+            "provider" => Ok(Self::Provider),
+            "account" => Ok(Self::Account),
             "day" => Ok(Self::Day),
             other => Err(format!(
-                "invalid attribution grouping `{other}`; expected machine, project, tool, model, subagent, or day"
+                "invalid attribution grouping `{other}`; expected machine, project, tool, model, provider, account, subagent, or day"
             )),
         }
     }
@@ -76,17 +77,11 @@ impl AttributionDim {
             Self::Tool => "tool",
             Self::Model => "model",
             Self::Subagent => "subagent",
+            Self::Provider => "provider",
+            Self::Account => "account",
             Self::Day => "day",
         }
     }
-}
-
-#[derive(Serialize, TS)]
-#[ts(rename = "ByToolNanodollars")]
-struct ByToolNanodollarsDto {
-    claude_code: u64,
-    codex: u64,
-    antigravity: u64,
 }
 
 #[derive(Serialize, TS)]
@@ -104,12 +99,15 @@ struct AttributionRowDto {
     #[ts(optional)]
     is_subagent: Option<bool>,
     tokens: TokenCounts,
+    #[ts(type = "number | bigint")]
     total_tokens: u64,
+    #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
     share_bps: u64,
     event_count: u64,
+    unpriced_events: u64,
     session_count: u64,
-    by_tool_nanodollars: ByToolNanodollarsDto,
+    by_tool_nanodollars: super::ByToolNanodollars,
 }
 
 #[derive(Serialize, TS)]
@@ -118,7 +116,9 @@ struct AttributionResponseDto {
     #[ts(as = "AttributionDim")]
     group_by: &'static str,
     range: &'static str,
+    #[ts(type = "number | bigint")]
     total_cost_nanodollars: u64,
+    #[ts(type = "number | bigint")]
     total_tokens: u64,
     rows: Vec<AttributionRowDto>,
 }
@@ -135,8 +135,12 @@ struct GroupAccumulator {
 
 pub(crate) async fn attribution_route(
     State(state): State<HubState>,
-    Query(query): Query<AttributionQuery>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
+    let (query, selected) = match super::report_query::<AttributionQuery>(&state, raw.as_deref()) {
+        Ok(parsed) => parsed,
+        Err(e) => return bad_request(e),
+    };
     let now_us = state.clock.now_us();
     let dim = match AttributionDim::parse(query.by.as_deref()) {
         Ok(d) => d,
@@ -144,10 +148,6 @@ pub(crate) async fn attribution_route(
     };
     let (range_label, since_us) = match parse_range(query.range.as_deref(), now_us) {
         Ok(r) => r,
-        Err(err) => return bad_request(err),
-    };
-    let tool = match parse_optional_tool(query.tool.as_deref()) {
-        Ok(t) => t,
         Err(err) => return bad_request(err),
     };
     let subagents = match parse_subagent_filter(query.subagents.as_deref()) {
@@ -161,10 +161,10 @@ pub(crate) async fn attribution_route(
         .filter(|s| !s.is_empty() && *s != "all")
         .map(str::to_owned);
 
-    let events = match state.store.query_usage_events(&UsageQueryFilter {
+    let mut events = match state.store.query_usage_events(&UsageQueryFilter {
         since_us,
         until_us: None,
-        tool,
+        tool: None,
         machine_id,
         subagents,
     }) {
@@ -172,6 +172,8 @@ pub(crate) async fn attribution_route(
         Err(err) => return error_response(&store_err(err)),
     };
 
+    events.retain(|r| selected.is_empty() || selected.contains(&r.event.tool));
+    let billing = state.with_document(|d| d.billing.clone());
     let hostnames: BTreeMap<String, String> = match state.store.list_machine_records() {
         Ok(recs) => recs
             .into_iter()
@@ -180,7 +182,7 @@ pub(crate) async fn attribution_route(
         Err(err) => return error_response(&store_err(err)),
     };
 
-    let catalog = state.price_catalog();
+    let catalog = state.configured_prices();
     let empty_cfg = PricingConfig::default();
 
     let mut groups: BTreeMap<String, GroupAccumulator> = BTreeMap::new();
@@ -196,6 +198,26 @@ pub(crate) async fn attribution_route(
         all_raw_events.push(event.clone());
 
         let (key, label, row_tool, row_machine, row_subagent) = match dim {
+            AttributionDim::Provider => {
+                let provider = event.provider.as_deref().filter(|s| !s.trim().is_empty());
+                let label = provider.unwrap_or("Unknown provider").to_owned();
+                (
+                    provider.unwrap_or_default().to_owned(),
+                    label,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            AttributionDim::Account => {
+                let id = billing.account_for(&m_id, &event);
+                let label = billing
+                    .accounts
+                    .iter()
+                    .find(|a| Some(a.id.as_str()) == id)
+                    .map_or_else(|| "Unassigned account".to_owned(), |a| a.name.clone());
+                (id.unwrap_or_default().to_owned(), label, None, None, None)
+            }
             AttributionDim::Machine => {
                 let lbl = hostnames
                     .get(&m_id)
@@ -262,6 +284,9 @@ pub(crate) async fn attribution_route(
             events: Vec::new(),
             sessions: BTreeSet::new(),
         });
+        if entry.tool != row_tool {
+            entry.tool = None;
+        }
         entry.tokens = entry.tokens.saturating_add(&event.tokens);
         entry
             .sessions
@@ -269,16 +294,29 @@ pub(crate) async fn attribution_route(
         entry.events.push(event);
     }
 
+    // Keep the historical fallback key unless it is an actual provider or account ID.
+    if matches!(dim, AttributionDim::Provider | AttributionDim::Account)
+        && !groups.contains_key("unattributed")
+        && let Some(missing) = groups.remove("")
+    {
+        groups.insert("unattributed".to_owned(), missing);
+    }
+
     let total_cost_nanodollars =
         price_events(&all_raw_events, &catalog, &empty_cfg).total_cost_nanodollars;
 
+    let priced_groups = grouped_prices(
+        groups.iter().map(|(key, acc)| (key, acc.events.as_slice())),
+        &catalog,
+        total_cost_nanodollars,
+    );
     let mut rows: Vec<AttributionRowDto> = groups
         .into_iter()
-        .map(|(key, acc)| {
-            let priced = price_events(&acc.events, &catalog, &empty_cfg);
+        .zip(priced_groups.into_values())
+        .map(|((key, acc), priced)| {
             let row_tokens = acc.tokens.total();
             let share_bps = if total_cost_nanodollars > 0 {
-                ratio_bps(priced.total_cost_nanodollars, total_cost_nanodollars)
+                ratio_bps(priced.total_nanodollars, total_cost_nanodollars)
             } else {
                 ratio_bps(row_tokens, total_tokens)
             };
@@ -290,23 +328,12 @@ pub(crate) async fn attribution_route(
                 is_subagent: acc.is_subagent,
                 tokens: acc.tokens,
                 total_tokens: row_tokens,
-                cost_nanodollars: priced.total_cost_nanodollars,
+                cost_nanodollars: priced.total_nanodollars,
                 share_bps,
+                unpriced_events: priced.unpriced_events,
                 event_count: u64::try_from(acc.events.len()).unwrap_or(u64::MAX),
                 session_count: u64::try_from(acc.sessions.len()).unwrap_or(u64::MAX),
-                by_tool_nanodollars: ByToolNanodollarsDto {
-                    claude_code: priced
-                        .cost_by_tool
-                        .get(&Tool::ClaudeCode)
-                        .copied()
-                        .unwrap_or(0),
-                    codex: priced.cost_by_tool.get(&Tool::Codex).copied().unwrap_or(0),
-                    antigravity: priced
-                        .cost_by_tool
-                        .get(&Tool::Antigravity)
-                        .copied()
-                        .unwrap_or(0),
-                },
+                by_tool_nanodollars: super::ByToolNanodollars(priced.by_tool),
             }
         })
         .collect();

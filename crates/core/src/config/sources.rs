@@ -4,72 +4,40 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Tool;
 
+use std::collections::BTreeMap;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
 pub struct SourcesSection {
-    pub claude_code: ClaudeCodeSource,
-    pub codex: CodexSource,
-    pub antigravity: AntigravitySource,
+    #[serde(flatten)]
+    pub entries: BTreeMap<Tool, SourceSettings>,
+    #[serde(skip)]
+    pub config_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceSettings {
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub directories: BTreeMap<String, Option<Vec<PathBuf>>>,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 impl SourcesSection {
-    pub fn enabled_tools(&self) -> Vec<Tool> {
-        [
-            (Tool::ClaudeCode, self.claude_code.enabled),
-            (Tool::Codex, self.codex.enabled),
-            (Tool::Antigravity, self.antigravity.enabled),
-        ]
-        .into_iter()
-        .filter_map(|(tool, enabled)| enabled.then_some(tool))
-        .collect()
+    pub fn enabled(&self, tool: Tool) -> bool {
+        self.entries.get(&tool).is_none_or(|s| s.enabled)
     }
-}
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ClaudeCodeSource {
-    pub enabled: bool,
-    pub projects_dirs: Option<Vec<PathBuf>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct CodexSource {
-    pub enabled: bool,
-    pub sessions_dirs: Option<Vec<PathBuf>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct AntigravitySource {
-    pub enabled: bool,
-    pub conversations_dirs: Option<Vec<PathBuf>>,
-}
-
-impl Default for ClaudeCodeSource {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            projects_dirs: None,
-        }
-    }
-}
-
-impl Default for CodexSource {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            sessions_dirs: None,
-        }
-    }
-}
-
-impl Default for AntigravitySource {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            conversations_dirs: None,
-        }
+    pub fn folders(&self, tool: Tool) -> Option<&[PathBuf]> {
+        self.entries
+            .get(&tool)?
+            .directories
+            .values()
+            .next()?
+            .as_deref()
     }
 }
 

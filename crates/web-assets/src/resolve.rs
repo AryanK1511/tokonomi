@@ -10,6 +10,7 @@ pub const CANONICAL_SPA_ROUTES: &[&str] = &[
     "/traces",
     "/machines",
     "/settings",
+    "/integrations",
 ];
 
 pub const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=31536000, immutable";
