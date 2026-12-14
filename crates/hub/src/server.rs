@@ -31,22 +31,47 @@ pub async fn serve_with_shutdown<F>(
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    let events = state.events.clone();
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            events.close_streams();
+        })
         .await
         .map_err(store_err)
 }
 
 pub fn serve(state: HubState) -> Result<(), HubError> {
+    run_server(state, || {}, shutdown_signal())
+}
+
+pub fn serve_with_startup(
+    state: HubState,
+    on_bound: impl FnOnce(),
+    stop_requested: impl Fn() -> bool + Send + 'static,
+) -> Result<(), HubError> {
+    run_server(state, on_bound, async move {
+        while !stop_requested() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+}
+
+fn run_server(
+    state: HubState,
+    on_bound: impl FnOnce(),
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), HubError> {
     let addr = state.bind_addr();
-    state.watch_config();
-    state.spawn_trace_indexer(TRACE_INDEX_INTERVAL);
     let runtime = tokio::runtime::Runtime::new().map_err(store_err)?;
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
             .map_err(|e| HubError::Store(format!("failed to bind {addr}: {e}")))?;
-        serve_with_shutdown(listener, state, shutdown_signal()).await
+        state.watch_config();
+        state.spawn_trace_indexer(TRACE_INDEX_INTERVAL);
+        on_bound();
+        serve_with_shutdown(listener, state, shutdown).await
     })
 }
 

@@ -81,12 +81,20 @@ impl HubStreamEvent {
 #[derive(Clone, Debug)]
 pub(crate) struct EventBroadcaster {
     tx: broadcast::Sender<HubStreamEvent>,
+    closing: tokio::sync::watch::Sender<bool>,
 }
 
 impl EventBroadcaster {
     pub(crate) fn new() -> Self {
         let (tx, _) = broadcast::channel(STREAM_BROADCAST_CAPACITY);
-        Self { tx }
+        Self {
+            tx,
+            closing: tokio::sync::watch::channel(false).0,
+        }
+    }
+
+    pub(crate) fn close_streams(&self) {
+        self.closing.send_replace(true);
     }
 
     pub(crate) fn send(&self, event: HubStreamEvent) {
@@ -122,11 +130,12 @@ pub(crate) async fn stream_route(
     State(state): State<HubState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut bcast = state.events.subscribe();
+    let mut closing = state.events.closing.subscribe();
     let clock = state.clock.clone();
     let ping_every = state.sse_ping_interval;
     let (tx, rx) = mpsc::channel(CLIENT_CHANNEL_CAPACITY);
 
-    tokio::spawn(async move {
+    let forward = async move {
         let mut ticker = tokio::time::interval(ping_every);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -150,6 +159,12 @@ pub(crate) async fn stream_route(
                     }
                 }
             }
+        }
+    };
+    tokio::spawn(async move {
+        tokio::select! {
+            () = forward => {},
+            _ = closing.wait_for(|closed| *closed) => {},
         }
     });
 

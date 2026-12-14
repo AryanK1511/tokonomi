@@ -242,16 +242,11 @@ impl FsWatchBackend for NotifyWatchBackend {
     fn recv_paths(&mut self, timeout: Duration) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         let first = self.rx.recv_timeout(timeout);
-        if let Ok(Ok(event)) = first
-            && is_relevant_event(&event.kind)
-        {
-            paths.extend(event.paths);
-        }
-        while let Ok(res) = self.rx.try_recv() {
-            if let Ok(event) = res
-                && is_relevant_event(&event.kind)
-            {
-                paths.extend(event.paths);
+        for result in first.into_iter().chain(self.rx.try_iter()) {
+            match result {
+                Ok(event) if is_relevant_event(&event.kind) => paths.extend(event.paths),
+                Ok(_) => {}
+                Err(err) => eprintln!("warning: filesystem watcher error: {err}"),
             }
         }
         paths
@@ -328,7 +323,12 @@ impl<B: FsWatchBackend, C: WatcherClock> LiveWatcher<B, C> {
             false
         });
         for dir in plan.watched {
-            if !active.contains(&dir) && self.backend.watch_recursive(&dir).is_ok() {
+            if active.contains(&dir) {
+                continue;
+            }
+            if let Err(error) = self.backend.watch_recursive(&dir) {
+                eprintln!("warning: cannot watch {}: {error}", dir.display());
+            } else {
                 active.insert(dir.clone());
                 if is_recovery {
                     report.recovered_directories.push(dir);

@@ -141,6 +141,9 @@ fn build_hub_program_args(spec: &HubServiceSpec) -> Vec<String> {
         args.push("--db".to_owned());
         args.push(db.to_string_lossy().into_owned());
     }
+    if spec.no_scan {
+        args.push("--no-scan".to_owned());
+    }
     args
 }
 

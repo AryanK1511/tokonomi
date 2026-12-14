@@ -37,7 +37,18 @@ export interface HubMachineConfigEntry {
   logging?: HubLoggingOverride;
 }
 
+export interface CapturePolicy extends Omit<HubLoggingOverride, "tools"> {
+  trace_retention_days?: number | bigint | null;
+}
+
+export interface WatcherSettings {
+  debounce_ms?: number | bigint;
+  rescan_interval_secs?: number | bigint;
+  wake_jump_threshold_secs?: number | bigint;
+}
+
 export interface HubSettings {
+  local_collection?: boolean;
   server: {
     url: string;
   };
@@ -55,6 +66,10 @@ export interface HubSettings {
 }
 
 export interface TokonomiConfig {
+  db_path?: string | null;
+  watcher?: WatcherSettings;
+  capture?: CapturePolicy;
+  sync?: { usage?: boolean; traces?: boolean };
   subscriptions: HubSubscription[];
   billing?: Billing;
   model_aliases?: Record<string, string>;
@@ -93,6 +108,24 @@ export function parseConfigJson(text: string): TokonomiConfig {
     throw new SyntaxError("Expected a settings object");
   }
   const draft = value as TokonomiConfig;
+  if (draft.hub?.local_collection !== undefined && typeof draft.hub.local_collection !== "boolean")
+    throw new SyntaxError("hub.local_collection must be a boolean");
+  const days = draft.capture?.trace_retention_days;
+  if (days != null && ((typeof days !== "number" && typeof days !== "bigint") || days <= 0))
+    throw new SyntaxError("capture.trace_retention_days must be a positive integer or null");
+  for (const section of ["watcher", "capture", "sync"] as const) {
+    const part = draft[section];
+    if (part !== undefined && (part === null || Array.isArray(part) || typeof part !== "object"))
+      throw new SyntaxError(`Expected an object for ${section}`);
+  }
+  for (const list of [
+    draft.capture?.exclude_projects,
+    draft.capture?.exclude_trace_projects,
+    draft.capture?.redaction?.extra_patterns,
+  ]) {
+    if (list !== undefined && (!Array.isArray(list) || list.some((v) => typeof v !== "string")))
+      throw new SyntaxError("Capture exclusions and redaction patterns must be lists of strings");
+  }
   if (draft.subscriptions !== undefined) {
     if (!Array.isArray(draft.subscriptions))
       throw new SyntaxError("Expected a subscriptions array");

@@ -199,6 +199,10 @@ impl HubState {
         self.config.lock().ok().and_then(|s| s.revision.clone())
     }
 
+    pub fn local_collection_enabled(&self) -> bool {
+        self.with_document(|config| config.hub.local_collection)
+    }
+
     pub fn bind_addr(&self) -> String {
         self.with_active(HubConfig::bind_addr)
     }
@@ -258,11 +262,12 @@ pub(super) async fn get_config_route(State(state): State<HubState>) -> Response 
     let Ok(config) = state.config.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let body = json!({
+    let mut body = json!({
         "config": config.active_value,
         "revision": config.revision,
         "error": config.error,
     });
+    body["config"]["hub"]["local_collection"] = Value::Bool(config.active.hub.local_collection);
     let mut response = (StatusCode::OK, Json(body)).into_response();
     if let Some(etag) = config
         .revision

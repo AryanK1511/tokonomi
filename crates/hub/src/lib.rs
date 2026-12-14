@@ -21,7 +21,7 @@ pub use enrollment::IssuedJoinToken;
 pub use error::HubError;
 pub use indexer::TRACE_INDEX_INTERVAL;
 pub use routes::router;
-pub use server::{serve, serve_with_shutdown};
+pub use server::{serve, serve_with_shutdown, serve_with_startup};
 pub use sse::HubStreamEvent;
 pub use state::HubState;
 pub use tokonomi_hub_store::{DeletionReport, IndexReport, MachineInfo, TraceDeletion};

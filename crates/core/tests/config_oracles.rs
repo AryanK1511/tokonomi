@@ -11,6 +11,7 @@ fn default_config() -> Value {
     json!({
         "subscriptions": [],
         "hub": {
+            "local_collection": true,
             "server": { "url": "http://127.0.0.1:7742" },
             "logging": {
                 "traces": true,

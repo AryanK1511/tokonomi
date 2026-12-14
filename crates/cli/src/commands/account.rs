@@ -1,4 +1,4 @@
-//! Local authorization and the Agent's independent polling loop. Behavior in spec/agent.md.
+//! Local authorization and independent account polling. Behavior in spec/agent.md.
 
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
@@ -66,12 +66,25 @@ pub(crate) fn run(args: &[String]) -> Result<String, CliError> {
     }
     connect(&mut db, &SystemVault, &doc, id, &credential()?).map_err(CliError::Args)?;
     Ok(format!(
-        "Authorized {id} on this machine. Run the Agent to refresh account data.\n"
+        "Authorized {id} on this machine. Run the Hub with local collection or the Agent to refresh account data.\n"
     ))
 }
 
-// The owner holds the sender for the lifetime of the watcher. No SQLite lock spans a request.
-pub(crate) fn worker(config: PathBuf, path: PathBuf) -> Option<Sender<()>> {
+pub(super) struct AccountWorker {
+    stop: Sender<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for AccountWorker {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+pub(super) fn worker(config: PathBuf, path: PathBuf, pinned_db: bool) -> Option<AccountWorker> {
     let (stop, rx) = mpsc::channel();
     let result = std::thread::Builder::new()
         .name("account-refresh".into())
@@ -84,7 +97,8 @@ pub(crate) fn worker(config: PathBuf, path: PathBuf) -> Option<Sender<()>> {
                 if let Some(db) = store.as_mut()
                     && db.authorized_accounts().is_ok_and(|ids| !ids.is_empty())
                     && let Ok(doc) = load_config(Some(&config), &config)
-                    && doc.db_path.clone().unwrap_or_else(default_db_path) == path
+                    // The Hub pins its active database until restart, including any --db override.
+                    && (pinned_db || doc.db_path.clone().unwrap_or_else(default_db_path) == path)
                     && let Err(e) = poll_due(
                         db,
                         &SystemVault,
@@ -103,9 +117,14 @@ pub(crate) fn worker(config: PathBuf, path: PathBuf) -> Option<Sender<()>> {
                 }
             }
         });
-    if result.is_err() {
-        eprintln!("warning: account polling unavailable");
-        return None;
+    match result {
+        Ok(handle) => Some(AccountWorker {
+            stop,
+            handle: Some(handle),
+        }),
+        Err(err) => {
+            eprintln!("warning: account polling unavailable: {err}");
+            None
+        }
     }
-    Some(stop)
 }

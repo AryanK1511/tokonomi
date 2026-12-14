@@ -9,6 +9,10 @@ use tokonomi_agent::service::{
 use tokonomi_agent::watcher::ShutdownSignal;
 use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
+use crate::cli::{CliError, next_value};
+use crate::config::{configured_db_path, default_config_path, home_dir, resolve_hub_db_path};
+use crate::pricing_cache::{CurlCatalogFetcher, PricingRefresh, default_pricing_cache_dir};
+
 pub type LocalCollectorFn = Box<dyn FnOnce(ShutdownSignal) -> Result<(), CliError> + Send>;
 
 pub fn serve_hub_with_collector(
@@ -17,13 +21,41 @@ pub fn serve_hub_with_collector(
     shutdown: ShutdownSignal,
     stderr: Arc<Mutex<dyn std::io::Write + Send>>,
 ) -> Result<(), CliError> {
-    let _ = (hub, collector, shutdown, stderr);
-    todo!("implement serve_hub_with_collector")
+    shutdown
+        .register_os_signals()
+        .map_err(|e| CliError::Args(e.to_string()))?;
+    let signal = shutdown.clone();
+    let mut worker = None;
+    let on_bound = || {
+        let Some(collect) = collector else { return };
+        let stop = shutdown.clone();
+        let errors = stderr.clone();
+        match std::thread::Builder::new()
+            .name("local-collection".into())
+            .spawn(move || {
+                if let Err(err) = collect(stop)
+                    && let Ok(mut writer) = errors.lock()
+                {
+                    let _ = writeln!(writer, "warning: local collection stopped: {err}");
+                }
+            }) {
+            Ok(handle) => worker = Some(handle),
+            Err(err) => {
+                if let Ok(mut writer) = stderr.lock() {
+                    let _ = writeln!(writer, "warning: cannot start local collection: {err}");
+                }
+            }
+        }
+    };
+    let result = tokonomi_hub::serve_with_startup(hub, on_bound, move || signal.is_triggered());
+    shutdown.trigger();
+    if let Some(handle) = worker
+        && handle.join().is_err()
+    {
+        return Err(CliError::Args("local collection thread panicked".into()));
+    }
+    result.map_err(CliError::Hub)
 }
-
-use crate::cli::{CliError, next_value};
-use crate::config::{configured_db_path, default_config_path, home_dir, resolve_hub_db_path};
-use crate::pricing_cache::{CurlCatalogFetcher, PricingRefresh, default_pricing_cache_dir};
 
 struct HubArgs {
     rest: Vec<String>,
@@ -33,7 +65,7 @@ struct HubArgs {
 
 type PathFlags = (Vec<String>, Option<PathBuf>, Option<PathBuf>);
 
-pub(super) fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
+fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
     let mut rest = Vec::new();
     let mut db = None;
     let mut config = None;
@@ -48,7 +80,7 @@ pub(super) fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
     Ok((rest, db, config))
 }
 
-pub(super) fn default_db(config: Option<&Path>) -> PathBuf {
+fn default_db(config: Option<&Path>) -> PathBuf {
     resolve_hub_db_path(
         None,
         configured_db_path(config).as_deref(),
@@ -63,18 +95,18 @@ fn resolve_hub_args(args: &[String]) -> Result<HubArgs, CliError> {
     Ok(HubArgs { rest, db, config })
 }
 
-pub(super) fn open_hub(db: &Path) -> Result<HubState, CliError> {
+fn open_hub(db: &Path) -> Result<HubState, CliError> {
     let audit: AuditWriter = Arc::new(Mutex::new(std::io::stderr()));
     Ok(HubState::open(db, Arc::new(SystemClock), audit)?)
 }
 
-pub(super) fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
+fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
     state
         .with_config(config)
         .map_err(|e| CliError::Args(format!("invalid config {}: {e}", config.display())))
 }
 
-pub(super) fn serve_with_pricing(hub: HubState) -> Result<(), CliError> {
+fn serve_with_pricing(hub: HubState, collector: Option<LocalCollectorFn>) -> Result<(), CliError> {
     let mut pricing = PricingRefresh::load(&default_pricing_cache_dir());
     hub.set_price_catalog(pricing.catalog());
     let state = hub.clone();
@@ -100,9 +132,14 @@ pub(super) fn serve_with_pricing(hub: HubState) -> Result<(), CliError> {
                 }
             }
         });
-        let result = tokonomi_hub::serve(hub);
+        let result = serve_hub_with_collector(
+            hub,
+            collector,
+            ShutdownSignal::new(),
+            Arc::new(Mutex::new(std::io::stderr())),
+        );
         drop(stop);
-        result.map_err(CliError::Hub)
+        result
     })
 }
 
@@ -114,6 +151,7 @@ pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
 pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result<String, CliError> {
     let HubArgs { rest, db, config } = resolve_hub_args(args)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let no_scan = words.contains(&"--no-scan");
     match words.as_slice() {
         ["token", "create", flags @ ..] => {
             let machine_id = match flags {
@@ -137,9 +175,14 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
                 issued.join_token, issued.join_command
             ))
         }
-        ["serve"] => {
+        ["serve"] | ["serve", "--no-scan"] => {
             let hub = load_config(open_hub(&db)?, &config)?;
-            serve_with_pricing(hub)?;
+            let collector: Option<LocalCollectorFn> = if !no_scan && hub.local_collection_enabled() {
+                Some(Box::new(move |stop| super::agent::collect_local(config, db, stop)))
+            } else {
+                None
+            };
+            serve_with_pricing(hub, collector)?;
             Ok(String::new())
         }
         ["machine", "list"] => {
@@ -193,7 +236,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
             open_hub(&db)?.revoke_machine(machine_id)?;
             Ok(format!("Revoked machine {machine_id}\n"))
         }
-        ["install-service"] => {
+        ["install-service"] | ["install-service", "--no-scan"] => {
             let platform = ServicePlatform::current().ok_or_else(|| {
                 CliError::Args(
                     "background service installation is unsupported on this platform".to_owned(),
@@ -206,7 +249,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
                 log_dir: home_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join(".local/state/tokonomi/logs"),
-                no_scan: false,
+                no_scan,
             };
             let path = installer
                 .install_hub(platform, &spec)
@@ -214,7 +257,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
             Ok(format!("Installed hub service at {}\n", path.display()))
         }
         _ => Err(CliError::Args(
-            "usage: tokonomi hub <serve | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service> [--db <path>] [--config <path>]"
+            "usage: tokonomi hub <serve [--no-scan] | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service [--no-scan]> [--db <path>] [--config <path>]"
                 .to_owned(),
         )),
     }

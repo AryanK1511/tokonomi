@@ -16,6 +16,7 @@ use tokonomi_agent::trace_source::session_id_for;
 use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
+    WatcherRunReport,
 };
 use tokonomi_core::blob::LocalFsBlobStore;
 use tokonomi_core::model::Tool;
@@ -107,16 +108,32 @@ impl AgentRunContext {
         client: Option<HubClient>,
         sleep: Box<dyn FnMut(Duration)>,
     ) -> Result<Self, CliError> {
-        let store = TokonomiStore::open(&env.db_path)?;
-        let config = LiveConfigLoader::load(env.config_path.clone())
-            .map_err(crate::config::ConfigError::from)?;
+        Self::open(
+            &env.db_path,
+            env.config_path.clone(),
+            Some(env.sources.clone()),
+            client,
+            sleep,
+        )
+    }
+
+    fn open(
+        db: &Path,
+        config_path: PathBuf,
+        sources: Option<SourcesConfig>,
+        client: Option<HubClient>,
+        sleep: Box<dyn FnMut(Duration)>,
+    ) -> Result<Self, CliError> {
+        let store = TokonomiStore::open(db)?;
+        let config =
+            LiveConfigLoader::load(config_path).map_err(crate::config::ConfigError::from)?;
         let mut attribution = ProjectAttribution::new();
         attribution.hydrate(&store)?;
         Ok(Self {
-            blobs: LocalFsBlobStore::new(env.db_path.parent().unwrap_or(Path::new("."))),
+            blobs: LocalFsBlobStore::new(db.parent().unwrap_or(Path::new("."))),
             store,
+            sources: sources.unwrap_or_else(|| agent_sources(config.active())),
             config,
-            sources: env.sources.clone(),
             client,
             syncer: EventSyncer::new(),
             trace_syncer: TraceSyncer::new(Instant::now()),
@@ -219,61 +236,40 @@ impl AgentRunContext {
     }
 
     fn capture_traces(&mut self, files: &[(Tool, PathBuf)]) {
-        let policy = &self.config.active().capture;
-        if !policy.traces {
-            return;
-        }
-        let now = Timestamp::now();
         for (tool, path) in files {
-            let Some(format) = trace_format(*tool) else {
-                continue;
-            };
-            let result = if format == TraceFormat::AntigravityDb {
-                let session_id = session_id_for(*tool, path);
-                let project = self.attribution.project(*tool, &session_id);
-                self.capturer.capture_antigravity_db(
-                    &mut self.store,
-                    &self.blobs,
-                    policy,
-                    path,
-                    project,
-                    now,
-                )
-            } else {
-                let project = self.attribution.jsonl_project(*tool, path);
-                self.capturer.capture_jsonl_file(
-                    &mut self.store,
-                    &self.blobs,
-                    policy,
-                    *tool,
-                    path,
-                    project.as_deref(),
-                    now,
-                )
-            };
-            if let Err(err) = result {
-                eprintln!(
-                    "warning: trace capture failed for {}: {err}",
-                    path.display()
-                );
-            }
+            let project = trace_project(&mut self.attribution, *tool, path);
+            capture_trace(
+                &mut self.capturer,
+                &mut self.store,
+                &self.blobs,
+                &self.config.active().capture,
+                project.as_deref(),
+                *tool,
+                path,
+            );
         }
     }
 
     fn record_local_activity(&mut self) {
         let now = Timestamp::now();
-        let _ = self.store.update_local_machine_seen(
+        if let Err(err) = self.store.update_local_machine_seen(
             &self.hostname,
             std::env::consts::OS,
             std::env::consts::ARCH,
             env!("CARGO_PKG_VERSION"),
             now.as_microsecond(),
-        );
-        let capture = self.config.active().capture.clone();
-        if let Err(err) = self
-            .capturer
-            .sweep_retention(&mut self.store, &self.blobs, &capture, now)
-        {
+        ) {
+            eprintln!("warning: cannot update local machine activity: {err}");
+        }
+    }
+
+    fn sweep_retention(&mut self) {
+        if let Err(err) = self.capturer.sweep_retention(
+            &mut self.store,
+            &self.blobs,
+            &self.config.active().capture,
+            Timestamp::now(),
+        ) {
             eprintln!("warning: trace retention sweep failed: {err}");
         }
     }
@@ -296,14 +292,76 @@ impl AgentRunContext {
             RescanReason::FsEvents(paths) => Some(paths.as_slice()),
             _ => None,
         };
-        let (stats, files) = scan_files(&mut self.store, &self.sources, changed, &mut |e| {
-            self.attribution.attribute(e)
+        let policy = &self.config.active().capture;
+        let mut unresolved = Vec::new();
+        let stats = scan_files(&mut self.store, &self.sources, changed, &mut |file| {
+            for event in file.events {
+                self.attribution.attribute(event);
+            }
+            if !policy.traces || trace_format(file.tool).is_none() {
+                return;
+            }
+            // A subagent can sort before its parent. Retry attribution after all sessions
+            // have been seen, before applying project exclusions or advancing trace cursors.
+            let Some(project) = trace_project(&mut self.attribution, file.tool, file.path) else {
+                unresolved.push((file.tool, file.path.to_owned()));
+                return;
+            };
+            capture_trace(
+                &mut self.capturer,
+                file.store,
+                &self.blobs,
+                policy,
+                Some(&project),
+                file.tool,
+                file.path,
+            );
         })?;
+        self.capture_traces(&unresolved);
         self.record_local_activity();
-        self.capture_traces(&files);
+        self.sweep_retention();
         self.sync_events();
         self.sync_traces(matches!(reason, RescanReason::Startup));
         Ok(stats.events_upserted)
+    }
+}
+
+fn trace_project(attribution: &mut ProjectAttribution, tool: Tool, path: &Path) -> Option<String> {
+    if trace_format(tool) == Some(TraceFormat::AntigravityDb) {
+        attribution
+            .project(tool, &session_id_for(tool, path))
+            .map(str::to_owned)
+    } else {
+        attribution.jsonl_project(tool, path)
+    }
+}
+
+fn capture_trace(
+    capturer: &mut TraceCapturer,
+    store: &mut TokonomiStore,
+    blobs: &LocalFsBlobStore,
+    policy: &tokonomi_core::config::CapturePolicy,
+    project: Option<&str>,
+    tool: Tool,
+    path: &Path,
+) {
+    if !policy.traces {
+        return;
+    }
+    let Some(format) = trace_format(tool) else {
+        return;
+    };
+    let now = Timestamp::now();
+    let result = if format == TraceFormat::AntigravityDb {
+        capturer.capture_antigravity_db(store, blobs, policy, path, project, now)
+    } else {
+        capturer.capture_jsonl_file(store, blobs, policy, tool, path, project, now)
+    };
+    if let Err(err) = result {
+        eprintln!(
+            "warning: trace capture failed for {}: {err}",
+            path.display()
+        );
     }
 }
 
@@ -343,25 +401,12 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         ));
     }
 
-    let backend = NotifyWatchBackend::new().map_err(|e| CliError::Args(e.to_string()))?;
-    let mut watcher = LiveWatcher::new(
-        backend,
-        SystemWatcherClock,
-        env.sources.clone(),
-        ctx.watcher_config(),
-        Duration::from_millis(50),
-    );
     let shutdown = ShutdownSignal::new();
     shutdown
         .register_os_signals()
         .map_err(|e| CliError::Args(e.to_string()))?;
-    let _account_worker = super::account::worker(env.config_path, env.db_path);
-    let report = watcher
-        .run_with_reload(&shutdown, |reason| {
-            let refreshed = ctx.handle_watch_event(reason);
-            refreshed.then(|| (ctx.sources.clone(), ctx.watcher_config()))
-        })
-        .map_err(|e| CliError::Args(e.to_string()))?;
+    let _account_worker = super::account::worker(env.config_path, env.db_path, false);
+    let report = watch(ctx, &shutdown)?;
     Ok(format!(
         "Agent stopped after {} startup, {} periodic, {} wake, {} fs scans\n",
         report.startup_scans,
@@ -369,6 +414,45 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         report.wake_jump_scans,
         report.fs_event_batches
     ))
+}
+
+#[cfg(feature = "hub")]
+pub(super) fn collect_local(
+    config: PathBuf,
+    db: PathBuf,
+    shutdown: ShutdownSignal,
+) -> Result<(), CliError> {
+    let mut ctx = AgentRunContext::open(
+        &db,
+        config.clone(),
+        None,
+        None,
+        Box::new(std::thread::sleep),
+    )?;
+    ctx.record_local_activity();
+    let _account_worker = super::account::worker(config, db, true);
+    watch(ctx, &shutdown)?;
+    Ok(())
+}
+
+fn watch(
+    mut ctx: AgentRunContext,
+    shutdown: &ShutdownSignal,
+) -> Result<WatcherRunReport, CliError> {
+    let backend = NotifyWatchBackend::new().map_err(|e| CliError::Args(e.to_string()))?;
+    let mut watcher = LiveWatcher::new(
+        backend,
+        SystemWatcherClock,
+        ctx.sources.clone(),
+        ctx.watcher_config(),
+        Duration::from_millis(50),
+    );
+    watcher
+        .run_with_reload(shutdown, |reason| {
+            let refreshed = ctx.handle_watch_event(reason);
+            refreshed.then(|| (ctx.sources.clone(), ctx.watcher_config()))
+        })
+        .map_err(|e| CliError::Args(e.to_string()))
 }
 
 fn run_agent_status(args: &[String]) -> Result<String, CliError> {

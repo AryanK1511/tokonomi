@@ -76,14 +76,14 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local`, `agent`, `account`, `pricing`, `dashboard`, or `hub`)".to_owned(),
+            "missing subcommand (expected `local`, `agent`, `account`, `pricing`, or `hub`)"
+                .to_owned(),
         ));
     };
 
     let rest = &strings[2..];
     match subcommand {
         "local" | "agent" => ensure_default_config(rest, false)?,
-        "dashboard" => ensure_default_config(rest, true)?,
         "hub" if rest.first().is_some_and(|a| a == "serve") => ensure_default_config(rest, true)?,
         _ => {}
     }
@@ -95,14 +95,12 @@ where
         "pricing" => crate::commands::pricing::run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
-        #[cfg(feature = "hub")]
-        "dashboard" => crate::commands::dashboard::run_dashboard(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|account|pricing|hub|dashboard> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  account    Connect or disconnect a Billing Account (account connect|disconnect <id> [--config <path>], key on stdin)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service`)\n  dashboard  Serve the Hub dashboard over the local Tokonomi Store (`dashboard [--db <path>] [--config <path>]`)\n"
+            "Usage: tokonomi <local|agent|account|pricing|hub> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  account    Connect or disconnect a Billing Account (account connect|disconnect <id> [--config <path>], key on stdin)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local`, `agent`, `account`, `pricing`, `dashboard`, or `hub`)"
+            "unknown subcommand `{other}` (expected `local`, `agent`, `account`, `pricing`, or `hub`)"
         ))),
     }
 }

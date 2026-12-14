@@ -12,9 +12,6 @@ local *args:
 agent *args:
     cargo run -p tokonomi-cli -- agent run "$@"
 
-dashboard *args:
-    cargo run -p tokonomi-cli -- dashboard "$@"
-
 hub *args:
     cargo run -p tokonomi-cli -- hub "$@"
 
@@ -23,12 +20,12 @@ hub-scratch:
     set -euo pipefail
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
-    cargo run -p tokonomi-cli -- hub serve --db "$scratch/tokonomi.sqlite" --config "$scratch/config.json"
+    cargo run -p tokonomi-cli -- hub serve --no-scan --db "$scratch/tokonomi.sqlite" --config "$scratch/config.json"
 
 build:
     cargo build -p tokonomi-cli
 
-build-dashboard: web-build build
+build-hub: web-build build
 
 check *args:
     cargo check --workspace "$@"

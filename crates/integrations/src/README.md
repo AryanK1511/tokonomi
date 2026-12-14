@@ -2,7 +2,7 @@
 
 ## Use an integration
 
-Run `tokonomi local` to scan on demand, or run `tokonomi agent run` to watch for changes. A local-only installation needs no enrollment or account key. Open `tokonomi dashboard` and choose **Integrations** to check the last scan, configure directories or disable collection on this machine. Changes take effect on the next Agent rescan. Disabling a source preserves its history. Only Claude Code, Codex and Antigravity have trace decoders.
+Run `tokonomi local` to scan on demand or `tokonomi hub serve` to watch for changes and serve the web UI. A local-only installation needs no enrollment or account key. In the Hub, choose **Integrations** to check the last scan, configure directories or disable collection on this machine. Changes take effect on the next scan. Disabling a source preserves its history. Only Claude Code, Codex and Antigravity have trace decoders.
 
 ### Add a JSONL tool
 

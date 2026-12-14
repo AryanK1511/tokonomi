@@ -10,9 +10,16 @@ mod attribution;
 pub(crate) use attribution::{ProjectAttribution, agent_sources, scan_into_store};
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
+pub(crate) struct ScannedFile<'a> {
+    pub store: &'a mut TokonomiStore,
+    pub tool: Tool,
+    pub path: &'a Path,
+    pub events: &'a mut [UsageEvent],
+}
+
 struct Scanner<'a> {
     store: &'a mut TokonomiStore,
-    hook: EventHook<'a>,
+    hook: &'a mut dyn FnMut(ScannedFile<'_>),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -51,7 +58,16 @@ impl Scanner<'_> {
         }
         let batch = match registry.read(tool, path, saved.as_ref()) {
             Ok(Some(batch)) => batch,
-            Ok(None) => return Ok(Some(ScanStats::default())),
+            Ok(None) => {
+                // Trace cursors can lag behind the usage cursor until a tail is ready.
+                (self.hook)(ScannedFile {
+                    store: self.store,
+                    tool,
+                    path,
+                    events: &mut [],
+                });
+                return Ok(Some(ScanStats::default()));
+            }
             Err(_) => return Ok(None),
         };
         if registry.manifest(tool).is_some() && !batch.warnings.is_empty() {
@@ -69,9 +85,12 @@ impl Scanner<'_> {
             }
         }
         let mut events = batch.events;
-        for e in &mut events {
-            (self.hook)(e);
-        }
+        (self.hook)(ScannedFile {
+            store: self.store,
+            tool,
+            path,
+            events: &mut events,
+        });
         if !events.is_empty() || saved.as_ref() != Some(&batch.cursor) {
             let mut cursor = batch.cursor;
             cursor.source_path = key;
@@ -180,7 +199,7 @@ pub fn scan_sources_with(
     sources: &SourcesConfig,
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    scan_files(store, sources, None, hook).map(|(stats, _)| stats)
+    scan_events(store, sources, None, hook)
 }
 
 pub fn scan_paths(
@@ -197,27 +216,36 @@ pub fn scan_paths_with(
     changed_paths: &[PathBuf],
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    scan_files(store, sources, Some(changed_paths), hook).map(|(stats, _)| stats)
+    scan_events(store, sources, Some(changed_paths), hook)
 }
 
-type ScanPass = (ScanStats, Vec<(Tool, PathBuf)>);
+fn scan_events(
+    store: &mut TokonomiStore,
+    sources: &SourcesConfig,
+    changed: Option<&[PathBuf]>,
+    hook: EventHook<'_>,
+) -> Result<ScanStats, StoreError> {
+    scan_files(store, sources, changed, &mut |file| {
+        for event in file.events {
+            hook(event);
+        }
+    })
+}
 
 pub(crate) fn scan_files(
     store: &mut TokonomiStore,
     sources: &SourcesConfig,
     changed: Option<&[PathBuf]>,
-    hook: EventHook<'_>,
-) -> Result<ScanPass, StoreError> {
+    hook: &mut dyn FnMut(ScannedFile<'_>),
+) -> Result<ScanStats, StoreError> {
     let Discovery { files, mut failed } = Discovery::collect(sources, changed);
     let mut sc = Scanner { store, hook };
     let mut totals = ScanStats::default();
-    let mut successful = Vec::new();
     let mut visited = BTreeSet::new();
     for (tool, path) in files {
         if let Some(stats) = sc.scan_file(&sources.registry, tool, &path)? {
             totals.merge(stats);
             visited.insert(tool);
-            successful.push((tool, path));
         } else {
             failed.insert(tool);
         }
@@ -271,7 +299,7 @@ pub(crate) fn scan_files(
         });
     }
     store.set_inventory(&store.local_machine_id()?, &inventory)?;
-    Ok((totals, successful))
+    Ok(totals)
 }
 
 #[cfg(test)]

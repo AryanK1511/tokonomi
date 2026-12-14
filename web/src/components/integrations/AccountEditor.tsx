@@ -91,7 +91,11 @@ function withValues<T extends { nanodollars: string }>(rows: T[] = []) {
   return rows.map((row) => ({ ...row, usd: decimalAmount(row.nanodollars) }));
 }
 
-function initialDraft(id: string | undefined, config: HubConfigResponse, provider?: string) {
+function initialDraft(
+  id: string | undefined,
+  config: Pick<HubConfigResponse, "config">,
+  provider?: string,
+) {
   const billing = config.config.billing;
   const original = billing?.accounts?.find((a) => a.id === id);
   const account: BillingAccount = original ?? {
@@ -116,16 +120,18 @@ function initialDraft(id: string | undefined, config: HubConfigResponse, provide
   };
 }
 
-interface EditorProps {
+type EditorProps = {
   id?: string;
   provider?: string;
   month: string;
-  snapshot: HubConfigResponse;
+  snapshot: Pick<HubConfigResponse, "config" | "etag">;
   close: () => void;
-  saved: (notice: string) => void;
-}
+} & (
+  | { saved: (notice: string) => void; apply?: never }
+  | { apply: (billing: Billing) => void; saved?: never }
+);
 
-export function AccountEditor({ id, provider, month, snapshot, close, saved }: EditorProps) {
+export function AccountEditor({ id, provider, month, snapshot, close, saved, apply }: EditorProps) {
   const catalog = useCatalog();
   const { data: machines } = useMachinesQuery();
   const [base] = useState(snapshot);
@@ -137,7 +143,7 @@ export function AccountEditor({ id, provider, month, snapshot, close, saved }: E
   const [hashing, setHashing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const change = useSaveConfigMutation({
-    onSuccess: () => saved(removing ? "Account removed" : account.name + " saved"),
+    onSuccess: () => saved?.(removing ? "Account removed" : account.name + " saved"),
     onError: (e) => setError(saveError(e)),
   });
   const integration = catalog.providers.find((p) => p.id === account.provider);
@@ -156,6 +162,7 @@ export function AccountEditor({ id, provider, month, snapshot, close, saved }: E
       billing.assignments.push(...rules);
       billing.reports.push(...entries);
     }
+    if (apply) return apply(billing);
     change.mutate({ nextConfig: { ...base.config, billing }, etag: base.etag });
   }
 
@@ -648,7 +655,7 @@ export function AccountEditor({ id, provider, month, snapshot, close, saved }: E
               type="submit"
               disabled={hashing || change.isPending || !base.etag}
             >
-              Save account
+              {apply ? "Apply to draft" : "Save account"}
             </Button>
           </div>
         )}

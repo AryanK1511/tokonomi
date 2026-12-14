@@ -17,10 +17,10 @@ Run `just` from the repo root to list the recipes.
 | --- | --- |
 | `just local --by model` | Scan your local tool logs and report usage by model. |
 | `just agent --once` | Run one collection pass. Omit `--once` to keep watching. |
-| `just dashboard` | Start the API over your local data. |
+| `just hub serve` | Start the Hub and collect local logs. Add `--no-scan` to serve existing data only. |
 | `just hub-scratch` | Start an empty Hub. Its temporary database and config are removed when it stops. |
 | `just web-install` then `just web-dev` | Install web dependencies and start Vite in a second terminal. |
-| `just build-dashboard` | Build the web UI and package it into the Rust build. |
+| `just build-hub` | Build the web UI and package it into the Rust build. |
 | `just test`, `just web-test`, `just verify` | Run the Rust tests, web tests, or Rust verification gate. |
 | `just migrate` | Apply the app's local-store migrations without scanning tool logs. |
 
@@ -85,10 +85,12 @@ In one terminal at the repository root, start the Hub with a scratch database an
 
 ```sh
 hub_dev_dir=$(mktemp -d)
-cargo run -p tokonomi-cli -- hub serve --db "$hub_dev_dir/tokonomi.sqlite" --config "$hub_dev_dir/config.json"
+cargo run -p tokonomi-cli -- hub serve --no-scan --db "$hub_dev_dir/tokonomi.sqlite" --config "$hub_dev_dir/config.json"
 ```
 
-To serve the dashboard over your own machine's data instead, run `cargo run -p tokonomi-cli -- dashboard`. It reads `~/.local/share/tokonomi/tokonomi.sqlite` and `~/.config/tokonomi/config.json`, the same store and config that `local` and `agent run` write to. A store created before the unified Tokonomi Store schema is refused; move it aside and Tokonomi creates a new one. Pass `--db` and `--config` to use other paths.
+To serve the dashboard over your own machine's data instead, run `cargo run -p tokonomi-cli -- hub serve`. The Hub watches local logs by default, so you can run it without a separate Agent. Set `hub.local_collection` to `false` in config.json or pass `--no-scan` to disable collection. For a background service, use `tokonomi hub install-service` with the same optional flag. Only a standalone Agent syncs to a remote Hub.
+
+The Hub reads `~/.local/share/tokonomi/tokonomi.sqlite` and `~/.config/tokonomi/config.json`, the same store and config that `local` and `agent run` write to. A store created before the unified Tokonomi Store schema is refused; move it aside and Tokonomi creates a new one. Pass `--db` and `--config` to use other paths.
 
 In a second terminal at the repository root, start Vite:
 

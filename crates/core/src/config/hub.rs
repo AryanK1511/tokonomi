@@ -84,7 +84,7 @@ impl Default for HubSection {
     fn default() -> Self {
         Self {
             server_url: DEFAULT_SERVER_URL.to_owned(),
-            local_collection: false,
+            local_collection: true,
             logging: CollectionPolicy::default(),
             machines: BTreeMap::new(),
         }

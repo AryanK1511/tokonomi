@@ -183,29 +183,28 @@ fn local_and_agent_warn_and_continue_when_config_cannot_be_created() -> TestResu
 // Covers: R-INIT-13
 #[test]
 fn hub_commands_exit_non_zero_when_config_cannot_be_created() -> TestResult {
-    for args in [vec!["hub", "serve"]] {
-        let home = TempDir::new()?;
-        let h = home.path();
-        fs::write(h.join(".config"), "not a directory")?;
-        let mut child = tokonomi(h)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let status = wait_for_exit(&mut child, Duration::from_secs(20))?;
-        if status.is_none() {
-            let _ = child.kill();
-        }
-        let output = child.wait_with_output()?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let status = status.ok_or_else(|| format!("{args:?} kept running: {stderr}"))?;
-        assert!(!status.success(), "{args:?} must fail");
-        assert!(
-            stderr.contains(&config_path(h).display().to_string()),
-            "{args:?} stderr must name the config path: {stderr}"
-        );
+    let args = ["hub", "serve"];
+    let home = TempDir::new()?;
+    let h = home.path();
+    fs::write(h.join(".config"), "not a directory")?;
+    let mut child = tokonomi(h)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let status = wait_for_exit(&mut child, Duration::from_secs(20))?;
+    if status.is_none() {
+        let _ = child.kill();
     }
+    let output = child.wait_with_output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = status.ok_or_else(|| format!("{args:?} kept running: {stderr}"))?;
+    assert!(!status.success(), "{args:?} must fail");
+    assert!(
+        stderr.contains(&config_path(h).display().to_string()),
+        "{args:?} stderr must name the config path: {stderr}"
+    );
     Ok(())
 }
 

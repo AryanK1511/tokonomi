@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Save,
   SlidersHorizontal,
-  Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -21,6 +20,7 @@ import {
   useConfigQuery,
   useSaveConfigMutation,
 } from "@/api/hub/config";
+import { AccountEditor } from "@/components/integrations/AccountEditor";
 import { useCatalog } from "@/components/integrations/Catalog";
 import { ToolAllowlist } from "@/components/integrations/ToolAllowlist";
 import { ModelPricing } from "@/components/integrations/ModelPricing";
@@ -38,72 +38,10 @@ import {
   TabsTrigger,
   ToolBadge,
 } from "@/components/ui/primitives";
+import { LocalSettings } from "@/components/settings/LocalSettings";
+import { StringListEditor } from "@/components/settings/StringListEditor";
+import { MachineOverride } from "@/components/settings/MachineOverride";
 import { plansForProvider } from "@/lib/plans";
-
-function StringListEditor({
-  label,
-  placeholder,
-  values,
-  onChange,
-}: {
-  label: string;
-  placeholder: string;
-  values: string[];
-  onChange: (next: string[]) => void;
-}) {
-  const [draft, setDraft] = useState("");
-
-  const addValue = () => {
-    const trimmed = draft.trim();
-    if (!trimmed || values.includes(trimmed)) return;
-    onChange([...values, trimmed]);
-    setDraft("");
-  };
-
-  return (
-    <div className="space-y-2">
-      <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
-      <div className="flex gap-2">
-        <Input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              addValue();
-            }
-          }}
-          placeholder={placeholder}
-          className="font-mono"
-        />
-        <Button type="button" variant="secondary" onClick={addValue}>
-          <Plus className="h-3.5 w-3.5" />
-          Add
-        </Button>
-      </div>
-      {values.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {values.map((item) => (
-            <span
-              key={item}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1 font-mono text-[11px]"
-            >
-              <span>{item}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${item}`}
-                onClick={() => onChange(values.filter((v) => v !== item))}
-                className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 function getProviderSubscription(
   subscriptions: HubSubscription[],
@@ -169,6 +107,7 @@ function editableConfig(raw: TokonomiConfig): TokonomiConfig {
 export function SettingsPage() {
   const catalog = useCatalog();
   const defaultTools = catalog.tools.filter((t) => t.built_in).map((t) => t.id);
+  const [account, setAccount] = useState<{ id?: string } | null>(null);
   const [activeTab, setActiveTab] = useState("structured");
   const [draft, setDraft] = useState<TokonomiConfig | null>(null);
   const [rawText, setRawText] = useState("");
@@ -187,13 +126,13 @@ export function SettingsPage() {
   useEffect(() => {
     const remote = configQuery.data;
     if (!remote) return;
-    if (!isDirty) {
+    if (!isDirty && !account) {
       setDraft(editableConfig(remote.config));
       setRawText(remote.raw_json);
       setLoadedEtag(remote.etag);
       setRawError(null);
     }
-  }, [configQuery.data, isDirty]);
+  }, [configQuery.data, isDirty, account]);
 
   const saveMutation = useSaveConfigMutation({
     onSuccess: (res) => {
@@ -214,14 +153,12 @@ export function SettingsPage() {
   });
 
   const updateDraft = (updater: (current: TokonomiConfig) => TokonomiConfig) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      const next = updater(structuredClone(prev));
-      setRawText(formatConfigJson(next));
-      setRawError(null);
-      setIsDirty(true);
-      return next;
-    });
+    if (!draft) return;
+    const next = updater(structuredClone(draft));
+    setRawText(formatConfigJson(next));
+    setRawError(null);
+    setIsDirty(true);
+    setDraft(next);
   };
 
   const updateHub = (updater: (hub: HubSettings) => HubSettings) =>
@@ -254,7 +191,7 @@ export function SettingsPage() {
       }
       return;
     }
-    if (!draft) return;
+    if (!draft || draft.capture?.trace_retention_days === 0) return;
     saveMutation.mutate({
       nextConfig: draft,
       etag: targetEtag,
@@ -325,7 +262,12 @@ export function SettingsPage() {
             <Button
               variant="default"
               size="sm"
-              disabled={saveMutation.isPending || Boolean(rawError) || !draft}
+              disabled={
+                saveMutation.isPending ||
+                Boolean(rawError) ||
+                !draft ||
+                draft.capture?.trace_retention_days === 0
+              }
               onClick={() => void handleSave()}
             >
               <Save className="h-3.5 w-3.5" />
@@ -447,6 +389,8 @@ export function SettingsPage() {
               </div>
             </Panel>
 
+            <LocalSettings config={draft} update={updateDraft} />
+
             <Panel className="p-4">
               <h2 className="text-sm font-semibold">Subscriptions & Plan Catalog</h2>
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
@@ -457,7 +401,7 @@ export function SettingsPage() {
                 className="mt-2 inline-block text-xs font-medium underline underline-offset-4"
                 to="/integrations?tab=accounts"
               >
-                Manage billing accounts and historical prices
+                View account usage and connection status
               </Link>
               <div className="mt-3.5 grid grid-cols-1 gap-3 lg:grid-cols-3">
                 {catalog.tools.map(({ id: tool, subscription_provider: provider }) => {
@@ -537,14 +481,49 @@ export function SettingsPage() {
               </div>
             </Panel>
 
+            <Panel className="space-y-3 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">Billing accounts</h2>
+                <Button size="sm" variant="secondary" onClick={() => setAccount({})}>
+                  <Plus className="h-3.5 w-3.5" /> Add account
+                </Button>
+              </div>
+              {draft.billing?.accounts?.map(({ id, name }) => (
+                <div key={id} className="flex items-center justify-between gap-2 text-xs">
+                  <span>
+                    {name} <code className="text-[var(--text-muted)]">{id}</code>
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-label={`Edit ${name}`}
+                    onClick={() => setAccount({ id })}
+                  >
+                    Edit
+                  </Button>
+                </div>
+              ))}
+              {account && (
+                <AccountEditor
+                  id={account.id}
+                  snapshot={{ config: draft, etag: loadedEtag }}
+                  month={new Date().toISOString().slice(0, 7)}
+                  close={() => setAccount(null)}
+                  apply={(billing) => {
+                    updateDraft((c) => ({ ...c, billing }));
+                    setAccount(null);
+                  }}
+                />
+              )}
+            </Panel>
+
             <ModelPricing config={draft} onChange={updateDraft} />
 
             <Panel className="space-y-4 p-4">
               <div>
                 <h2 className="text-sm font-semibold">Logging, Traces & Redaction</h2>
                 <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  Control default trace archival, enabled coding tools, project exclusions, and
-                  secret redaction rules.
+                  These defaults apply to remote Agents that send data to this Hub.
                 </p>
               </div>
 
@@ -674,7 +653,7 @@ export function SettingsPage() {
                           ...c.machines,
                           [id]: {
                             hostname: id,
-                            logging: { traces: false, exclude_trace_projects: [] },
+                            logging: { traces: false },
                           },
                         },
                       }));
@@ -694,74 +673,21 @@ export function SettingsPage() {
               ) : (
                 <div className="space-y-2">
                   {Object.entries(draft.hub.machines).map(([machineId, entry]) => (
-                    <div
+                    <MachineOverride
                       key={machineId}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
-                    >
-                      <div>
-                        <div className="font-mono font-medium">{machineId}</div>
-                        {entry.hostname && entry.hostname !== machineId && (
-                          <div className="font-mono text-[10px] text-[var(--text-muted)]">
-                            {entry.hostname}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-                          <span>Traces enabled</span>
-                          <Switch
-                            aria-label={`Traces for ${machineId}`}
-                            checked={entry.logging?.traces ?? draft.hub.logging.traces}
-                            onCheckedChange={(checked) =>
-                              updateHub((c) => ({
-                                ...c,
-                                machines: {
-                                  ...c.machines,
-                                  [machineId]: {
-                                    ...c.machines[machineId],
-                                    logging: {
-                                      ...c.machines[machineId]?.logging,
-                                      traces: checked,
-                                    },
-                                  },
-                                },
-                              }))
-                            }
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          aria-label={`Remove override ${machineId}`}
-                          onClick={() =>
-                            updateHub((c) => {
-                              const next = { ...c.machines };
-                              delete next[machineId];
-                              return { ...c, machines: next };
-                            })
-                          }
-                          className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      <ToolAllowlist
-                        machine={machineId}
-                        inherited={draft.hub.logging.tools ?? defaultTools}
-                        value={entry.logging?.tools}
-                        onChange={(tools) =>
-                          updateHub((c) => ({
-                            ...c,
-                            machines: {
-                              ...c.machines,
-                              [machineId]: {
-                                ...c.machines[machineId],
-                                logging: { ...c.machines[machineId].logging, tools },
-                              },
-                            },
-                          }))
-                        }
-                      />
-                    </div>
+                      id={machineId}
+                      entry={entry}
+                      defaults={draft.hub.logging}
+                      defaultTools={defaultTools}
+                      change={(next) =>
+                        updateHub((hub) => {
+                          const machines = { ...hub.machines };
+                          if (next) machines[machineId] = next;
+                          else delete machines[machineId];
+                          return { ...hub, machines };
+                        })
+                      }
+                    />
                   ))}
                 </div>
               )}

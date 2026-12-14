@@ -68,6 +68,7 @@ const DEFAULT_TOKONOMI_CONFIG_JSON: &str = r#"{
     "traces": true
   },
   "hub": {
+    "local_collection": true,
     "server": { "url": "http://127.0.0.1:7742" },
     "logging": {
       "traces": true,
@@ -85,6 +86,8 @@ const DEFAULT_TOKONOMI_CONFIG_JSON: &str = r#"{
 struct RawHubSection {
     #[serde(default)]
     server: RawServer,
+    #[serde(default, deserialize_with = "parse_local_collection")]
+    local_collection: Option<bool>,
     #[serde(default)]
     logging: CollectionPolicy,
     #[serde(default)]
@@ -114,6 +117,14 @@ struct RawTokonomiConfig {
     sync: SyncPolicy,
     #[serde(default)]
     hub: RawHubSection,
+}
+
+fn parse_local_collection<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(de)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("hub.local_collection must be a boolean"))
 }
 
 pub fn default_tokonomi_config_json() -> String {
@@ -166,7 +177,7 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
         sync: raw.sync,
         hub: HubSection {
             server_url: raw.hub.server.url,
-            local_collection: false,
+            local_collection: raw.hub.local_collection.unwrap_or(true),
             logging: raw.hub.logging,
             machines: raw.hub.machines,
         },
