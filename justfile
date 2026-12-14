@@ -20,14 +20,6 @@ agent *args:
 hub *args:
     cargo run -p tokonomi-cli -- hub "$@"
 
-# Run an empty Hub with a temporary config and database, without scanning local logs.
-hub-scratch: web-build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    scratch=$(mktemp -d)
-    trap 'rm -rf -- "$scratch"' EXIT
-    cargo run -p tokonomi-cli -- hub serve --no-scan --db "$scratch/tokonomi.sqlite" --config "$scratch/config.json"
-
 build:
     cargo build -p tokonomi-cli
 

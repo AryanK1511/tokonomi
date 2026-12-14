@@ -8,7 +8,7 @@ Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0
 
 From the repository root, run `just dev`. Once Cargo starts the Hub, open [http://127.0.0.1:7742](http://127.0.0.1:7742). Press `Ctrl+C` to stop it.
 
-This installs web dependencies, builds the UI, and starts `tokonomi hub serve`. The Hub scans and watches local logs by default, including trace capture. You don't need a separate Agent on this machine. Use `just dev --no-scan` to serve existing data without collecting more, or `just hub-scratch` to try the UI with an empty temporary store.
+This installs web dependencies, builds the UI, and starts `tokonomi hub serve`. The Hub scans your local logs on startup and watches for changes. It saves usage and traces in your regular Tokonomi Store and Trace Archive across restarts. You don't need a separate Agent on this machine.
 
 ### Edit and reload
 
@@ -27,7 +27,6 @@ Run `just` from the repo root to list the recipes.
 | `just local --by model` | Scan your local tool logs and report usage by model. |
 | `just agent --once` | Run one collection pass. Omit `--once` to keep watching. |
 | `just hub serve` | Start the Hub and collect local logs. Add `--no-scan` to serve existing data only. |
-| `just hub-scratch` | Start an empty Hub. Its temporary database and config are removed when it stops. |
 | `just web-dev` | Start Vite with live reload in a second terminal. |
 | `just build-hub` | Build the web UI and package it into the Rust build. |
 | `just test`, `just web-test`, `just verify` | Run the Rust tests, web tests, or Rust verification gate. |
