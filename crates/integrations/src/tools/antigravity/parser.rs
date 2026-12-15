@@ -242,6 +242,9 @@ pub fn parse_gen_metadata_blob(
 
     let event = UsageEvent {
         provider: None,
+        billing_method: None,
+        plan: None,
+        actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(Tool::Antigravity, &session_id, &native_key),
         tool: Tool::Antigravity,

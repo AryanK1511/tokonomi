@@ -197,6 +197,9 @@ impl CustomManifest {
             session_id: session_id.to_owned(),
             model: metadata("model")?.to_owned(),
             provider: metadata("provider").map(str::to_owned),
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: Some(sha256_hex(key.as_bytes())),
             project: string("project")
                 .filter(|p| !tokonomi_core::redact::contains_secret(p))

@@ -76,6 +76,9 @@ fn row_to_hub_event(row: HubEventRow) -> Result<HubUsageEvent, HubStoreError> {
 pub(super) fn row_to_event(r: HubEventRow) -> Result<UsageEvent, HubStoreError> {
     Ok(UsageEvent {
         provider: r.provider,
+        billing_method: None,
+        plan: None,
+        actual_spend_nanodollars: None,
         response_hash: r.response_hash,
         tool: parse_tool(&r.tool)?,
         event_id: r.event_id,
@@ -264,6 +267,9 @@ mod tests {
         let hub = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
         let event = |id: &str, tool, session: &str| UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             event_id: id.to_owned(),
             tool,

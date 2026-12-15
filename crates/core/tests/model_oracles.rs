@@ -107,6 +107,9 @@ proptest! {
         let id = compute_event_id(Tool::ClaudeCode, "sess", "key");
         let e1 = UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             event_id: id.clone(),
             tool: Tool::ClaudeCode,
@@ -121,6 +124,9 @@ proptest! {
         };
         let e2 = UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             event_id: id,
             tool: Tool::ClaudeCode,
@@ -165,6 +171,9 @@ fn normalize_event_discards_all_zero_tokens_and_keeps_nonzero()
         .ok_or("invalid ts")?;
     let zero_event = UsageEvent {
         provider: None,
+        billing_method: None,
+        plan: None,
+        actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(Tool::Codex, "s", "k"),
         tool: Tool::Codex,
@@ -194,6 +203,9 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         .ok_or("invalid ts")?;
     let event = UsageEvent {
         provider: None,
+        billing_method: None,
+        plan: None,
+        actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(Tool::ClaudeCode, "s1", "k1"),
         tool: Tool::ClaudeCode,

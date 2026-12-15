@@ -205,12 +205,25 @@ impl SubagentFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingMethod {
+    Api,
+    Subscription,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UsageEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_method: Option<BillingMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_spend_nanodollars: Option<u64>,
     pub event_id: String,
     pub tool: Tool,
     pub model: String,
@@ -309,7 +322,17 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         (None, None) => None,
     };
 
+    let (latest, earlier) = if incoming_is_newer {
+        (incoming, existing)
+    } else {
+        (existing, incoming)
+    };
     UsageEvent {
+        billing_method: latest.billing_method.or(earlier.billing_method),
+        plan: pick_optional(&existing.plan, &incoming.plan, incoming_is_newer),
+        actual_spend_nanodollars: latest
+            .actual_spend_nanodollars
+            .or(earlier.actual_spend_nanodollars),
         provider: pick_optional(&existing.provider, &incoming.provider, incoming_is_newer),
         response_hash: pick_optional(
             &existing.response_hash,

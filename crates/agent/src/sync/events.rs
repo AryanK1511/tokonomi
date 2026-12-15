@@ -411,6 +411,9 @@ mod tests {
     fn event(key: &str) -> UsageEvent {
         UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             event_id: key.to_owned(),
             tool: Tool::ClaudeCode,
@@ -619,6 +622,9 @@ mod tests {
                 event("a"),
                 UsageEvent {
                     provider: None,
+                    billing_method: None,
+                    plan: None,
+                    actual_spend_nanodollars: None,
                     response_hash: None,
                     tool: Tool::Codex,
                     ..event("b")
@@ -674,6 +680,9 @@ mod tests {
             .collect();
         events.push(UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             tool: Tool::Codex,
             ..event("z")
@@ -715,6 +724,9 @@ mod tests {
         let events: Vec<_> = (0..2 * MAX_INGEST_BATCH + 2)
             .map(|i| UsageEvent {
                 provider: None,
+                billing_method: None,
+                plan: None,
+                actual_spend_nanodollars: None,
                 response_hash: None,
                 tool: if i % 2 == 0 {
                     Tool::ClaudeCode

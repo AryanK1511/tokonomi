@@ -209,6 +209,9 @@ pub fn parse_claude_tail(
 
         let event = UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: message
                 .id
                 .as_deref()

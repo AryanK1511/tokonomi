@@ -22,6 +22,9 @@ fn row_to_event(row: &Row<'_>) -> rusqlite::Result<(String, UsageEvent)> {
         row.get(0)?,
         UsageEvent {
             provider: row.get(16)?,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: row.get(17)?,
             event_id: row.get(1)?,
             tool: parse_tool(&row.get::<_, String>(2)?)?,
@@ -296,6 +299,9 @@ mod tests {
         let mut store = TokonomiStore::open_in_memory()?;
         let sent = ["a", "b", "changed", "synced"].map(|id| UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             event_id: id.to_owned(),
             tool: Tool::Codex,

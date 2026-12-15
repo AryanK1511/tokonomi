@@ -240,6 +240,9 @@ pub fn parse_codex_bytes(
 
                 let event = UsageEvent {
                     provider: checkpoint.provider.clone(),
+                    billing_method: None,
+                    plan: None,
+                    actual_spend_nanodollars: None,
                     response_hash: None,
                     event_id: compute_event_id(Tool::Codex, &session_id, &format!("seq:{seq}")),
                     tool: Tool::Codex,

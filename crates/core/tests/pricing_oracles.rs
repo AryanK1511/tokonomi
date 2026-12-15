@@ -18,6 +18,9 @@ fn ts(secs: i64) -> Timestamp {
 fn make_event(tool: Tool, model: &str, key: &str, tokens: TokenCounts) -> UsageEvent {
     UsageEvent {
         provider: None,
+        billing_method: None,
+        plan: None,
+        actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(tool, "sess-1", key),
         tool,

@@ -213,6 +213,9 @@ mod tests {
     fn event_with_model(model: &str) -> UsageEvent {
         UsageEvent {
             provider: None,
+            billing_method: None,
+            plan: None,
+            actual_spend_nanodollars: None,
             response_hash: None,
             event_id: String::new(),
             tool: Tool::ClaudeCode,

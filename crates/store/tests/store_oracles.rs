@@ -21,6 +21,9 @@ fn make_event(
         .ok_or("invalid timestamp")?;
     Ok(UsageEvent {
         provider: None,
+        billing_method: None,
+        plan: None,
+        actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(tool, session_id, native_key),
         tool,
