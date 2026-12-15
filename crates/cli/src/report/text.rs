@@ -5,25 +5,45 @@ use tokonomi_core::pricing::format_usd_from_nanodollars;
 
 use crate::report::breakdown::LocalJsonReport;
 
-fn format_roi_bps(roi_bps: Option<u64>) -> String {
-    match roi_bps {
-        Some(bps) => {
-            let whole = bps / 10_000;
-            let hundredths = (bps % 10_000) / 100;
-            format!("{whole}.{hundredths:02}x")
-        }
+fn format_money(amount: Option<u128>) -> String {
+    match amount {
+        Some(n @ 1..10_000_000) => format!("$0.{n:09}").trim_end_matches('0').to_owned(),
+        Some(n) => format_usd_from_nanodollars(n),
         None => "n/a".to_owned(),
     }
 }
 
+fn api_value(nanodollars: u64, unpriced: u64, events: u64) -> String {
+    if unpriced > 0 && unpriced == events {
+        return "n/a".to_owned();
+    }
+    let mut value = format_money(Some(nanodollars.into()));
+    if unpriced > 0 {
+        value.push_str(" (partial)");
+    }
+    value
+}
+
+fn plural(count: u64) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+fn format_roi_bps(roi_bps: Option<u64>) -> String {
+    let Some(bps) = roi_bps else {
+        return "n/a".to_owned();
+    };
+    // The dashboard rounds exact half-hundredths to the nearest even digit.
+    let mut hundredths = bps / 100;
+    let remainder = bps % 100;
+    if remainder > 50 || (remainder == 50 && hundredths % 2 == 1) {
+        hundredths += 1;
+    }
+    format!("{}.{:02}×", hundredths / 100, hundredths % 100)
+}
+
 fn subscription_line(totals: &SubscriptionTotals, included: bool) -> String {
-    let price = totals
-        .effective_cost_nanodollars
-        .map_or_else(|| "n/a".to_owned(), format_usd_from_nanodollars);
-    let value = totals.api_value_nanodollars.map_or_else(
-        || "n/a".to_owned(),
-        |n| format_usd_from_nanodollars(n.into()),
-    );
+    let price = format_money(totals.effective_cost_nanodollars);
+    let value = format_money(totals.api_value_nanodollars.map(u128::from));
     let ratio = if included {
         format!("ROI {}", format_roi_bps(totals.roi_bps))
     } else {
@@ -37,45 +57,55 @@ pub(crate) fn render_text_report(report: &LocalJsonReport) -> String {
     let _ = writeln!(out, "Tokonomi Local Summary");
     let _ = writeln!(
         out,
-        "{} tokens ({} events) | API-equivalent value {}",
-        report.total_token_count, report.total_events, report.total_cost_usd,
+        "{} token{} ({} event{}) | API-equivalent value {}",
+        report.total_token_count,
+        plural(report.total_token_count),
+        report.total_events,
+        plural(report.total_events),
+        api_value(
+            report.cost_nanodollars,
+            report.unpriced_events,
+            report.total_events
+        ),
     );
     let _ = writeln!(
         out,
         "Actual spend {} | Estimated API spend {}",
-        report.actual_spend_usd.as_deref().unwrap_or("n/a"),
-        report.estimated_api_spend_usd.as_deref().unwrap_or("n/a"),
+        format_money(report.spend.actual_spend_nanodollars),
+        format_money(report.spend.estimated_api_spend_nanodollars.map(u128::from)),
     );
     let _ = writeln!(out);
 
     for row in &report.breakdowns {
         let _ = writeln!(
             out,
-            "{}  {} tokens (in={} out={} think={} cache_read={} cache_w5m={} cache_w1h={}) | API-equivalent value {}",
+            "{}  {} token{} (in={} out={} think={} cache_read={} cache_w5m={} cache_w1h={}) | API-equivalent value {}",
             row.key,
             row.total_tokens,
+            plural(row.total_tokens),
             row.tokens.input_tokens,
             row.tokens.output_tokens,
             row.tokens.thinking_tokens,
             row.tokens.cache_read_tokens,
             row.tokens.cache_write_5m_tokens,
             row.tokens.cache_write_1h_tokens,
-            row.cost_usd,
+            api_value(row.cost_nanodollars, row.unpriced_events, row.event_count),
         );
     }
 
     for (model, count) in &report.auto_review_estimates {
-        let unit = if *count == 1 { "event" } else { "events" };
         let _ = writeln!(
             out,
-            "Estimated API-equivalent value for {count} codex-auto-review {unit} using {model} rates."
+            "Estimated API-equivalent value for {count} codex-auto-review event{} using {model} rates.",
+            plural(*count),
         );
     }
     if !report.unpriced_models.is_empty() {
         let _ = writeln!(
             out,
-            "{} unpriced events for models {}",
+            "{} unpriced event{} for {}",
             report.unpriced_events,
+            plural(report.unpriced_events),
             report.unpriced_models.join(", ")
         );
     }
