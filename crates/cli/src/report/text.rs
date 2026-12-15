@@ -1,6 +1,5 @@
 use std::fmt::Write as _;
 
-use tokonomi_core::billing::SubscriptionTotals;
 use tokonomi_core::pricing::format_usd_from_nanodollars;
 
 use crate::report::breakdown::LocalJsonReport;
@@ -13,43 +12,16 @@ fn format_money(amount: Option<u128>) -> String {
     }
 }
 
-fn api_value(nanodollars: u64, unpriced: u64, events: u64) -> String {
-    if unpriced > 0 && unpriced == events {
-        return "n/a".to_owned();
+fn api_value(nanodollars: u64, status: &str) -> String {
+    match status {
+        "unavailable" => "n/a".into(),
+        "partial" => format!("{} (partial)", format_money(Some(nanodollars.into()))),
+        _ => format_money(Some(nanodollars.into())),
     }
-    let mut value = format_money(Some(nanodollars.into()));
-    if unpriced > 0 {
-        value.push_str(" (partial)");
-    }
-    value
 }
 
 fn plural(count: u64) -> &'static str {
     if count == 1 { "" } else { "s" }
-}
-
-fn format_roi_bps(roi_bps: Option<u64>) -> String {
-    let Some(bps) = roi_bps else {
-        return "n/a".to_owned();
-    };
-    // The dashboard rounds exact half-hundredths to the nearest even digit.
-    let mut hundredths = bps / 100;
-    let remainder = bps % 100;
-    if remainder > 50 || (remainder == 50 && hundredths % 2 == 1) {
-        hundredths += 1;
-    }
-    format!("{}.{:02}×", hundredths / 100, hundredths % 100)
-}
-
-fn subscription_line(totals: &SubscriptionTotals, included: bool) -> String {
-    let price = format_money(totals.effective_cost_nanodollars);
-    let value = format_money(totals.api_value_nanodollars.map(u128::from));
-    let ratio = if included {
-        format!("ROI {}", format_roi_bps(totals.roi_bps))
-    } else {
-        "Excluded from ROI".to_owned()
-    };
-    format!("Effective cost {price} | API-equivalent value {value} | {ratio}")
 }
 
 pub(crate) fn render_text_report(report: &LocalJsonReport) -> String {
@@ -62,18 +34,14 @@ pub(crate) fn render_text_report(report: &LocalJsonReport) -> String {
         plural(report.total_token_count),
         report.total_events,
         plural(report.total_events),
-        api_value(
-            report.cost_nanodollars,
-            report.unpriced_events,
-            report.total_events
-        ),
+        api_value(report.cost_nanodollars, &report.pricing_status),
     );
-    let _ = writeln!(
-        out,
-        "Actual spend {} | Estimated API spend {}",
-        format_money(report.spend.actual_spend_nanodollars),
-        format_money(report.spend.estimated_api_spend_nanodollars.map(u128::from)),
-    );
+    for tool in &report.unresolved_repairs {
+        let _ = writeln!(out, "{} history repair pending", tool.as_str());
+    }
+    if let Some(amount) = report.actual_spend_nanodollars {
+        let _ = writeln!(out, "Reported charges {}", format_money(Some(amount)));
+    }
     let _ = writeln!(out);
 
     for row in &report.breakdowns {
@@ -89,10 +57,13 @@ pub(crate) fn render_text_report(report: &LocalJsonReport) -> String {
             row.tokens.cache_read_tokens,
             row.tokens.cache_write_5m_tokens,
             row.tokens.cache_write_1h_tokens,
-            api_value(row.cost_nanodollars, row.unpriced_events, row.event_count),
+            api_value(row.cost_nanodollars, &row.pricing_status),
         );
     }
 
+    for (bucket, n) in &report.missing_tokens {
+        let _ = writeln!(out, "Missing rate for {n} {bucket}");
+    }
     for (model, count) in &report.auto_review_estimates {
         let _ = writeln!(
             out,
@@ -110,34 +81,11 @@ pub(crate) fn render_text_report(report: &LocalJsonReport) -> String {
         );
     }
 
-    let _ = writeln!(
-        out,
-        "\nSubscriptions for {} ({}){}",
-        report.month,
-        report.time_zone,
-        if report.is_current_month {
-            " to date"
-        } else {
-            ""
-        },
-    );
-    for plan in &report.subscriptions {
-        let _ = writeln!(
-            out,
-            "{} ({}/{})  {}",
-            plan.id,
-            plan.provider,
-            plan.plan,
-            subscription_line(&plan.totals, plan.include_in_roi),
-        );
-    }
-    let _ = writeln!(out, "Overall  {}", subscription_line(&report.overall, true));
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::format_roi_bps;
     use crate::cli::run_cli_with_fetcher;
     use crate::pricing_cache::{CatalogFetcher, FetchOutcome};
     use serde_json::{Value, json};
@@ -175,7 +123,7 @@ mod tests {
         for (model, charge) in [("missing", Some(1)), ("free", None), ("tiny", None)] {
             log.push_str(&json!({
                 "type":"assistant","timestamp":"2026-01-03T10:00:00Z","sessionId":"s","requestId":model,
-                "message":{"id":model,"role":"assistant","model":model,"billing_method":"api",
+                "message":{"id":model,"role":"assistant","model":model,
                     "actual_spend_nanodollars":charge,"usage":{"input_tokens":1,"output_tokens":0}}
             }).to_string());
             log.push('\n');
@@ -214,7 +162,7 @@ mod tests {
             2,
             "{grouped}"
         );
-        assert!(grouped.contains("Actual spend $0.000000001 | Estimated API spend $0.000000001"));
+        assert!(grouped.contains("Reported charges $0.000000001"));
         let by_model = run(&["--by", "model"])?;
         for (model, amount) in [
             ("missing", "n/a"),
@@ -236,13 +184,4 @@ mod tests {
     }
 
     // Covers: R-CLI-1 R-BILL-3 R-PR-4
-    #[test]
-    fn roi_rounds_to_even_like_the_dashboard_without_overflow() {
-        assert_eq!(format_roi_bps(None), "n/a");
-        assert_eq!(format_roi_bps(Some(0)), "0.00×");
-        assert_eq!(format_roi_bps(Some(12_250)), "1.22×");
-        assert_eq!(format_roi_bps(Some(12_350)), "1.24×");
-        assert_eq!(format_roi_bps(Some(19_999)), "2.00×");
-        assert_eq!(format_roi_bps(Some(u64::MAX)), "1844674407370955.16×");
-    }
 }

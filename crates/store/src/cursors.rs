@@ -193,6 +193,39 @@ impl TokonomiStore {
         ))
     }
 
+    /// Find captures made before path-independent checkpoints existed. The caller
+    /// checks the first archived record before adopting a cursor from another path.
+    pub fn prior_trace_sources(
+        &self,
+        tool: Tool,
+        session: &str,
+    ) -> Result<Vec<(TraceCursor, String)>, StoreError> {
+        use crate::schema::trace_chunks as chunks;
+        let mut conn = self.conn()?;
+        let headers = chunks::table
+            .filter(chunks::machine_id.eq(&self.local_machine_id))
+            .filter(chunks::tool.eq(tool.as_str()))
+            .filter(chunks::session_id.eq(session))
+            .filter(chunks::seq.eq(0))
+            .select((chunks::source_hash, chunks::blob_key))
+            .load::<(String, String)>(&mut *conn)?;
+        let mut results = Vec::new();
+        for (hash, key) in headers {
+            let path = trace_cursors::table
+                .filter(trace_cursors::source_hash.eq(hash))
+                .filter(trace_cursors::source_path.not_like("trace-history:%"))
+                .select(trace_cursors::source_path)
+                .first::<String>(&mut *conn)
+                .optional()?;
+            if let Some(path) = path
+                && let Some(cursor) = read_trace_cursor(&mut conn, &path)?
+            {
+                results.push((cursor, key));
+            }
+        }
+        Ok(results)
+    }
+
     pub fn get_trace_cursor(&self, source_path: &str) -> Result<Option<TraceCursor>, StoreError> {
         Ok(read_trace_cursor(&mut *self.conn()?, source_path)?)
     }

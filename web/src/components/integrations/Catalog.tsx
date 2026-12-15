@@ -23,7 +23,6 @@ export function catalogFrom(data?: IntegrationsResponse) {
   return {
     integrations,
     tools: integrations.filter((item) => item.capabilities.includes("usage")),
-    plans: data?.plans ?? [],
     local: data?.local_machine_id,
     byId,
     meta(id: string, machine?: string) {
@@ -61,7 +60,6 @@ export function matchesSearch(item: Integration, search: string) {
   return [
     item.id,
     item.name,
-    item.subscription_provider ?? "",
     ...item.capabilities,
     ...item.machines.map((m) => m.name ?? ""),
   ]

@@ -4,88 +4,52 @@ use super::rates::{ModelRates, RateCard, TierMode};
 
 pub const LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
 
-fn rates_picodollars(tokens: &TokenCounts, rates: &ModelRates) -> u128 {
-    u128::from(tokens.input_tokens)
-        .saturating_mul(u128::from(rates.input_micro_per_mtok))
-        .saturating_add(
-            u128::from(tokens.output_tokens)
-                .saturating_mul(u128::from(rates.output_micro_per_mtok)),
-        )
-        .saturating_add(
-            u128::from(tokens.thinking_tokens)
-                .saturating_mul(u128::from(rates.thinking_micro_per_mtok)),
-        )
-        .saturating_add(
-            u128::from(tokens.cache_read_tokens)
-                .saturating_mul(u128::from(rates.cache_read_micro_per_mtok)),
-        )
-        .saturating_add(
-            u128::from(tokens.cache_write_5m_tokens)
-                .saturating_mul(u128::from(rates.cache_write_5m_micro_per_mtok)),
-        )
-        .saturating_add(
-            u128::from(tokens.cache_write_1h_tokens)
-                .saturating_mul(u128::from(rates.cache_write_1h_micro_per_mtok)),
-        )
+pub(super) const BUCKETS: [&str; 6] = [
+    "input_tokens",
+    "output_tokens",
+    "thinking_tokens",
+    "cache_read_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
+];
+
+pub(super) fn counts(t: &TokenCounts) -> [u64; 6] {
+    [
+        t.input_tokens,
+        t.output_tokens,
+        t.thinking_tokens,
+        t.cache_read_tokens,
+        t.cache_write_5m_tokens,
+        t.cache_write_1h_tokens,
+    ]
 }
 
-pub(super) fn event_picodollars(tokens: &TokenCounts, card: &RateCard) -> u128 {
-    let Some(high) = card.above_200k else {
-        return rates_picodollars(tokens, &card.base);
+pub(super) fn tiers(t: &TokenCounts, card: &RateCard) -> [(&'static str, [u64; 6], ModelRates); 2] {
+    let all = counts(t);
+    let prompt = [all[0], all[3], all[4], all[5]]
+        .into_iter()
+        .fold(0u64, u64::saturating_add);
+    let upper = match (card.above_200k, card.tier_mode) {
+        (Some(_), TierMode::Marginal) => {
+            all.map(|n| n.saturating_sub(LONG_CONTEXT_THRESHOLD_TOKENS))
+        }
+        (Some(_), TierMode::WholeRequest) if prompt > LONG_CONTEXT_THRESHOLD_TOKENS => all,
+        _ => [0; 6],
     };
-    match card.tier_mode {
-        TierMode::WholeRequest => {
-            let prompt_tokens = tokens
-                .input_tokens
-                .saturating_add(tokens.cache_read_tokens)
-                .saturating_add(tokens.cache_write_5m_tokens)
-                .saturating_add(tokens.cache_write_1h_tokens);
-            if prompt_tokens > LONG_CONTEXT_THRESHOLD_TOKENS {
-                rates_picodollars(tokens, &high)
-            } else {
-                rates_picodollars(tokens, &card.base)
-            }
-        }
-        TierMode::Marginal => {
-            let split = |n: u64, base_r: u64, high_r: u64| -> u128 {
-                let lo = n.min(LONG_CONTEXT_THRESHOLD_TOKENS);
-                let hi = n.saturating_sub(LONG_CONTEXT_THRESHOLD_TOKENS);
-                u128::from(lo)
-                    .saturating_mul(u128::from(base_r))
-                    .saturating_add(u128::from(hi).saturating_mul(u128::from(high_r)))
-            };
-            split(
-                tokens.input_tokens,
-                card.base.input_micro_per_mtok,
-                high.input_micro_per_mtok,
-            )
-            .saturating_add(split(
-                tokens.output_tokens,
-                card.base.output_micro_per_mtok,
-                high.output_micro_per_mtok,
-            ))
-            .saturating_add(split(
-                tokens.thinking_tokens,
-                card.base.thinking_micro_per_mtok,
-                high.thinking_micro_per_mtok,
-            ))
-            .saturating_add(split(
-                tokens.cache_read_tokens,
-                card.base.cache_read_micro_per_mtok,
-                high.cache_read_micro_per_mtok,
-            ))
-            .saturating_add(split(
-                tokens.cache_write_5m_tokens,
-                card.base.cache_write_5m_micro_per_mtok,
-                high.cache_write_5m_micro_per_mtok,
-            ))
-            .saturating_add(split(
-                tokens.cache_write_1h_tokens,
-                card.base.cache_write_1h_micro_per_mtok,
-                high.cache_write_1h_micro_per_mtok,
-            ))
-        }
-    }
+    let base = std::array::from_fn(|i| all[i] - upper[i]);
+    [
+        ("base", base, card.base),
+        ("above_200k", upper, card.above_200k.unwrap_or_default()),
+    ]
+}
+
+fn rates_picodollars(tokens: &TokenCounts, rates: &ModelRates) -> u128 {
+    counts(tokens)
+        .into_iter()
+        .zip(rates.values())
+        .filter(|(_, price)| *price != super::rates::MISSING)
+        .map(|(n, price)| u128::from(n) * u128::from(price))
+        .fold(0, u128::saturating_add)
 }
 
 pub(crate) fn round_picodollars_to_nanodollars(picodollars: u128) -> u64 {

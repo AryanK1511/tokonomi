@@ -13,9 +13,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
         "AppData/Roaming/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
     ],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("ui_messages.json"),
+    accepts: |p, _| p.ends_with("ui_messages.json"),
     read: |t, p, s| crate::sources::vscode::tasks(t, p, s, true),
 };

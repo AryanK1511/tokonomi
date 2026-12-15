@@ -1,6 +1,7 @@
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{BufRead, BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
+use tokonomi_integrations::history;
 
 use jiff::{SignedDuration, Timestamp};
 use thiserror::Error;
@@ -41,6 +42,57 @@ struct CaptureSource<'a> {
     session_id: String,
     project: Option<&'a str>,
     saved: Option<TraceCursor>,
+    stream_key: String,
+    stream: Option<TraceCursor>,
+    previous: Option<TraceCursor>,
+}
+
+impl<'a> CaptureSource<'a> {
+    fn load(
+        store: &TokonomiStore,
+        tool: Tool,
+        path: &Path,
+        project: Option<&'a str>,
+        saved: Option<TraceCursor>,
+        first: &[u8],
+        blobs: &dyn ChunkBlobStore,
+    ) -> Result<Self, StoreError> {
+        let session_id = session_id_for(tool, path);
+        // File names change during rotation. The first record separates independent
+        // streams in the same session. Offsets preserve repeated identical turns.
+        let id = tokonomi_core::model::compute_event_id(
+            tool,
+            &session_id,
+            &tokonomi_core::model::sha256_hex(first),
+        );
+        let stream_key = format!("trace-history:{id}");
+        let stream = store.get_trace_cursor(&stream_key)?;
+        let mut previous = stream.clone();
+        if previous.is_none() && saved.is_none() {
+            for (cursor, key) in store.prior_trace_sources(tool, &session_id)? {
+                if first.is_empty()
+                    || blobs
+                        .get(&key)
+                        .ok()
+                        .flatten()
+                        .and_then(|bytes| tokonomi_core::trace::decode_chunk(&bytes).ok())
+                        .is_some_and(|chunk| chunk.starts_with(first))
+                {
+                    previous = Some(cursor);
+                    break;
+                }
+            }
+        }
+        Ok(Self {
+            tool,
+            session_id,
+            project,
+            saved,
+            stream_key,
+            stream,
+            previous,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -87,40 +139,81 @@ impl<'a> TraceCapturer<'a> {
             return Ok(CaptureOutcome::default());
         }
         let source_path = path.to_string_lossy().into_owned();
-        let mut file = fs::File::open(path)?;
-        let meta = file.metadata()?;
+        let meta = path.metadata()?;
+        let packed = history::snapshot_id(path, &meta)?;
         let saved = store.get_trace_cursor(&source_path)?;
+        if packed.is_some()
+            && saved
+                .as_ref()
+                .is_some_and(|s| s.file_id == packed && s.byte_offset > 0)
+        {
+            return Ok(CaptureOutcome::default());
+        }
+        let id = packed.clone().or_else(|| file_identity(&meta));
         let cursor = effective_trace_cursor(
             tool,
             &source_path,
             saved.as_ref(),
-            file_identity(&meta).as_deref(),
-            meta.len(),
+            id.as_deref(),
+            if packed.is_some() {
+                u64::MAX
+            } else {
+                meta.len()
+            },
             now_wall.as_microsecond(),
         );
-        file.seek(SeekFrom::Start(cursor.byte_offset))?;
+        if packed.is_none() && cursor.byte_offset == meta.len() && cursor.byte_offset > 0 {
+            return Ok(CaptureOutcome::default());
+        }
+        let mut file = BufReader::new(history::open(path)?);
+        let mut first = Vec::new();
+        file.read_until(b'\n', &mut first)?;
+        let source = CaptureSource::load(store, tool, path, project, saved, &first, blobs)?;
+        let start = cursor
+            .byte_offset
+            .max(source.previous.as_ref().map_or(0, |s| s.byte_offset));
         let mut pending = Vec::new();
-        file.read_to_end(&mut pending)?;
+        if packed.is_some() {
+            let mut decoded = first;
+            file.read_to_end(&mut decoded)?;
+            if history::snapshot_id(path, &path.metadata()?)? != packed {
+                return Err(std::io::Error::other("archive changed while reading").into());
+            }
+            pending = decoded;
+        } else {
+            let mut plain = fs::File::open(path)?;
+            plain.seek(SeekFrom::Start(start.min(meta.len())))?;
+            plain.read_to_end(&mut pending)?;
+        }
+        let length = if packed.is_some() {
+            pending.len() as u64
+        } else {
+            meta.len()
+        };
+        let start = start.min(length);
+        let remaining = if packed.is_some() {
+            &pending[usize::try_from(start).unwrap_or(pending.len())..]
+        } else {
+            &pending[..]
+        };
         let modified_us = meta
             .modified()
             .ok()
             .and_then(|t| Timestamp::try_from(t).ok())
             .map_or(i64::MIN, Timestamp::as_microsecond);
         let split = split_jsonl_chunks(
-            &pending,
+            remaining,
             should_flush_tail(modified_us, now_wall.as_microsecond()),
         );
-        if split.chunks.is_empty() {
+        let mut next = cursor.clone();
+        next.byte_offset = start + split.consumed;
+        if next.byte_offset == cursor.byte_offset {
             return Ok(CaptureOutcome::default());
         }
-        let source = CaptureSource {
-            tool,
-            session_id: session_id_for(tool, path),
-            project,
-            saved,
-        };
-        let mut next = cursor.clone();
-        next.byte_offset += split.consumed;
+        // A young archive may still have a tail waiting for the idle flush.
+        if packed.is_some() && next.byte_offset < length {
+            next.file_id = None;
+        }
         let captured = self.commit(store, blobs, &source, cursor, next, &split.chunks, now_wall)?;
         Ok(CaptureOutcome {
             chunks_captured: captured,
@@ -144,22 +237,32 @@ impl<'a> TraceCapturer<'a> {
         let source_path = db_path.to_string_lossy().into_owned();
         let meta = fs::metadata(db_path)?;
         let saved = store.get_trace_cursor(&source_path)?;
+        let packed = history::snapshot_id(db_path, &meta)?;
+        if packed.is_some()
+            && saved
+                .as_ref()
+                .is_some_and(|s| s.file_id == packed && s.next_seq > 0)
+        {
+            return Ok(CaptureOutcome::default());
+        }
+        let id = packed.or_else(|| file_identity(&meta));
         let cursor = effective_trace_cursor(
             tool,
             &source_path,
             saved.as_ref(),
-            file_identity(&meta).as_deref(),
+            id.as_deref(),
             meta.len(),
             now_wall.as_microsecond(),
         );
-        let export = read_antigravity_trace_db(db_path, cursor.last_row_idx, cursor.last_meta_idx)?;
+        let source = CaptureSource::load(store, tool, db_path, project, saved, &[], blobs)?;
+        let rows = cursor
+            .last_row_idx
+            .max(source.previous.as_ref().and_then(|c| c.last_row_idx));
+        let metadata = cursor
+            .last_meta_idx
+            .max(source.previous.as_ref().and_then(|c| c.last_meta_idx));
+        let export = read_antigravity_trace_db(db_path, rows, metadata)?;
         let split = split_jsonl_chunks(&export.bytes, true);
-        let source = CaptureSource {
-            tool,
-            session_id: session_id_for(tool, db_path),
-            project,
-            saved,
-        };
         let mut next = cursor.clone();
         next.last_row_idx = export.last_row_idx;
         next.last_meta_idx = export.last_meta_idx;
@@ -184,7 +287,7 @@ impl<'a> TraceCapturer<'a> {
         chunks: &[Vec<u8>],
         now_wall: Timestamp,
     ) -> Result<u64, TraceCaptureError> {
-        if chunks.is_empty() {
+        if chunks.is_empty() && next == cursor {
             return Ok(0);
         }
         let machine_id = store.local_machine_id()?;
@@ -212,9 +315,15 @@ impl<'a> TraceCapturer<'a> {
         let captured = u64::try_from(rows.len()).unwrap_or(u64::MAX);
         next.next_seq = cursor.next_seq + captured;
         let committed = store
-            .commit_trace_capture_if(source.saved.as_ref(), &cursor, &next, blobs, &rows, || {
-                self.allowed.is_none_or(|f| f())
-            })
+            .commit_trace_capture_if(
+                source.saved.as_ref(),
+                &cursor,
+                &next,
+                blobs,
+                &rows,
+                Some((&source.stream_key, source.stream.as_ref())),
+                || self.allowed.is_none_or(|f| f()),
+            )
             .map_err(|err| match err {
                 StoreError::Blob(err) => TraceCaptureError::Blob(err),
                 other => TraceCaptureError::Store(other),

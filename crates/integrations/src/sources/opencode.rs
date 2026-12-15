@@ -49,8 +49,6 @@ fn assistant(tool: Tool, session: &str, key: &str, v: &Value, v2: bool) -> Optio
     )?;
     event.provider =
         provider_id(&v["providerID"]).or_else(|| provider_id(&v["model"]["providerID"]));
-    event.billing_method = billing_method(&v["billing_method"]);
-    event.plan = plan_id(&v["plan"]);
     event.actual_spend_nanodollars = count(&v["actual_spend_nanodollars"]);
     event.project = text(&v["path"]["cwd"]).map(str::to_owned);
     Some(event)
@@ -126,7 +124,10 @@ fn collect(
 }
 
 pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadResult {
-    if path.extension().is_some_and(|e| e == "json") {
+    if crate::history::original(path)
+        .extension()
+        .is_some_and(|e| e == "json")
+    {
         return crate::reader::snapshot(path, saved, |v| {
             let e = assistant(tool, text(&v["sessionID"])?, text(&v["id"])?, v, false);
             Some(e.into_iter().collect())

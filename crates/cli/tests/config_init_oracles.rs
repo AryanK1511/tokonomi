@@ -288,28 +288,3 @@ fn agent_once_scans_no_folder_of_a_disabled_tool() -> TestResult {
     assert!(on.starts_with("Scanned 1 files (1 events)"), "{on}");
     Ok(())
 }
-
-// Covers: R-INIT-21
-#[test]
-fn creation_output_never_echoes_account_values() -> TestResult {
-    let home = TempDir::new()?;
-    let h = home.path();
-    fs::write(
-        h.join(".claude.json"),
-        r#"{"oauthAccount":{"organizationType":"claude_pro","emailAddress":"leak-me@example.com","displayName":"Leaky Name"}}"#,
-    )?;
-    let out = run(h, &["agent", "status"])?;
-    assert!(out.status.success());
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    for secret in ["leak-me", "Leaky Name", "anthropic"] {
-        assert!(!all.contains(secret), "output leaked `{secret}`: {all}");
-    }
-    let written = fs::read_to_string(config_path(h))?;
-    assert!(written.contains("anthropic"));
-    assert!(!written.contains("leak-me"));
-    Ok(())
-}

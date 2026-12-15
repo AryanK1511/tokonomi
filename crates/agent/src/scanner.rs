@@ -1,12 +1,14 @@
 use crate::config::SourcesConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tokonomi_core::inventory::{IntegrationError, IntegrationStatus};
 use tokonomi_core::model::{ParseWarning, Tool, UsageEvent};
 use tokonomi_integrations::registry::{Batch, Registry};
 use tokonomi_store::{StoreError, TokonomiStore};
 
 mod attribution;
+mod repair;
 pub use attribution::{Collector, agent_sources, scan_into_store};
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
@@ -68,6 +70,16 @@ impl Scanner<'_> {
                 return Ok(None);
             }
         };
+        if !self.collector.unresolved.is_empty()
+            && batch.events.iter().any(|e| {
+                self.collector
+                    .unresolved
+                    .contains(&(tool, e.session_id.clone()))
+            })
+        {
+            self.collector.checked(None);
+            return Ok(None);
+        }
         if registry.manifest(tool).is_some() && !batch.warnings.is_empty() {
             // Report record locations locally without logging a filename, field or raw value.
             for warning in batch.warnings.iter().take(10) {
@@ -90,10 +102,11 @@ impl Scanner<'_> {
         let changed = !batch.events.is_empty() || saved.as_ref() != Some(&batch.cursor);
         batch.cursor.source_path = key;
         // Defer children until their parent projects are known.
-        if batch
-            .events
-            .iter()
-            .any(|e| e.is_subagent && e.project.is_none())
+        if !self.collector.live
+            && batch
+                .events
+                .iter()
+                .any(|e| e.is_subagent && e.project.is_none())
         {
             self.collector.remember_ancestry(&batch.events);
             self.deferred.push((tool, path.to_owned(), batch));
@@ -134,11 +147,46 @@ impl Scanner<'_> {
 #[derive(Debug, Default, Clone)]
 pub struct ScanPlan {
     partial: bool,
+    incoming: Option<Arc<Mutex<Option<ScanPlan>>>>,
     files: Vec<(Tool, PathBuf)>,
     failed: BTreeSet<Tool>,
 }
 
 impl ScanPlan {
+    /// Only the in-flight pass sees this slot. A queued full rescan stays queued.
+    pub fn with_changes(mut self, incoming: Arc<Mutex<Option<ScanPlan>>>) -> Self {
+        if !self.partial {
+            self.incoming = Some(incoming);
+        }
+        self
+    }
+
+    // Drain one batch at each boundary. Always take the next historical file
+    // before checking the slot again, even if the live log never goes quiet.
+    fn work(self) -> impl Iterator<Item = (Tool, PathBuf, bool)> {
+        let mut files = self.files.into_iter().peekable();
+        let mut live = Vec::new().into_iter();
+        let mut poll = false;
+        std::iter::from_fn(move || {
+            if poll
+                && files.peek().is_some()
+                && let Some(slot) = &self.incoming
+                && let Some(plan) = slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take_if(|p| p.partial && p.failed.is_empty())
+            {
+                live = plan.files.into_iter();
+            }
+            if let Some((tool, path)) = live.next() {
+                poll = false;
+                return Some((tool, path, true));
+            }
+            poll = true;
+            files.next().map(|(tool, path)| (tool, path, false))
+        })
+    }
+
     /// Keep at most one pending pass. A complete rescan supersedes earlier paths.
     pub fn merge(&mut self, newer: Self) {
         if !newer.partial {
@@ -147,8 +195,7 @@ impl ScanPlan {
         }
         self.failed.extend(newer.failed);
         self.files.extend(newer.files);
-        self.files.sort_unstable();
-        self.files.dedup();
+        self.prioritize();
     }
 
     fn visit(&mut self, registry: &Registry, id: Tool, root: &Path, start: &Path) {
@@ -222,21 +269,17 @@ impl ScanPlan {
                 found.visit(&sources.registry, tool, root, root);
             }
         }
-        let order: BTreeMap<_, _> = sources
-            .registry
-            .tools()
-            .into_iter()
-            .enumerate()
-            .map(|(index, id)| (id, index))
-            .collect();
-        found.files.sort_unstable_by(|(a, left), (b, right)| {
-            order
-                .get(a)
-                .cmp(&order.get(b))
-                .then_with(|| left.cmp(right))
-        });
-        found.files.dedup();
+        found.prioritize();
         found
+    }
+
+    fn prioritize(&mut self) {
+        self.files.sort_unstable();
+        self.files.dedup();
+        // Stable sort retains Tool and path order when timestamps tie.
+        self.files.sort_by_cached_key(|(_, path)| {
+            std::cmp::Reverse(path.metadata().and_then(|m| m.modified()).ok())
+        });
     }
 }
 pub fn scan_sources(
@@ -309,7 +352,7 @@ fn scan_files(
 
 impl ScanPlan {
     fn scan(
-        self,
+        mut self,
         collector: &mut Collector,
         store: &mut TokonomiStore,
         sources: &SourcesConfig,
@@ -317,15 +360,13 @@ impl ScanPlan {
         allowed: &dyn Fn(Tool, &Path) -> bool,
         finished: &mut dyn FnMut(Tool),
     ) -> Result<ScanStats, StoreError> {
-        let Self {
-            files,
-            mut failed,
-            partial,
-        } = self;
+        let partial = self.partial;
+        let mut failed = std::mem::take(&mut self.failed);
         if let Some(scan) = &collector.initial_scan {
-            scan.discovered(files.len());
+            scan.discovered(self.files.len());
         }
-        collector.prepare_projects(store, &files, allowed, true)?;
+        collector.prepare_projects(store, &self.files, allowed, true)?;
+        collector.unresolved.clear();
         let mut sc = Scanner {
             collector,
             store,
@@ -335,20 +376,76 @@ impl ScanPlan {
         };
         let mut totals = ScanStats::default();
         let mut visited = BTreeSet::new();
-        for (tool, path) in files {
-            if !allowed(tool, &path) {
-                sc.collector.checked(None);
-                finished(tool);
+        let mut blocked = BTreeSet::new();
+        let mut unresolved = BTreeSet::new();
+        // Schedule repairs in the same newest-first pass as ordinary files, so
+        // progress and live updates keep moving throughout a long upgrade.
+        let eligible: BTreeSet<_> = self.files.iter().collect();
+        let mut repairs = BTreeMap::new();
+        for repair in sc.store.pending_repairs()? {
+            let tool = repair.tool;
+            if sources.disabled(tool) {
                 continue;
             }
+            if !partial
+                && repair
+                    .paths
+                    .iter()
+                    .all(|p| eligible.contains(&(tool, p.clone())) && allowed(tool, p))
+            {
+                let group = Arc::new(repair);
+                for path in &group.paths {
+                    repairs.insert(path.clone(), Arc::clone(&group));
+                }
+            } else {
+                blocked.extend(repair.paths);
+                sc.collector.unresolved.insert((tool, repair.session));
+                unresolved.insert(tool);
+                failed.insert(tool);
+            }
+        }
+        for (tool, path, live) in self.work() {
+            if let Some(group) = repairs.remove(&path) {
+                for sibling in &group.paths {
+                    repairs.remove(sibling);
+                }
+                if let Some(n) = sc.repair(&sources.registry, tool, &group.session, &group.paths)? {
+                    let inserted = u64::try_from(n).unwrap_or_default();
+                    totals.events_upserted += inserted;
+                    totals.files_scanned += 1;
+                    visited.insert(tool);
+                    if !live {
+                        sc.collector.checked(Some(inserted));
+                        finished(tool);
+                    }
+                    continue;
+                }
+                blocked.extend(group.paths.iter().cloned());
+                sc.collector
+                    .unresolved
+                    .insert((tool, group.session.clone()));
+                unresolved.insert(tool);
+                failed.insert(tool);
+            }
+            if blocked.contains(&path) || !allowed(tool, &path) {
+                if !live {
+                    sc.collector.checked(None);
+                    finished(tool);
+                }
+                continue;
+            }
+            // The initial snapshot counts only sources discovered at startup.
             let pending = sc.deferred.len();
-            if let Some(stats) = sc.scan_file(&sources.registry, tool, &path)? {
+            sc.collector.live = live;
+            let result = sc.scan_file(&sources.registry, tool, &path);
+            sc.collector.live = false;
+            if let Some(stats) = result? {
                 totals.merge(stats);
                 visited.insert(tool);
             } else {
                 failed.insert(tool);
             }
-            if pending == sc.deferred.len() {
+            if !live && pending == sc.deferred.len() {
                 finished(tool);
             }
         }
@@ -381,10 +478,19 @@ impl ScanPlan {
                 item.status = IntegrationStatus::Disabled;
             } else if failed.contains(&id) {
                 item.status = IntegrationStatus::Error;
-                item.error = Some(IntegrationError::SourceUnavailable);
+                let repair = unresolved.contains(&id);
+                item.error = Some(if repair {
+                    IntegrationError::UnresolvedRepair
+                } else {
+                    IntegrationError::SourceUnavailable
+                });
                 totals.warnings.push(ParseWarning {
                     line: None,
-                    message: format!("{}: source unavailable", id.as_str()),
+                    message: if repair {
+                        format!("{}: unresolved usage repair", id.as_str())
+                    } else {
+                        format!("{}: source unavailable", id.as_str())
+                    },
                 });
             } else if visited.contains(&id) {
                 item.status = IntegrationStatus::Detected;

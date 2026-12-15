@@ -14,10 +14,9 @@ pub(crate) const MANIFEST: Builtin = Builtin {
         "AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks",
     ],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| {
+    accepts: |p, _| {
         p.ends_with("ui_messages.json")
             || p.file_name()
                 .is_some_and(|n| n.to_string_lossy().ends_with(".messages.json"))

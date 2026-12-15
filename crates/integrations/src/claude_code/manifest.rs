@@ -8,12 +8,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".claude/projects"],
     setting: "projects_dirs",
-    subscription: Some(crate::registry::PlanSource {
-        provider: "anthropic",
-        detect: Some(super::plan::detect),
-    }),
     aliases: &["claude", "claude-code"],
     trace: Some(crate::registry::TraceFormat::ClaudeJsonl),
-    accepts: crate::reader::jsonl,
+    accepts: |p, _| crate::reader::jsonl(p),
     read: super::reader::read,
 };

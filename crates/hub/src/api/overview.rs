@@ -3,19 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::Json;
 use axum::extract::{RawQuery, State};
 use axum::response::{IntoResponse, Response};
-use jiff::Timestamp;
 use serde::Serialize;
-use tokonomi_core::billing::{ReportingMonth, spend};
+use tokonomi_core::billing::reported_charges;
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::pricing::price_events;
 use ts_rs::TS;
 
 use super::activity::Activity;
-use super::billing::{SpendDto, monthly_billing};
 use super::buckets::BurnPointDto;
 use super::groups::SessionGroups;
 use super::machines::{MachineSummaryDto, build_machine_summaries};
-use super::{bad_request, format_ts_us, ratio_bps};
+use super::{format_ts_us, ratio_bps};
 use crate::HubState;
 
 #[derive(Serialize, TS)]
@@ -40,17 +38,13 @@ struct OverviewResponseDto {
     since_us: Option<i64>,
     #[ts(type = "number")]
     until_us: i64,
+    #[ts(optional)]
+    pricing: Option<tokonomi_core::pricing::PricingDetails>,
     total_tokens: TokenCounts,
     #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
-    #[serde(flatten)]
-    spend: SpendDto,
-    month: String,
+    actual_spend_nanodollars: Option<String>,
     time_zone: String,
-    is_current_month: bool,
-    total_plan_price_nanodollars: Option<String>,
-    #[ts(type = "number | bigint | null")]
-    overall_roi_bps: Option<u64>,
     active_machine_count: usize,
     total_machine_count: usize,
     session_count: u64,
@@ -68,20 +62,11 @@ pub(crate) async fn overview_route(
     State(state): State<HubState>,
     RawQuery(raw): RawQuery,
 ) -> Result<impl IntoResponse, Response> {
-    let (scope, rows) = Activity::load(&state, raw.as_deref(), &["month"])?;
+    let (scope, rows) = Activity::load(&state, raw.as_deref(), &[])?;
     let config = &scope.config;
     let now_us = scope.now_us;
-    let catalog = config.configured_prices(state.price_catalog());
+    let catalog = state.configured_prices(config);
     let zone = &scope.zone;
-    let month = ReportingMonth::new(
-        scope.get("month"),
-        zone,
-        Timestamp::from_microsecond(now_us).unwrap_or(Timestamp::UNIX_EPOCH),
-    )
-    .map_err(|e| bad_request(e.message))?;
-    // ROI covers the entire reporting month regardless of activity filters.
-    let monthly = monthly_billing(&state, config, &catalog, &month)?.overall;
-
     let report = price_events(rows.iter().map(|r| &r.event), &catalog);
     let machines = build_machine_summaries(
         &state,
@@ -90,11 +75,7 @@ pub(crate) async fn overview_route(
         &rows,
         report.total_cost_nanodollars,
     )?;
-    let activity_spend = spend(
-        config,
-        &catalog,
-        rows.iter().map(|row| (row.machine_id.as_str(), &row.event)),
-    );
+    let charges = reported_charges(rows.iter().map(|row| &row.event));
 
     let mut total_tokens = TokenCounts::default();
     let mut subagent_tokens = 0u64;
@@ -155,12 +136,8 @@ pub(crate) async fn overview_route(
         generated_at: format_ts_us(now_us),
         total_tokens,
         cost_nanodollars: report.total_cost_nanodollars,
-        spend: activity_spend.into(),
-        month: month.label,
+        actual_spend_nanodollars: charges.map(|amount| amount.to_string()),
         time_zone: zone.iana_name().unwrap_or("UTC").to_owned(),
-        is_current_month: month.is_current,
-        total_plan_price_nanodollars: monthly.effective_cost_nanodollars.map(|n| n.to_string()),
-        overall_roi_bps: monthly.roi_bps,
         active_machine_count,
         total_machine_count,
         session_count,
@@ -169,6 +146,7 @@ pub(crate) async fn overview_route(
         by_tool,
         burn_series,
         machines,
+        pricing: Some(report.pricing),
         auto_review_estimates: report.auto_review_estimates,
         unpriced_models: report.unpriced_models.into_iter().collect(),
         unpriced_events: report.unpriced_events,

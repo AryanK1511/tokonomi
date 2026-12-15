@@ -1,5 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 import { Link, useLocation, useParams } from "react-router-dom";
+import { useMachinesQuery } from "@/api/hub/machines";
 import { HttpError } from "@/api/http";
 import {
   useSessionDetailQuery,
@@ -80,6 +81,10 @@ function SessionContent({
 }: SessionLocation & { detail: SessionDetailResponse }) {
   const { params, zone, filters } = useActivity();
   const { session: s, tree, steps } = detail;
+  const owners = new Map(steps.filter((step) => step.credited_machine_id).map((step) => [
+    JSON.stringify([step.credited_machine_id, step.credited_session_id]), step,
+  ]));
+  const { data: machines } = useMachinesQuery({}, owners.size > 0);
   const tool = useCatalog().meta(s.tool, s.machine_id);
   const selection = sessionFilters(filters, params);
   const bucket = selection.bucket_start_us;
@@ -115,6 +120,14 @@ function SessionContent({
           {formatDuration(s.duration_ms)} · {formatInteger(s.event_count)}{" "}
           {s.event_count === 1 ? "event" : "events"}
         </p>
+        {Array.from(owners, ([key, step]) => (
+          <p key={key} className="text-[13px] text-[var(--text-secondary)]">
+            Copied usage credited to {machines?.find((m) => m.machine_id === step.credited_machine_id)?.hostname ?? step.credited_machine_id}
+            {step.credited_session_id && <> · <Link className="underline underline-offset-4"
+              to={detailUrl(params, { ...s, machine_id: step.credited_machine_id! }, step.credited_session_id)}
+              state={{ returnTo }}>View original session</Link></>}
+          </p>
+        ))}
         {s.parent_session_id && (
           <Link
             to={detailUrl(params, s, s.parent_session_id)}

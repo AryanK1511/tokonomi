@@ -198,8 +198,6 @@ impl CustomManifest {
             model: metadata("model")?.to_owned(),
             provider: field("provider").and_then(provider_id),
             billing_observed_us: None,
-            billing_method: None,
-            plan: None,
             actual_spend_nanodollars: None,
             response_hash: Some(sha256_hex(key.as_bytes())),
             project: string("project")

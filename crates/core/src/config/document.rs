@@ -9,7 +9,6 @@ use super::error::ConfigError;
 use super::hub::{HubConfig, HubSection, RawServer};
 use super::policy::{CollectionPolicy, MachineEntry};
 use super::sources::{SourcesSection, WatcherSection};
-use super::subscriptions::{Subscription, UsageMapping, validate_subscriptions};
 use super::sync::{CapturePolicy, SyncPolicy};
 use super::validation::parse_server_url;
 
@@ -18,8 +17,6 @@ pub struct TokonomiConfig {
     pub db_path: Option<PathBuf>,
     pub sources: SourcesSection,
     pub watcher: WatcherSection,
-    pub subscriptions: Vec<Subscription>,
-    pub usage_mappings: Vec<UsageMapping>,
     pub reporting_time_zone: Option<String>,
     pub model_aliases: BTreeMap<String, String>,
     pub pricing_overrides: BTreeMap<String, RateCard>,
@@ -34,13 +31,14 @@ impl TokonomiConfig {
         ConfiguredPrices {
             catalog,
             aliases: self.model_aliases.clone(),
+            history: Default::default(),
+            overrides: self.pricing_overrides.keys().cloned().collect(),
         }
     }
 
     pub fn hub_config(&self) -> HubConfig {
         HubConfig {
             server_url: self.hub.server_url.clone(),
-            subscriptions: self.subscriptions.clone(),
             logging: self.hub.logging.clone(),
             machines: self.hub.machines.clone(),
         }
@@ -56,8 +54,6 @@ pub fn default_config_document() -> serde_json::Value {
         "rescan_interval_secs": 300,
         "wake_jump_threshold_secs": 30
       },
-      "subscriptions": [],
-      "usage_mappings": [],
       "reporting_time_zone": null,
       "capture": {
         "traces": true,
@@ -104,10 +100,11 @@ struct RawTokonomiConfig {
     sources: SourcesSection,
     #[serde(default)]
     watcher: WatcherSection,
-    #[serde(default)]
-    subscriptions: Vec<Subscription>,
-    #[serde(default)]
-    usage_mappings: Vec<UsageMapping>,
+    // Read pre-removal config files without reintroducing their settings.
+    #[serde(default, rename = "subscriptions")]
+    _subscriptions: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "usage_mappings")]
+    _usage_mappings: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     reporting_time_zone: Option<String>,
     #[serde(default)]
@@ -140,7 +137,6 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
     if document.pointer("/hub/logging/tools").is_none() {
         raw.hub.logging.tools = builtin.to_vec();
     }
-    validate_subscriptions(&raw.subscriptions, &raw.usage_mappings)?;
     if let Some(zone) = &raw.reporting_time_zone {
         jiff::tz::TimeZone::get(zone)
             .map_err(|_| ConfigError::invalid(format!("invalid reporting_time_zone: {zone}")))?;
@@ -169,8 +165,6 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
         db_path: raw.db_path,
         sources: raw.sources,
         watcher: raw.watcher,
-        subscriptions: raw.subscriptions,
-        usage_mappings: raw.usage_mappings,
         reporting_time_zone: raw.reporting_time_zone,
         model_aliases: raw.model_aliases,
         pricing_overrides: raw.pricing_overrides,

@@ -4,7 +4,7 @@ use std::str::FromStr;
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use tokonomi_core::billing::{ReportingMonth, monthly_report, reporting_time_zone, spend};
+use tokonomi_core::billing::{ReportingMonth, reported_charges, reporting_time_zone};
 use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::pricing::{format_usd_from_nanodollars, price_events};
 use tokonomi_integrations::registry::tool_filter;
@@ -168,7 +168,11 @@ pub(crate) fn run_local(
 
     let zone = reporting_time_zone(config.reporting_time_zone.as_deref(), None)
         .map_err(|e| CliError::Args(e.message))?;
-    let month = ReportingMonth::new(parsed.month.as_deref(), &zone, now)
+    let month = parsed
+        .month
+        .as_deref()
+        .map(|month| ReportingMonth::new(month, &zone))
+        .transpose()
         .map_err(|e| CliError::Args(e.message))?;
 
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
@@ -187,9 +191,13 @@ pub(crate) fn run_local(
 
     let mut sources = crate::pricing_cache::PricingRefresh::load(cache_dir);
     sources.refresh_due(now, fetcher);
-    let catalog = config.configured_prices(sources.catalog());
+    let current = sources.catalog();
+    let history = store.observe_catalog(&current)?;
+    let catalog = config
+        .configured_prices(current)
+        .with_history(history.into());
 
-    let (since, until) = if parsed.month.is_some() {
+    let (since, until) = if let Some(month) = month {
         let last = month
             .end
             .checked_sub(std::time::Duration::from_micros(1))
@@ -211,23 +219,7 @@ pub(crate) fn run_local(
     };
 
     let events = store.query_local_events(&filter)?;
-    let machine = store.local_machine_id()?;
-    let monthly_events = store.query_local_events(&QueryFilter {
-        since: Some(month.start),
-        until: Some(month.through),
-        ..QueryFilter::default()
-    })?;
-    let monthly = monthly_report(
-        &config,
-        &catalog,
-        &month,
-        monthly_events.iter().map(|event| (machine.as_str(), event)),
-    );
-    let activity_spend = spend(
-        &config,
-        &catalog,
-        events.iter().map(|event| (machine.as_str(), event)),
-    );
+    let actual_spend_nanodollars = reported_charges(&events);
 
     let mut total_tokens = TokenCounts::default();
     for ev in &events {
@@ -239,24 +231,25 @@ pub(crate) fn run_local(
     let breakdowns = build_breakdowns(events, parsed.group_by, &catalog, &zone);
 
     let report = LocalJsonReport {
+        unresolved_repairs: store
+            .local_inventory()?
+            .into_iter()
+            .filter(|item| {
+                item.error == Some(tokonomi_core::inventory::IntegrationError::UnresolvedRepair)
+            })
+            .map(|item| item.id)
+            .collect(),
+        missing_tokens: pricing_report.pricing.missing_tokens,
+        pricing_status: pricing_report.pricing.status,
         group_by: parsed.group_by,
         total_token_count: total_tokens.total(),
         total_tokens,
         total_events,
         cost_nanodollars: pricing_report.total_cost_nanodollars,
         total_cost_usd: format_usd_from_nanodollars(pricing_report.total_cost_nanodollars.into()),
-        actual_spend_usd: activity_spend
-            .actual_spend_nanodollars
-            .map(format_usd_from_nanodollars),
-        estimated_api_spend_usd: activity_spend
-            .estimated_api_spend_nanodollars
-            .map(|n| format_usd_from_nanodollars(n.into())),
-        spend: activity_spend,
-        month: month.label,
-        is_current_month: month.is_current,
+        actual_spend_usd: actual_spend_nanodollars.map(format_usd_from_nanodollars),
+        actual_spend_nanodollars,
         time_zone: zone.iana_name().unwrap_or("UTC").to_owned(),
-        overall: monthly.overall,
-        subscriptions: monthly.subscriptions,
         auto_review_estimates: pricing_report.auto_review_estimates,
         unpriced_models: pricing_report.unpriced_models.into_iter().collect(),
         unpriced_events: pricing_report.unpriced_events,

@@ -8,10 +8,9 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".openclaw/agents/*/sessions", ".openclaw/agents/*/agent"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| {
+    accepts: |p, _| {
         p.ends_with("openclaw-agent.sqlite")
             || (crate::reader::jsonl(p) && p.parent().is_some_and(|p| p.ends_with("sessions")))
     },

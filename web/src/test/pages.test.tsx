@@ -83,12 +83,31 @@ it("shows model-rate value and available charges without subscription accounting
   expect(screen.queryByText(/unknown billing|unassigned tokens|subscription ROI|estimated API spend|effective cost/i)).toBeNull();
   expect(calls("billing")).toHaveLength(0);
   expect(screen.getByText(/claude-experimental-preview-202612/)).toBeVisible();
-  expect(screen.getByText(/12 codex-auto-review/i)).toBeVisible();
+  expect(screen.queryByText(/codex-auto-review events estimated at/i)).not.toBeInTheDocument();
   expect(screen.getByTestId("sse-indicator")).toBeVisible();
   const activityCalls = calls("overview").length;
   await user.selectOptions(screen.getByRole("combobox", { name: /interval/i }), "hour");
   await waitFor(() => expect(calls("overview").length).toBeGreaterThan(activityCalls));
   expect(calls("billing")).toHaveLength(0);
+});
+
+// Covers: R-VIEW-1 R-VIEW-2 R-VIEW-5 R-VIEW-8
+it("lists contributing tools with their token breakdown and pricing coverage", async () => {
+  renderAppAt("/?range=30d&tool=codex&tool=claude_code");
+  const usage = within(await screen.findByRole("region", { name: "Usage by tool" }));
+  const cards = usage.getAllByRole("listitem");
+  expect(cards).toHaveLength(2);
+  expect(cards[0]).toHaveTextContent("Claude Code");
+  expect(cards[0]).toHaveTextContent("$514.28 (partial)");
+  const codex = within(cards[1]);
+  expect(codex.getByText("OpenAI Codex")).toBeVisible();
+  expect(codex.getByText("47 sessions")).toBeVisible();
+  expect(codex.getByText("$286.74")).toBeVisible();
+  expect(codex.getByTitle("50,220,000")).toHaveTextContent("50.22M");
+  expect(codex.getByTitle("38,900,000")).toHaveTextContent("38.90M");
+  expect(codex.getByTitle("2,410,000")).toHaveTextContent("2.41M");
+  expect(codex.getByText("39.3% of tokens")).toBeVisible();
+  expect(usage.queryByText("Antigravity")).toBeNull();
 });
 
 // Covers: R-BILL-1 R-VIEW-5
@@ -191,9 +210,11 @@ it("clears stale numbers when a request fails, then keeps the controls available
   await user.selectOptions(interval, "week");
   expect(await screen.findByRole("button", { name: /retry/i })).toBeVisible();
   expect(screen.queryByText("$9.87")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Usage by tool" })).toBeNull();
   failed = false;
   await user.click(button(/retry/i));
   expect(await screen.findByText(/No activity in this range/i)).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Usage by tool" })).toBeNull();
   expect(interval).toBeVisible();
 });
 

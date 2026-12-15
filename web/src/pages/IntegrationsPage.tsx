@@ -19,6 +19,7 @@ const statuses: Record<IntegrationStatus, string> = {
   error: "Needs attention",
 };
 const errors: Record<IntegrationError, string> = {
+  unresolved_repair: "History repair pending",
   source_unavailable: "Source unavailable",
   unsupported_format: "Unsupported format",
   invalid_definition: "Invalid tool definition",

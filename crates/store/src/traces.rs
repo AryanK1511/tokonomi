@@ -193,10 +193,14 @@ impl TokonomiStore {
         blobs: &dyn ChunkBlobStore,
         chunks: &[(NewLocalTraceChunk, Vec<u8>)],
     ) -> Result<(), StoreError> {
-        self.commit_trace_capture_if(saved, cursor, next, blobs, chunks, || true)
+        self.commit_trace_capture_if(saved, cursor, next, blobs, chunks, None, || true)
             .map(|_| ())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "compare and advance the physical and logical trace cursors atomically"
+    )]
     pub fn commit_trace_capture_if(
         &self,
         saved: Option<&TraceCursor>,
@@ -204,6 +208,7 @@ impl TokonomiStore {
         next: &TraceCursor,
         blobs: &dyn ChunkBlobStore,
         chunks: &[(NewLocalTraceChunk, Vec<u8>)],
+        history: Option<(&str, Option<&TraceCursor>)>,
         allowed: impl Fn() -> bool,
     ) -> Result<bool, StoreError> {
         // Serialize competing archive writers without holding SQLite during compression or disk I/O.
@@ -226,6 +231,9 @@ impl TokonomiStore {
             return Ok(false);
         }
         let mut conn = self.conn()?;
+        if let Some((path, previous)) = history {
+            check_trace_cursor(&mut conn, path, previous)?;
+        }
         if saved != Some(cursor) {
             // Keep the source hash even if the first blob write fails.
             conn.immediate_transaction::<_, StoreError, _>(|conn| {
@@ -282,6 +290,18 @@ impl TokonomiStore {
                     insert_chunk(conn, &self.local_machine_id, chunk)?;
                 }
                 write_trace_cursor(conn, next)?;
+                // Keep the furthest position across file moves and compression. Retention
+                // and deletion intentionally leave both kinds of cursor intact.
+                if let Some((path, previous)) = history {
+                    let mut stream = next.clone();
+                    stream.source_path = path.to_owned();
+                    if let Some(old) = previous {
+                        stream.byte_offset = old.byte_offset.max(next.byte_offset);
+                        stream.last_row_idx = old.last_row_idx.max(next.last_row_idx);
+                        stream.last_meta_idx = old.last_meta_idx.max(next.last_meta_idx);
+                    }
+                    write_trace_cursor(conn, &stream)?;
+                }
                 Ok(true)
             })?;
         if !committed {

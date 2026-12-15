@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
@@ -17,7 +18,7 @@ pub fn session_id_for(tool: Tool, path: &Path) -> String {
 }
 
 fn filename_id(tool: Tool, path: &Path) -> String {
-    let stem = path
+    let stem = tokonomi_integrations::history::original(path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -69,7 +70,7 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
     }
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(file) = tokonomi_integrations::history::open(path) else {
         return meta;
     };
     let reader = BufReader::new(file);

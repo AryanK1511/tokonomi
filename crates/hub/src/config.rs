@@ -24,9 +24,23 @@ const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 const AGENT_OWNED_CONFIG_KEYS: [&str; 5] = ["db_path", "sources", "watcher", "capture", "sync"];
 
+fn strip_retired_keys(fields: &mut serde_json::Map<String, Value>) -> bool {
+    let subscriptions = fields.remove("subscriptions");
+    let mappings = fields.remove("usage_mappings");
+    subscriptions.is_some() || mappings.is_some()
+}
+
+fn config_value(text: &str) -> Result<Value, ConfigError> {
+    let mut value: Value = serde_json::from_str(text)?;
+    if let Some(fields) = value.as_object_mut() {
+        strip_retired_keys(fields);
+    }
+    Ok(value)
+}
+
 pub(super) fn parse_config(text: &str) -> Result<(TokonomiConfig, Value), ConfigError> {
     let config = parse_tokonomi_config(text)?;
-    let value = serde_json::from_str(text)?;
+    let value = config_value(text)?;
     Ok((config, value))
 }
 
@@ -89,7 +103,7 @@ impl ConfigState {
         let known = tokonomi_store::peek_known_tools(&self.db_path)
             .map_err(|_| ConfigError::invalid("inventory unavailable"))?;
         let config = registry.parse_with_history(text, &known)?;
-        Ok((config, serde_json::from_str(text)?))
+        Ok((config, config_value(text)?))
     }
 
     pub(crate) fn activate(&mut self, active: TokonomiConfig, value: Value, digest: String) {
@@ -285,7 +299,7 @@ fn preserve_agent_owned_fields(text: &str, current: &Value) -> String {
     else {
         return text.to_owned();
     };
-    let mut changed = false;
+    let mut changed = strip_retired_keys(&mut incoming);
     for key in AGENT_OWNED_CONFIG_KEYS {
         if let (false, Some(existing)) = (incoming.contains_key(key), current.get(key)) {
             incoming.insert(key.to_owned(), existing.clone());

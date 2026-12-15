@@ -26,14 +26,11 @@ This installs web dependencies, builds the UI and runs `tokonomi hub serve`. Ope
 
 | Measure | What it tells you |
 | --- | --- |
-| Actual spend | Charges explicitly recorded by a tool, including reported zero charges. |
-| Estimated API spend | Estimated value of API-billed usage with no recorded charge. |
-| API-equivalent value | What measured usage would cost at the applicable model rates, across billing methods. |
-| Effective cost | A subscription's monthly price or one twelfth of its annual price. |
+| Tokens | All recorded tokens in the selected range, including usage with missing prices or charges. |
+| API-equivalent value | An estimate of what those tokens would cost at model rates. Missing rates make the estimate partial or unavailable. |
+| Reported charges | The sum of charges recorded by the tools. This appears only when a tool reports a charge, including zero. |
 
-Under **Settings → Subscriptions**, review the plans inferred on first run and map usage by tool, provider or machine. For example, you can mark OpenCode calls through a particular provider as API-billed. Recorded billing evidence takes priority. Unresolved usage stays visible.
-
-**Subscription ROI** divides attributed API-equivalent value by effective cost. It follows its own calendar month, independent of activity filters. The current month uses usage to date and the full fee. Previous months use today's plan settings. Clear **Include in ROI** to remove both a plan's value and fee from the ratio while keeping its usage visible. Each included plan counts once across machines. Missing rates or a missing or zero denominator can leave the ratio unavailable.
+Choose **This month** or **This year** on Overview to see totals to date. Filter by tool or project to narrow the same period. Reported charges can cover only part of your usage.
 
 The Hub and local CLI periodically fetch public rates from LiteLLM and `models.dev` using curl. They can reuse cached rates offline. Review model aliases and rate overrides in **Settings → Pricing**.
 

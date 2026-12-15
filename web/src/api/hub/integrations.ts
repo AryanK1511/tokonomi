@@ -15,7 +15,6 @@ export type { IntegrationStatus } from "./generated/IntegrationStatus";
 export type { IntegrationError } from "./generated/IntegrationError";
 export type { Capability } from "./generated/Capability";
 export type { CustomManifest } from "./generated/CustomManifest";
-export type { PlanEntry } from "./generated/PlanEntry";
 
 export function getIntegrations() {
   return hubFetch<IntegrationsResponse>("/integrations");

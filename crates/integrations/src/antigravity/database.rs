@@ -7,7 +7,7 @@ use super::parser::{
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use tokonomi_core::model::{ParseWarning, UsageEvent};
 
 use crate::reader::{columns, source_error, table_exists};
@@ -22,8 +22,7 @@ pub struct AntigravityScanResult {
 }
 
 pub(super) fn open_readonly(path: &Path) -> rusqlite::Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let conn = crate::history::database(path)?;
     conn.busy_timeout(Duration::from_millis(5_000))?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
     Ok(conn)
@@ -116,15 +115,17 @@ pub fn read_antigravity_conversation_db(
     summaries_db_path: Option<&Path>,
     last_processed_idx: Option<i64>,
 ) -> Result<AntigravityScanResult, StoreError> {
-    read_conversation(db_path, summaries_db_path, last_processed_idx).map_err(source_error)
+    let db = open_readonly(db_path).map_err(source_error)?;
+    read_conversation(&db, db_path, summaries_db_path, last_processed_idx).map_err(source_error)
 }
 
-fn read_conversation(
+pub(super) fn read_conversation(
+    conn: &Connection,
     db_path: &Path,
     summaries_db_path: Option<&Path>,
     last_processed_idx: Option<i64>,
 ) -> rusqlite::Result<AntigravityScanResult> {
-    let fallback_session_id = db_path
+    let fallback_session_id = crate::history::original(db_path)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
@@ -141,10 +142,9 @@ fn read_conversation(
     let summary_parent_id = summary_meta.as_ref().and_then(|m| m.parent_id.clone());
     let fallback_timestamp = summary_meta.and_then(|m| m.timestamp).unwrap_or(file_mtime);
 
-    let conn = open_readonly(db_path)?;
     let mut highest_idx = last_processed_idx.unwrap_or(-1);
 
-    if !table_exists(&conn, "gen_metadata")? {
+    if !table_exists(conn, "gen_metadata")? {
         return Ok(AntigravityScanResult {
             events: Vec::new(),
             warnings: Vec::new(),
@@ -153,7 +153,7 @@ fn read_conversation(
     }
 
     let mut step_stmt =
-        if columns(&conn, "steps")?.contains("metadata") {
+        if columns(conn, "steps")?.contains("metadata") {
             Some(conn.prepare(
                 "SELECT metadata FROM steps WHERE idx = ?1 AND typeof(metadata) = 'blob'",
             )?)

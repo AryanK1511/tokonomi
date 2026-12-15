@@ -13,19 +13,23 @@ use tokonomi_agent::watcher::{
 fn pass_queue() -> (impl Fn(ScanPlan), impl Iterator<Item = ScanPlan>) {
     let pending = Arc::new(Mutex::new(None::<ScanPlan>));
     let reader = pending.clone();
-    let (wake, rx) = mpsc::channel();
+    let (wake, rx) = mpsc::sync_channel(1);
     let submit = move |plan: ScanPlan| {
         let mut slot = pending.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(queued) = slot.as_mut() {
             queued.merge(plan);
         } else {
             *slot = Some(plan);
-            let _ = wake.send(());
+            let _ = wake.try_send(());
         }
     };
-    let passes = rx
-        .into_iter()
-        .filter_map(move |()| reader.lock().unwrap_or_else(|e| e.into_inner()).take());
+    let passes = rx.into_iter().filter_map(move |()| {
+        reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .map(|plan| plan.with_changes(reader.clone()))
+    });
     (submit, passes)
 }
 

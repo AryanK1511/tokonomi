@@ -8,10 +8,9 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".local/share/amp/threads"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| {
+    accepts: |p, _| {
         p.extension().is_some_and(|s| s == "json")
             && p.file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("T-"))

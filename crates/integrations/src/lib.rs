@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod custom;
+pub mod history;
 mod icons;
 pub mod parsers;
 mod sources;

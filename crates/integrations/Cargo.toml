@@ -13,7 +13,8 @@ sha2.workspace = true
 ts-rs.workspace = true
 zstd.workspace = true
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["serialize"] }
+flate2 = "1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tokonomi-core = { path = "../core", version = "0.1.0" }

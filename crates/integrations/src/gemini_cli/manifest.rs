@@ -8,10 +8,9 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".gemini/tmp/*/chats"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| {
+    accepts: |p, _| {
         p.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
             s.starts_with("session-") && (s.ends_with(".jsonl") || s.ends_with(".json"))
         })

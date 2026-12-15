@@ -11,9 +11,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
         "Library/Group Containers/2BBY89MBSN.dev.warp/Library/Application Support/dev.warp.Warp-Stable",
     ],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("warp.sqlite"),
+    accepts: |p, _| p.ends_with("warp.sqlite"),
     read: super::reader::read,
 };

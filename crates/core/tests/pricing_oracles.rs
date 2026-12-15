@@ -18,8 +18,6 @@ fn make_event(tool: Tool, model: &str, key: &str, tokens: TokenCounts) -> UsageE
     UsageEvent {
         provider: None,
         billing_observed_us: None,
-        billing_method: None,
-        plan: None,
         actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(tool, "sess-1", key),

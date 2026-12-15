@@ -14,5 +14,12 @@ export function getProgress() {
 }
 
 export function useProgressQuery() {
-  return useQuery({ queryKey: hubKeys.progress(), queryFn: getProgress });
+  return useQuery({
+    queryKey: hubKeys.progress(),
+    queryFn: getProgress,
+    refetchInterval: ({ state }) =>
+      state.data?.machines.some(({ status, usage, capture }) =>
+        status === "online" && (usage.processed < usage.total || capture.processed < capture.total),
+      ) ? 1_000 : 15_000,
+  });
 }

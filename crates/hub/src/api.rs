@@ -9,10 +9,8 @@ use tokonomi_core::model::Tool;
 
 mod activity;
 mod assets;
-mod billing;
-mod buckets;
-pub(crate) use billing::billing_route;
 mod attribution;
+mod buckets;
 mod groups;
 mod integrations;
 mod machines;
@@ -183,8 +181,6 @@ mod tests {
         UsageEvent {
             provider: None,
             billing_observed_us: None,
-            billing_method: None,
-            plan: None,
             actual_spend_nanodollars: None,
             response_hash: None,
             event_id: String::new(),

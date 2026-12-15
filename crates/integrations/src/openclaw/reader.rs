@@ -22,7 +22,7 @@ fn payload(row: &rusqlite::Row<'_>) -> Option<Value> {
 }
 
 pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadResult {
-    if crate::reader::jsonl(path) {
+    if crate::reader::jsonl(&crate::history::original(path)) {
         return pi::read(tool, path, saved);
     }
     crate::reader::database(path, saved, |db| {

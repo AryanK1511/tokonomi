@@ -48,6 +48,8 @@ pub(super) struct MachineSummaryDto {
     #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
     active_tools: Vec<Tool>,
+    #[ts(optional)]
+    unresolved_repairs: Option<Vec<Tool>>,
 }
 
 #[derive(Serialize, TS)]
@@ -81,6 +83,10 @@ pub(super) fn build_machine_summaries(
         catalog,
         total_cost,
     );
+    let inventory = state
+        .store
+        .inventory(None)
+        .map_err(|e| error_response(&store_err(e)))?;
     let mut out = Vec::with_capacity(records.len());
     for rec in records {
         let status = machine_status(&rec, now_us);
@@ -91,6 +97,19 @@ pub(super) fn build_machine_summaries(
         let pricing = prices.get(rec.machine_id.as_str());
         let active_tools: BTreeSet<Tool> = events.iter().map(|e| e.tool).collect();
         out.push(MachineSummaryDto {
+            unresolved_repairs: Some(
+                inventory
+                    .iter()
+                    .filter(|(id, item)| {
+                        id == &rec.machine_id
+                            && item.error
+                                == Some(
+                                    tokonomi_core::inventory::IntegrationError::UnresolvedRepair,
+                                )
+                    })
+                    .map(|(_, item)| item.id)
+                    .collect(),
+            ),
             is_local: state.local_machine_id == rec.machine_id,
             event_count: u64::try_from(events.len()).unwrap_or(u64::MAX),
             unpriced_events: pricing.map_or(0, |v| v.unpriced_events),
@@ -119,7 +138,7 @@ pub(crate) async fn machines_route(
     RawQuery(raw): RawQuery,
 ) -> Result<impl IntoResponse, Response> {
     let (scope, rows) = Activity::load(&state, raw.as_deref(), &[])?;
-    let catalog = scope.config.configured_prices(state.price_catalog());
+    let catalog = state.configured_prices(&scope.config);
     let cost = price_events(rows.iter().map(|r| &r.event), &catalog).total_cost_nanodollars;
     let machines = build_machine_summaries(&state, scope.now_us, &catalog, &rows, cost)?;
     Ok(Json(MachinesResponseDto { machines }))

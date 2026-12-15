@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::json;
 use tokonomi_integrations::config::{
-    TokonomiConfig, default_config_document, initial_subscriptions, parse_tokonomi_config,
+    TokonomiConfig, default_config_document, parse_tokonomi_config,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -23,9 +23,6 @@ pub fn initial_config_json(home: &Path) -> String {
             .unwrap_or(db_path)
             .to_string_lossy()
     );
-    config["subscriptions"] = initial_subscriptions(home)
-        .map(|(provider, plan)| json!({"id": provider, "provider": provider, "plan": plan}))
-        .collect();
     format!("{config:#}\n")
 }
 

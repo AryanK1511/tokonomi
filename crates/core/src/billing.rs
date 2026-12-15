@@ -1,14 +1,16 @@
-//! Resolves usage evidence, calendar costs and monthly ROI. See spec/collection.md and spec/config.md.
-
-mod attribution;
+//! Reporting periods and recorded charges. See spec/collection.md.
 mod month;
-mod report;
+pub use month::{ReportingMonth, reporting_time_zone};
 
-pub use attribution::{Attribution, attribution};
-pub use month::{ReportingMonth, monthly_share, reporting_time_zone};
-pub use report::{
-    BillingReport, Spend, SubscriptionSummary, SubscriptionTotals, monthly_report, spend,
-};
+use crate::model::UsageEvent;
+
+pub fn reported_charges<'a>(events: impl IntoIterator<Item = &'a UsageEvent>) -> Option<u128> {
+    events
+        .into_iter()
+        .filter_map(|event| event.actual_spend_nanodollars)
+        .map(u128::from)
+        .reduce(u128::saturating_add)
+}
 
 pub fn valid_response_hash(hash: &str) -> bool {
     hash.len() == 64

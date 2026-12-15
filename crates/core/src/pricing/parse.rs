@@ -59,18 +59,11 @@ fn fill_rates(
     cache_read: Option<u64>,
     cache_write_5m: Option<u64>,
     cache_write_1h: Option<u64>,
-    vendor: Vendor,
 ) -> ModelRates {
     let resolved_thinking = thinking.unwrap_or(output);
-    let resolved_cache_read = cache_read.unwrap_or(input / 10);
-    let resolved_cache_write_5m = cache_write_5m.unwrap_or_else(|| match vendor {
-        Vendor::OpenAi | Vendor::Google => input,
-        Vendor::Anthropic | Vendor::XAi | Vendor::Other => input.saturating_mul(5) / 4,
-    });
-    let resolved_cache_write_1h = cache_write_1h.unwrap_or_else(|| match vendor {
-        Vendor::OpenAi | Vendor::Google => input,
-        Vendor::Anthropic | Vendor::XAi | Vendor::Other => input.saturating_mul(2),
-    });
+    let resolved_cache_read = cache_read.unwrap_or(super::rates::MISSING);
+    let resolved_cache_write_5m = cache_write_5m.unwrap_or(super::rates::MISSING);
+    let resolved_cache_write_1h = cache_write_1h.unwrap_or(super::rates::MISSING);
     ModelRates {
         input_micro_per_mtok: input,
         output_micro_per_mtok: output,
@@ -210,7 +203,6 @@ pub fn parse_litellm_catalog(
             cache_read,
             cache_write_5m,
             cache_write_1h,
-            vendor,
         );
 
         let hi_in_opt = parse_json_rate(obj.get("input_cost_per_token_above_200k_tokens"), 12);
@@ -232,21 +224,29 @@ pub fn parse_litellm_catalog(
                 obj.get("cache_creation_input_token_cost_above_1hr_above_200k_tokens"),
                 12,
             );
-            Some(fill_rates(
-                hi_in, hi_out, hi_think, hi_cr, hi_cw5, hi_cw1, vendor,
-            ))
+            Some(fill_rates(hi_in, hi_out, hi_think, hi_cr, hi_cw5, hi_cw1))
         } else {
             None
         };
 
-        models.insert(
-            model_id.clone(),
-            RateCard {
-                base,
-                above_200k,
-                tier_mode: tier_mode_for_vendor(vendor),
-            },
-        );
+        let card = RateCard {
+            base,
+            above_200k,
+            tier_mode: tier_mode_for_vendor(vendor),
+        };
+        models.insert(model_id.clone(), card);
+        if let Some(provider) = provider.or_else(|| super::lookup::publisher(model_id)) {
+            let provider = super::lookup::canonical(provider);
+            let id = model_id
+                .strip_prefix("gemini/")
+                .filter(|_| provider == "google")
+                .or_else(|| model_id.strip_prefix(&format!("{provider}/")))
+                .unwrap_or(model_id);
+            models.insert(format!("@{provider}/{id}"), card);
+            if super::lookup::publisher(id) == Some(provider) {
+                models.entry(id.to_owned()).or_insert(card);
+            }
+        }
     }
 
     if models.is_empty() {
@@ -272,6 +272,7 @@ pub fn parse_models_dev_catalog(
     };
 
     let mut models = BTreeMap::new();
+    let mut defaults = BTreeMap::<String, Option<RateCard>>::new();
     for (provider_id, provider_val) in providers {
         let Some(model_map) = provider_val.get("models").and_then(Value::as_object) else {
             continue;
@@ -300,7 +301,6 @@ pub fn parse_models_dev_catalog(
                 cache_read,
                 cache_write_5m,
                 cache_write_1h,
-                vendor,
             );
 
             let above_200k = cost
@@ -319,7 +319,6 @@ pub fn parse_models_dev_catalog(
                         parse_json_rate(hi.get("cache_read"), 6),
                         parse_json_rate(hi.get("cache_write"), 6),
                         parse_json_rate(hi.get("cache_write_1h"), 6),
-                        vendor,
                     ))
                 });
 
@@ -328,10 +327,30 @@ pub fn parse_models_dev_catalog(
                 above_200k,
                 tier_mode: tier_mode_for_vendor(vendor),
             };
-            models.entry(model_id.clone()).or_insert(card);
+            let provider = super::lookup::canonical(provider_id);
+            models.insert(format!("@{provider}/{model_id}"), card);
+            if super::lookup::publisher(model_id) == Some(provider) {
+                models.insert(model_id.clone(), card);
+            }
+            let prior = defaults.entry(model_id.clone()).or_insert(Some(card));
+            if *prior != Some(card) {
+                *prior = None;
+            }
         }
     }
 
+    for (model, card) in defaults {
+        if let Some(card) = card {
+            models.entry(model).or_insert(card);
+        }
+    }
+    // Keep the secondary cards alongside resolved prices for source attribution.
+    models.extend(
+        models
+            .iter()
+            .map(|(k, v)| (format!("models.dev:{k}"), *v))
+            .collect::<Vec<_>>(),
+    );
     if models.is_empty() {
         return Err(CatalogParseError::EmptyCatalog);
     }

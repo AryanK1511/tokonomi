@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use tokonomi_core::blob::ChunkBlobStore;
 use tokonomi_core::config::{CapturePolicy, TokonomiConfig};
 use tokonomi_core::model::{Tool, UsageEvent};
+use tokonomi_integrations::history;
 use tokonomi_integrations::registry::{TraceFormat, trace_format};
 use tokonomi_store::{StoreError, TokonomiStore};
 
@@ -13,6 +14,33 @@ use crate::config::{SourcesConfig, home_dir, resolve_sources};
 use crate::project::{ProjectResolver, SessionProjectTracker};
 use crate::trace_capturer::TraceCapturer;
 use crate::trace_source::{extract_jsonl_source_metadata, session_id_for};
+
+// Project lookup also reads the source header. Skip it before opening a completed archive.
+fn unchanged_archive(store: &TokonomiStore, path: &Path, usage: bool) -> bool {
+    if !history::compressed(path) {
+        return false;
+    }
+    let Ok(Some(id)) = path.metadata().and_then(|m| history::snapshot_id(path, &m)) else {
+        return false;
+    };
+    let key = path.to_string_lossy();
+    if usage {
+        store
+            .get_source_cursor(&key)
+            .ok()
+            .flatten()
+            .is_some_and(|c| c.file_id == Some(id))
+    } else {
+        store
+            .get_trace_cursor(&key)
+            .ok()
+            .flatten()
+            .is_some_and(|c| {
+                c.file_id == Some(id)
+                    && (c.byte_offset > 0 || c.last_row_idx.is_some() || c.last_meta_idx.is_some())
+            })
+    }
+}
 
 pub fn agent_sources(config: &TokonomiConfig) -> SourcesConfig {
     resolve_sources(
@@ -26,6 +54,8 @@ pub fn agent_sources(config: &TokonomiConfig) -> SourcesConfig {
 #[derive(Clone, Default, Debug)]
 pub struct Collector {
     resolver: ProjectResolver,
+    pub(super) live: bool,
+    pub(super) unresolved: BTreeSet<(Tool, String)>,
     pub(super) initial_scan: Option<tokonomi_core::scan::InitialScan>,
     initial_machine: Option<String>,
     observed: Option<BTreeSet<(Tool, PathBuf)>>,
@@ -56,6 +86,7 @@ impl Collector {
             if !matches!(*tool, Tool::Codex | Tool::ClaudeCode)
                 || observed.contains(source)
                 || !allowed(*tool, path)
+                || unchanged_archive(store, path, reconcile)
             {
                 continue;
             }
@@ -90,7 +121,9 @@ impl Collector {
     }
 
     pub(super) fn checked(&self, inserted: Option<u64>) {
-        if let Some(scan) = &self.initial_scan {
+        if !self.live
+            && let Some(scan) = &self.initial_scan
+        {
             scan.checked(inserted);
         }
     }
@@ -254,6 +287,9 @@ impl ScanPlan {
                 continue;
             };
             if std::fs::metadata(path).is_ok_and(|m| {
+                if let Ok(Some(id)) = history::snapshot_id(path, &m) {
+                    return previous.file_id.as_ref() == Some(&id);
+                }
                 m.len() >= previous.byte_offset
                     && tokonomi_core::fs::file_identity(&m) == previous.file_id
             }) {
@@ -287,30 +323,31 @@ impl ScanPlan {
         }
         let mut unresolved = Vec::new();
         // Resolve ancestry independently of usage, including child-first discovery.
-        let mut attempt = |tool, path: &Path, project: Option<String>| {
+        let attempt = |store: &mut TokonomiStore, tool, path: &Path, project: Option<String>| {
             let check = || allowed(tool, path, project.as_deref());
             if check() {
                 capture_trace(store, blobs, policy, project.as_deref(), tool, path, &check);
             }
-            finished(tool);
         };
-        for (tool, path) in self.files {
+        for (tool, path, live) in self.work() {
             if trace_format(tool).is_none() || !policy.allows_trace_capture(tool, None) {
                 continue;
             }
-            if !allowed(tool, &path, None) {
-                attempt(tool, &path, None);
-                continue;
+            if allowed(tool, &path, None) && !unchanged_archive(store, &path, false) {
+                let project = collector.trace_project(tool, &path);
+                if !live && project.is_none() {
+                    unresolved.push((tool, path));
+                    continue;
+                }
+                attempt(store, tool, &path, project);
             }
-            let project = collector.trace_project(tool, &path);
-            if project.is_none() {
-                unresolved.push((tool, path));
-                continue;
+            if !live {
+                finished(tool);
             }
-            attempt(tool, &path, project);
         }
         for (tool, path) in unresolved {
-            attempt(tool, &path, collector.trace_project(tool, &path));
+            attempt(store, tool, &path, collector.trace_project(tool, &path));
+            finished(tool);
         }
     }
 }

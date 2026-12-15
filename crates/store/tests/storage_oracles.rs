@@ -13,8 +13,6 @@ fn make_event(native_key: &str, input: u64) -> Result<UsageEvent, Box<dyn std::e
     Ok(UsageEvent {
         provider: None,
         billing_observed_us: None,
-        billing_method: None,
-        plan: None,
         actual_spend_nanodollars: None,
         response_hash: None,
         event_id: compute_event_id(Tool::Codex, "s1", native_key),

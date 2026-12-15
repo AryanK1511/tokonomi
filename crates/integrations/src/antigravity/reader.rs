@@ -1,4 +1,4 @@
-use super::database::{open_readonly, read_antigravity_conversation_db};
+use super::database::{open_readonly, read_conversation};
 use crate::reader::{Batch, ReadResult, source_error, table_exists};
 use std::path::{Path, PathBuf};
 use tokonomi_core::{fs::file_identity, model::Tool};
@@ -43,11 +43,12 @@ pub(crate) fn read(_: Tool, db_path: &Path, saved: Option<&SourceCursor>) -> Rea
         ));
     }
     let summaries = find_summaries_db(db_path);
-    let result =
-        read_antigravity_conversation_db(db_path, summaries.as_deref(), cursor.last_row_idx)?;
+    let result = read_conversation(&db, db_path, summaries.as_deref(), cursor.last_row_idx)
+        .map_err(source_error)?;
     if result.next_row_idx >= 0 {
         cursor.last_row_idx = Some(result.next_row_idx);
     }
+    cursor.checkpoint_json=Some(r#"{"identity_version":2}"#.into());
     if result.events.is_empty() && result.warnings.is_empty() && saved == Some(&cursor) {
         return Ok(None);
     }

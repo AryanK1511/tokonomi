@@ -20,25 +20,16 @@ export function formatUsdFromNanodollars(nanodollars: number | bigint, compact =
 }
 
 export function formatApiValue(nanodollars: number | bigint, unpriced: number, events: number) {
-  if (unpriced > 0 && unpriced === events) return "Unavailable";
+  if (unpriced > 0 && unpriced === events && BigInt(nanodollars) === 0n) return "Unavailable";
   const value = formatUsdFromNanodollars(nanodollars);
   return unpriced > 0 ? value + " (partial)" : value;
 }
 
-function scaled(value: number | bigint, unit: bigint, digits: number, ties: "up" | "even" = "up") {
+function scaled(value: number | bigint, unit: bigint, digits: number) {
   const precision = 10n ** BigInt(digits);
   const numerator = BigInt(value) * precision;
-  const whole = numerator / unit;
-  const twiceRemainder = (numerator % unit) * 2n;
-  const roundTieUp = ties === "up" || whole % 2n === 1n;
-  const rounded =
-    twiceRemainder > unit || (twiceRemainder === unit && roundTieUp) ? whole + 1n : whole;
+  const rounded = (numerator + unit / 2n) / unit;
   return String(rounded / precision) + "." + String(rounded % precision).padStart(digits, "0");
-}
-
-export function formatRoi(roiBps: number | bigint | null): string {
-  if (roiBps === null || (typeof roiBps === "number" && !Number.isInteger(roiBps))) return "—";
-  return scaled(roiBps, 10_000n, 2, "even") + "×";
 }
 
 export function formatPercentFromBps(bps: number): string {

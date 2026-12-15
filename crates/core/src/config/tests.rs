@@ -7,7 +7,6 @@ use crate::config::validation::parse_server_url;
 fn bracketed_loopback_without_port_binds_port_80() {
     let config = HubConfig {
         server_url: "http://[::1]".to_owned(),
-        subscriptions: vec![],
         logging: CollectionPolicy::default(),
         machines: BTreeMap::new(),
     };

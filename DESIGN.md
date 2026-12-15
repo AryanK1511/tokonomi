@@ -13,4 +13,4 @@ The [Doop style guide](https://doop-server.aryankhurana.com/c/mDEWoEMNiM) suppli
 
 ## Working with data
 
-Each report shows its scope. Give the independent subscription month its own control. Mark gaps in pricing and capture, keep unknown amounts distinct from free usage and retain the underlying numbers when rounding for display. A selected interval, loading state or error must never leave the previous interval's totals on screen.
+Each report shows its scope. Apply the same range and filters to usage, estimates and reported charges. Mark gaps in pricing and capture, keep unknown amounts distinct from free usage and retain the underlying numbers when rounding for display. A selected interval, loading state or error must never leave the previous interval's totals on screen.

@@ -11,9 +11,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
         "Library/Application Support/goose/sessions",
     ],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("sessions.db"),
+    accepts: |p, _| p.ends_with("sessions.db"),
     read: super::reader::read,
 };

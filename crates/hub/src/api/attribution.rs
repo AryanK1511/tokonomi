@@ -143,7 +143,7 @@ pub(crate) async fn attribution_route(
         .into_iter()
         .map(|r| (r.machine_id, r.hostname))
         .collect();
-    let catalog = scope.config.configured_prices(state.price_catalog());
+    let catalog = state.configured_prices(&scope.config);
 
     let sessions = SessionGroups::load(&state)?;
     let mut groups: BTreeMap<String, GroupAccumulator> = BTreeMap::new();

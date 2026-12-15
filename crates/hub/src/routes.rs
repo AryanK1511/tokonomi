@@ -26,7 +26,6 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/integrations/{id}",
             get(api::integration_route).put(api::update_integration_route),
         )
-        .route("/api/v1/billing", get(api::billing_route))
         .route(
             "/api/v1/initial-scan",
             get(|State(state): State<HubState>| async move { Json(state.initial_scan.snapshot()) }),

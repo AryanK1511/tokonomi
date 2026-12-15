@@ -56,7 +56,10 @@ impl Session {
 }
 
 pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadResult {
-    if path.extension().is_some_and(|e| e == "json") {
+    if crate::history::original(path)
+        .extension()
+        .is_some_and(|e| e == "json")
+    {
         return crate::reader::snapshot(path, saved, |v| {
             let session = Session::header(v)?;
             Some(

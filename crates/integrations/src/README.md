@@ -52,11 +52,9 @@ For remote usage, the Agent reports display metadata and status to the Hub. Add 
 
 Set an exact model alias or override USD rates per million tokens in **Settings → Pricing**. Pricing on read preserves the original model name and recorded buckets. Missing rates appear as unpriced usage. Set an explicit zero rate for known free inference.
 
-## Subscriptions
+## Reported charges
 
-Set plan prices, choose **Include in ROI** and map usage under **Settings → Subscriptions**. A provider identifies the service behind a response. The billing method describes how you paid for that response. For example, OpenCode can record a different provider with each message. You can map one provider to API billing and another to a subscription within OpenCode. See the [mapping examples and precedence rules](../../../spec/config.md#subscriptions-and-attribution).
-
-Claude Code, Codex and OpenCode keep explicit `billing_method` and `actual_spend_nanodollars` fields on a response when present. Codex also reads the plan from that response’s token-count rate limits. A missing charge stays unknown. A reported zero charge stays zero. Tool cost estimates and service tiers cannot establish a charge.
+Claude Code, Codex and OpenCode keep an explicit `actual_spend_nanodollars` amount when the tool records it. A recorded zero counts as a charge. Missing amounts stay unknown. The Hub and local CLI estimate API-equivalent value separately from token counts and model rates.
 
 ## Supported inputs
 

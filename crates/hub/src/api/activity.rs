@@ -182,7 +182,13 @@ impl Activity {
                 ..Default::default()
             })
             .map_err(|e| error_response(&store_err(e)))?;
-        events.retain(|row| filters.matches(row));
+        let credits = state
+            .store
+            .credits(false)
+            .map_err(|e| error_response(&store_err(e)))?;
+        events.retain_mut(|row| {
+            credits.include(&row.machine_id, &mut row.event) && filters.matches(row)
+        });
         Ok((
             Self {
                 config,

@@ -1,5 +1,4 @@
-use crate::config::plan_label;
-use crate::sources::usage::{billing_method, count, provider_id};
+use crate::sources::usage::{count, provider_id};
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -7,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use tokonomi_core::model::{
-    BillingMethod, ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id,
-    normalize_event,
+    ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
 };
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -23,6 +21,10 @@ pub struct CodexTotalSnapshot {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CodexCheckpoint {
+    #[serde(default)]
+    pub forked_from_id: Option<String>,
+    #[serde(default)]
+    pub identity_version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub session_id: Option<String>,
@@ -104,6 +106,7 @@ pub fn parse_codex_bytes(
     start_offset: u64,
     mut checkpoint: CodexCheckpoint,
 ) -> ParseOutput<CodexCheckpoint> {
+    checkpoint.identity_version = 2;
     let start = usize::try_from(start_offset)
         .unwrap_or(bytes.len())
         .min(bytes.len());
@@ -153,6 +156,8 @@ pub fn parse_codex_bytes(
                     checkpoint.session_id = Some(sid.to_owned());
                 }
 
+                checkpoint.forked_from_id =
+                    non_empty_str(payload.get("forked_from_id")).map(str::to_owned);
                 let subagent_field = payload
                     .get("source")
                     .and_then(Value::as_object)
@@ -251,18 +256,46 @@ pub fn parse_codex_bytes(
                     .and_then(|s| s.parse::<Timestamp>().ok())
                     .unwrap_or(Timestamp::UNIX_EPOCH);
 
-                let plan = super::plan::canonical_plan(&plan_label(
-                    payload["rate_limits"].get("plan_type"),
-                ));
+                // Ordinals restart in independent segments of the same rollout.
+                let native = non_empty_str(payload.get("response_id"))
+                    .or_else(|| non_empty_str(info.get("response_id")));
+                let evidence = if let Some(id) = native {
+                    Some(format!("id:{id}"))
+                } else if timestamp != Timestamp::UNIX_EPOCH
+                    && info.get("total_token_usage").is_some_and(Value::is_object)
+                {
+                    Some(format!(
+                        "usage:{timestamp}:{}:{}",
+                        serde_json::to_string(&checkpoint.last_total).unwrap_or_default(),
+                        serde_json::to_string(&raw).unwrap_or_default()
+                    ))
+                } else {
+                    None
+                };
+                let key = evidence.clone().unwrap_or_else(|| {
+                    if timestamp == Timestamp::UNIX_EPOCH {
+                        format!("seq:{seq}")
+                    } else {
+                        format!("seq:{seq}:{timestamp}")
+                    }
+                });
+                let response_hash =
+                    evidence
+                        .as_ref()
+                        .filter(|_| session_id != "unknown")
+                        .map(|key| {
+                            compute_event_id(
+                                Tool::Codex,
+                                checkpoint.forked_from_id.as_deref().unwrap_or(&session_id),
+                                key,
+                            )
+                        });
                 let event = UsageEvent {
                     provider: checkpoint.provider.clone(),
                     billing_observed_us: None,
-                    billing_method: billing_method(&payload["billing_method"])
-                        .or_else(|| plan.map(|_| BillingMethod::Subscription)),
-                    plan: plan.map(str::to_owned),
                     actual_spend_nanodollars: count(&payload["actual_spend_nanodollars"]),
-                    response_hash: None,
-                    event_id: compute_event_id(Tool::Codex, &session_id, &format!("seq:{seq}")),
+                    response_hash,
+                    event_id: compute_event_id(Tool::Codex, &session_id, &key),
                     tool: Tool::Codex,
                     model,
                     session_id,

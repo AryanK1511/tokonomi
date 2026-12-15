@@ -8,10 +8,9 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".kimi-code/sessions"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| {
+    accepts: |p, _| {
         p.ends_with("wire.jsonl")
             && p.parent()
                 .and_then(std::path::Path::parent)

@@ -51,12 +51,6 @@ pub use crate::reader::Batch;
 pub use tokonomi_core::model::TraceFormat;
 
 #[derive(Debug)]
-pub struct PlanSource {
-    pub provider: &'static str,
-    pub(crate) detect: Option<fn(&Path) -> Option<&'static str>>,
-}
-
-#[derive(Debug)]
 pub struct Builtin {
     pub id: Tool,
     pub name: &'static str,
@@ -64,10 +58,9 @@ pub struct Builtin {
     pub logo: &'static [u8],
     pub defaults: &'static [&'static str],
     pub setting: &'static str,
-    pub subscription: Option<PlanSource>,
     pub aliases: &'static [&'static str],
     pub trace: Option<TraceFormat>,
-    pub(crate) accepts: fn(&Path) -> bool,
+    pub(crate) accepts: fn(&Path, &Path) -> bool,
     pub(crate) read: Reader,
 }
 
@@ -262,8 +255,8 @@ impl Registry {
 
     pub fn accepts(&self, tool: Tool, path: &Path) -> bool {
         builtin(tool).map_or_else(
-            || self.custom.contains_key(&tool) && jsonl(path),
-            |m| (m.accepts)(path),
+            || self.custom.contains_key(&tool) && jsonl(&crate::history::original(path)),
+            |m| (m.accepts)(&crate::history::original(path), path),
         )
     }
 
@@ -276,6 +269,21 @@ impl Registry {
         if !self.accepts(tool, file) {
             return Err("unsupported format".into());
         }
+        // Re-read older records once to attach the scoped response identity.
+        let saved = saved.filter(|c| {
+            !matches!(tool, Tool::ClaudeCode | Tool::Antigravity) || c.checkpoint_json.is_some()
+        });
+        let snapshot = if crate::history::compressed(file) {
+            file.metadata()
+                .and_then(|meta| crate::history::snapshot_id(file, &meta))
+                .map_err(|_| "source unavailable")?
+        } else {
+            None
+        };
+        if snapshot.is_some() && saved.is_some_and(|c| c.file_id == snapshot) {
+            return Ok(None);
+        }
+        let saved = saved.filter(|_| snapshot.is_none());
         let batch = if let Some(m) = builtin(tool) {
             (m.read)(tool, file, saved)
         } else {
@@ -284,6 +292,21 @@ impl Registry {
                 .read(file, saved)
         };
         let mut batch = batch.map_err(|_| "source unavailable".to_owned())?;
+        if let Some(id) = snapshot {
+            if file
+                .metadata()
+                .and_then(|meta| crate::history::snapshot_id(file, &meta))
+                .ok()
+                .flatten()
+                .as_ref()
+                != Some(&id)
+            {
+                return Err("source changed while reading".into());
+            }
+            let cursor = &mut batch.get_or_insert_with(Batch::default).cursor;
+            cursor.source_path = file.to_string_lossy().into_owned();
+            cursor.file_id = Some(id);
+        }
         if builtin(tool).is_some_and(|m| m.trace.is_none())
             && let Some(batch) = &mut batch
         {

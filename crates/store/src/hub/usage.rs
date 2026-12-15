@@ -88,8 +88,6 @@ mod tests {
         let event = |id: &str, tool, session: &str| UsageEvent {
             provider: None,
             billing_observed_us: None,
-            billing_method: None,
-            plan: None,
             actual_spend_nanodollars: None,
             response_hash: None,
             event_id: id.to_owned(),

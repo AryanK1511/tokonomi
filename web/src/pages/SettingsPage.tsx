@@ -12,7 +12,6 @@ import {
 import { ModelPricing } from "@/components/integrations/ModelPricing";
 import { GeneralSettings } from "@/components/settings/LocalSettings";
 import { PrivacySettings } from "@/components/settings/PrivacySettings";
-import { Subscriptions } from "@/components/settings/Subscriptions";
 import { Button, HubUnavailableBanner } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 import { IntegrationsPage } from "./IntegrationsPage";
@@ -20,7 +19,6 @@ import { IntegrationsPage } from "./IntegrationsPage";
 const sections = [
   ["general", "General"],
   ["integrations", "Integrations"],
-  ["subscriptions", "Subscriptions"],
   ["pricing", "Pricing"],
   ["privacy", "Privacy & Storage"],
 ] as const;
@@ -225,7 +223,6 @@ export function SettingsPage() {
           <>
             {section === "general" && <GeneralSettings config={config} update={change} />}
             {section === "integrations" && <IntegrationsPage locked={dirty || blocked} />}
-            {section === "subscriptions" && <Subscriptions config={config} update={change} />}
             {section === "pricing" && <ModelPricing config={config} update={change} />}
             {section === "privacy" && <PrivacySettings config={config} update={change} />}
           </>

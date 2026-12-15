@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::sources::usage::{billing_method, count, plan_id, provider_id};
+use crate::sources::usage::{count, provider_id};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
@@ -39,10 +39,6 @@ struct RawClaudeLine {
 struct RawClaudeMessage {
     #[serde(default)]
     provider: Value,
-    #[serde(default)]
-    billing_method: Value,
-    #[serde(default)]
-    plan: Value,
     #[serde(default)]
     actual_spend_nanodollars: Value,
     id: Option<String>,
@@ -220,14 +216,13 @@ pub fn parse_claude_tail(
         let event = UsageEvent {
             provider: provider_id(&message.provider),
             billing_observed_us: None,
-            billing_method: billing_method(&message.billing_method),
-            plan: plan_id(&message.plan),
             actual_spend_nanodollars: count(&message.actual_spend_nanodollars),
             response_hash: message
                 .id
                 .as_deref()
-                .filter(|id| !id.is_empty())
-                .map(|id| tokonomi_core::model::sha256_hex(id.as_bytes())),
+                .zip(record.request_id.as_deref())
+                .filter(|(message, request)| !message.is_empty() && !request.is_empty())
+                .map(|(message, request)| compute_event_id(Tool::ClaudeCode, message, request)),
             event_id: compute_event_id(Tool::ClaudeCode, &session_id, &native_key),
             tool: Tool::ClaudeCode,
             model,

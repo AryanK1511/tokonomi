@@ -4,12 +4,18 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tokonomi_core::config::default_tokonomi_config_json;
-use tokonomi_core::pricing::PriceCatalog;
+use tokonomi_core::pricing::{ConfiguredPrices, PriceCatalog, PriceHistory};
 use tokonomi_store::hub::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
 
 use crate::config::{ConfigState, parse_config};
 use crate::sse::{DEFAULT_SSE_PING_INTERVAL, EventBroadcaster};
 use crate::{AuditWriter, Clock, HubError, store_err};
+
+#[derive(Default)]
+struct CatalogState {
+    current: PriceCatalog,
+    history: Arc<PriceHistory>,
+}
 
 #[derive(Clone)]
 pub struct HubState {
@@ -19,7 +25,7 @@ pub struct HubState {
     pub(crate) clock: Arc<dyn Clock>,
     pub(super) audit: AuditWriter,
     pub(super) config: Arc<Mutex<ConfigState>>,
-    price_catalog: Arc<RwLock<PriceCatalog>>,
+    price_catalog: Arc<RwLock<CatalogState>>,
     pub(crate) progress: Arc<Mutex<crate::api::progress::Progress>>,
     pub(crate) events: EventBroadcaster,
     pub(crate) sse_ping_interval: Duration,
@@ -62,7 +68,7 @@ impl HubState {
                 disk_digest: None,
                 error: None,
             })),
-            price_catalog: Arc::new(RwLock::new(PriceCatalog::default())),
+            price_catalog: Arc::new(RwLock::new(CatalogState::default())),
             progress: Default::default(),
             events: EventBroadcaster::new(),
             sse_ping_interval: DEFAULT_SSE_PING_INTERVAL,
@@ -104,8 +110,12 @@ impl HubState {
             .price_catalog
             .write()
             .unwrap_or_else(|err| err.into_inner());
-        let changed = active.models != catalog.models;
-        *active = catalog;
+        let changed = active.current.models != catalog.models;
+        match self.store.observe_catalog(&catalog) {
+            Ok(history) => active.history = Arc::new(history),
+            Err(err) => eprintln!("Unable to persist price history: {err}"),
+        }
+        active.current = catalog;
         drop(active);
         if changed {
             self.events
@@ -117,7 +127,18 @@ impl HubState {
         self.price_catalog
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .current
             .clone()
+    }
+
+    pub(crate) fn configured_prices(
+        &self,
+        config: &tokonomi_core::config::TokonomiConfig,
+    ) -> ConfiguredPrices {
+        let prices = self.price_catalog.read().unwrap_or_else(|e| e.into_inner());
+        config
+            .configured_prices(prices.current.clone())
+            .with_history(Arc::clone(&prices.history))
     }
 
     pub fn with_sse_ping_interval(mut self, interval: Duration) -> Self {

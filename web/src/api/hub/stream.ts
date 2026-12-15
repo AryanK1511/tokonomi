@@ -52,8 +52,8 @@ export function useHubStream(): HubStreamState {
         lastEventType: eventType,
       });
 
-      if (eventType !== "ping") {
-        void queryClient.invalidateQueries({ queryKey: hubKeys.billing() });
+      if (eventType === "usage_updated" || eventType === "machine_heartbeat") {
+        void queryClient.invalidateQueries({ queryKey: hubKeys.progress() });
       }
       if (eventType === "usage_updated") {
         void queryClient.invalidateQueries({ queryKey: hubKeys.overview() });

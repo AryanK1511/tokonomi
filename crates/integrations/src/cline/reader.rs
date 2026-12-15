@@ -26,7 +26,7 @@ fn message(tool: Tool, session: &str, v: &Value) -> Option<UsageEvent> {
     Some(event)
 }
 pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadResult {
-    if path.ends_with("ui_messages.json") {
+    if crate::history::original(path).ends_with("ui_messages.json") {
         return crate::sources::vscode::tasks(tool, path, saved, false);
     }
     crate::reader::snapshot(path, saved, |v| {

@@ -3,7 +3,6 @@ use std::str::FromStr;
 
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
-use tokonomi_core::billing::{Spend, SubscriptionSummary, SubscriptionTotals};
 use tokonomi_core::model::{TokenCounts, UsageEvent};
 use tokonomi_core::pricing::{ConfiguredPrices, format_usd_from_nanodollars, price_events};
 
@@ -37,12 +36,11 @@ impl FromStr for GroupBy {
 
 #[derive(Serialize)]
 pub(crate) struct BreakdownRow {
+    pub(crate) pricing_status: String,
     pub(crate) key: String,
     pub(crate) tokens: TokenCounts,
     pub(crate) total_tokens: u64,
     pub(crate) event_count: u64,
-    #[serde(skip)]
-    pub(crate) unpriced_events: u64,
     pub(crate) cost_nanodollars: u64,
     pub(crate) cost_usd: String,
     #[serde(rename = "isFallback")]
@@ -51,6 +49,11 @@ pub(crate) struct BreakdownRow {
 
 #[derive(Serialize)]
 pub(crate) struct LocalJsonReport {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) missing_tokens: BTreeMap<String, u64>,
+    pub(crate) pricing_status: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unresolved_repairs: Vec<tokonomi_core::model::Tool>,
     pub(crate) group_by: GroupBy,
     pub(crate) total_tokens: TokenCounts,
     pub(crate) total_token_count: u64,
@@ -58,14 +61,8 @@ pub(crate) struct LocalJsonReport {
     pub(crate) cost_nanodollars: u64,
     pub(crate) total_cost_usd: String,
     pub(crate) actual_spend_usd: Option<String>,
-    pub(crate) estimated_api_spend_usd: Option<String>,
-    #[serde(flatten)]
-    pub(crate) spend: Spend,
-    pub(crate) month: String,
-    pub(crate) is_current_month: bool,
+    pub(crate) actual_spend_nanodollars: Option<u128>,
     pub(crate) time_zone: String,
-    pub(crate) subscriptions: Vec<SubscriptionSummary>,
-    pub(crate) overall: SubscriptionTotals,
     pub(crate) auto_review_estimates: BTreeMap<String, u64>,
     pub(crate) unpriced_models: Vec<String>,
     pub(crate) unpriced_events: u64,
@@ -101,11 +98,11 @@ pub(crate) fn build_breakdowns(
         .map(|(key, (tokens, members))| {
             let pricing = price_events(&members, catalog);
             BreakdownRow {
+                pricing_status: pricing.pricing.status,
                 key,
                 total_tokens: tokens.total(),
                 tokens,
                 event_count: u64::try_from(members.len()).unwrap_or(u64::MAX),
-                unpriced_events: pricing.unpriced_events,
                 cost_nanodollars: pricing.total_cost_nanodollars,
                 is_fallback: !pricing.auto_review_estimates.is_empty(),
                 cost_usd: format_usd_from_nanodollars(pricing.total_cost_nanodollars.into()),

@@ -18,22 +18,12 @@ pub fn reporting_time_zone(
 
 #[derive(Clone, Debug)]
 pub struct ReportingMonth {
-    pub label: String,
     pub start: Timestamp,
     pub end: Timestamp,
-    pub through: Timestamp,
-    pub is_current: bool,
-    pub(super) index: u32,
 }
 
 impl ReportingMonth {
-    pub fn new(
-        requested: Option<&str>,
-        zone: &TimeZone,
-        now: Timestamp,
-    ) -> Result<Self, ConfigError> {
-        let current = zone.to_datetime(now).strftime("%Y-%m").to_string();
-        let month = requested.unwrap_or(&current);
+    pub fn new(month: &str, zone: &TimeZone) -> Result<Self, ConfigError> {
         let invalid = || ConfigError::invalid("invalid month, expected YYYY-MM");
         let (year, number) = month.split_once('-').ok_or_else(invalid)?;
         if year.len() != 4
@@ -56,24 +46,9 @@ impl ReportingMonth {
             zone.to_timestamp(date.at(0, 0, 0, 0))
                 .map_err(|_| invalid())
         };
-        let end = midnight(next)?;
-        let last = Timestamp::from_microsecond(end.as_microsecond().saturating_sub(1))
-            .map_err(|_| invalid())?;
         Ok(Self {
-            label: month.to_owned(),
             start: midnight(first)?,
-            end,
-            through: now.min(last),
-            is_current: month == current,
-            index: u32::try_from(first.month() - 1).map_err(|_| invalid())?,
+            end: midnight(next)?,
         })
     }
-}
-
-pub fn monthly_share(amount: u64, months: u32, index: u32) -> Option<u64> {
-    if index >= months {
-        return None;
-    }
-    let count = u64::from(months);
-    Some(amount / count + u64::from(u64::from(index) < amount % count))
 }

@@ -1,6 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import json from "core-js-pure/es/json";
-import { decimalAmount, parseAmount } from "@/lib/amounts";
 import { parseExactJson, stringifyExactJson } from "../exact-json";
 import { HttpError } from "../http";
 import type { RateCard } from "./generated/RateCard";
@@ -12,23 +10,6 @@ import type { MutationCallbacks } from "./mutation";
 import type { ToolId } from "./types";
 
 // The Hub exposes the original config.json document, including omitted defaults.
-export interface HubSubscription {
-  id: string;
-  provider: string;
-  plan: string;
-  price_usd?: string;
-  period?: "monthly" | "annual";
-  include_in_roi?: boolean;
-}
-
-export interface UsageMapping {
-  tool?: ToolId;
-  provider?: string;
-  machine_id?: string;
-  subscription_id?: string;
-  api?: true;
-}
-
 export interface HubLoggingOverride {
   traces?: boolean;
   tools?: ToolId[];
@@ -70,8 +51,6 @@ export interface TokonomiConfig {
   watcher?: WatcherSettings;
   capture?: CapturePolicy;
   sync?: { usage?: boolean; traces?: boolean };
-  subscriptions: HubSubscription[];
-  usage_mappings?: UsageMapping[];
   reporting_time_zone?: string | null;
   model_aliases?: Record<string, string>;
   pricing_overrides?: Record<string, RateCard>;
@@ -122,24 +101,6 @@ function checkLogging(policy: HubLoggingOverride | undefined, field: string) {
   }
 }
 
-function checkMappings({ usage_mappings: rules, subscriptions }: TokonomiConfig) {
-  if (rules === undefined) return;
-  if (!Array.isArray(rules)) throw new SyntaxError("Expected a usage_mappings array");
-  const ids = new Set(subscriptions?.map((s) => s.id));
-  rules.forEach((rule, i) => {
-    const selectors = [rule?.tool, rule?.provider, rule?.machine_id].filter((v) => v != null);
-    if (!selectors.length || selectors.some((v) => typeof v !== "string" || !v.trim()))
-      throw new SyntaxError("usage_mappings[" + i + "] needs a tool, provider or machine ID");
-    const { api, subscription_id: id } = rule;
-    const useApi = api === true && id == null;
-    const usePlan = api == null && typeof id === "string" && ids.has(id);
-    if (!useApi && !usePlan)
-      throw new SyntaxError(
-        "usage_mappings[" + i + "] needs API billing or one existing subscription",
-      );
-  });
-}
-
 // Check editable shapes before a raw draft enters the form. The Hub validates the full document.
 export function parseConfigJson(text: string): TokonomiConfig {
   const value = parseExactJson(text);
@@ -180,42 +141,11 @@ export function parseConfigJson(text: string): TokonomiConfig {
     if (!isObject(card?.base) || (card.above_200k != null && !isObject(card.above_200k)))
       throw new SyntaxError("Expected a rate card for " + id);
   }
-  if (draft.subscriptions !== undefined) {
-    if (!Array.isArray(draft.subscriptions))
-      throw new SyntaxError("Expected a subscriptions array");
-    // Reject quoted overrides in the raw editor before they can become form inputs.
-    const originals = JSON.parse(text).subscriptions;
-    draft.subscriptions.forEach((entry, i) => {
-      if (
-        typeof entry?.id !== "string" ||
-        typeof entry.provider !== "string" ||
-        typeof entry.plan !== "string"
-      ) {
-        throw new SyntaxError("Expected a subscription ID, provider and plan");
-      }
-      if (
-        entry.price_usd !== undefined &&
-        (typeof originals[i].price_usd !== "number" || parseAmount(String(entry.price_usd)) == null)
-      ) {
-        throw new SyntaxError(
-          "Use a non-negative USD number with up to nine decimal places and no exponent",
-        );
-      }
-    });
-  }
-  checkMappings(draft);
   return draft;
 }
 
 export function formatConfigJson(config: TokonomiConfig): string {
-  if (!Array.isArray(config.subscriptions)) return stringifyExactJson(config);
-  const subscriptions = config.subscriptions.map((entry) => {
-    if (entry?.price_usd == null) return entry;
-    const amount = parseAmount(String(entry.price_usd));
-    if (amount === null) throw new SyntaxError("Invalid price_usd");
-    return { ...entry, price_usd: json.rawJSON(decimalAmount(amount)) };
-  });
-  return stringifyExactJson({ ...config, subscriptions });
+  return stringifyExactJson(config);
 }
 
 function normalizeConfigResponse(
@@ -320,7 +250,6 @@ export function useSaveConfigMutation(
         hubKeys.attribution,
         hubKeys.integrations,
         hubKeys.integration,
-        hubKeys.billing,
         hubKeys.sessions,
         hubKeys.sessionDetail,
         hubKeys.machines,

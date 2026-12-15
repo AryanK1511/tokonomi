@@ -38,3 +38,29 @@ pub struct RateCard {
     #[serde(default)]
     pub tier_mode: TierMode,
 }
+
+// An absent component must survive serialization in the integer-only catalog.
+pub const MISSING: u64 = u64::MAX;
+impl ModelRates {
+    pub(super) fn values(self) -> [u64; 6] {
+        [
+            self.input_micro_per_mtok,
+            self.output_micro_per_mtok,
+            self.thinking_micro_per_mtok,
+            self.cache_read_micro_per_mtok,
+            self.cache_write_5m_micro_per_mtok,
+            self.cache_write_1h_micro_per_mtok,
+        ]
+    }
+    pub(super) fn supplement(&mut self, other: Self) {
+        if self.cache_read_micro_per_mtok == MISSING {
+            self.cache_read_micro_per_mtok = other.cache_read_micro_per_mtok;
+        }
+        if self.cache_write_5m_micro_per_mtok == MISSING {
+            self.cache_write_5m_micro_per_mtok = other.cache_write_5m_micro_per_mtok;
+        }
+        if self.cache_write_1h_micro_per_mtok == MISSING {
+            self.cache_write_1h_micro_per_mtok = other.cache_write_1h_micro_per_mtok;
+        }
+    }
+}

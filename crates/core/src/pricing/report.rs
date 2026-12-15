@@ -5,12 +5,47 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Tool, UsageEvent};
 
-use super::cost::{event_picodollars, round_picodollars_to_nanodollars};
-use super::lookup::RateLookup;
-use super::rates::RateCard;
+use super::{
+    cost::{BUCKETS, counts, round_picodollars_to_nanodollars, tiers},
+    lookup::{Observation, RateLookup},
+    rates::MISSING,
+};
+use ts_rs::TS;
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PricingDetails {
+    #[ts(type = r#""complete" | "partial" | "unavailable""#)]
+    pub status: String,
+    #[ts(type = "number")]
+    pub last_checked_at_us: i64,
+    #[ts(type = "Record<string, number | bigint | null>")]
+    pub components: BTreeMap<String, Option<u64>>,
+    #[ts(type = "Record<string, number | bigint>")]
+    pub missing_tokens: BTreeMap<String, u64>,
+    #[ts(optional, type = "Record<string, Record<string, number | bigint>>")]
+    pub missing_by_model: Option<BTreeMap<String, BTreeMap<String, u64>>>,
+    pub rates: Vec<AppliedRate>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AppliedRate {
+    pub model: String,
+    #[ts(optional)]
+    pub provider: Option<String>,
+    pub source: String,
+    pub tier: String,
+    pub estimated: bool,
+    #[ts(type = "number")]
+    pub observed_at_us: i64,
+    #[ts(type = "Record<string, number | bigint | null>")]
+    pub micro_per_mtok: BTreeMap<String, Option<u64>>,
+}
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PricingReport {
+    #[serde(default)]
+    pub pricing: PricingDetails,
     pub total_cost_nanodollars: u64,
     pub cost_by_tool: BTreeMap<Tool, u64>,
     pub cost_by_model: BTreeMap<String, u64>,
@@ -54,39 +89,38 @@ pub fn price_events<'a>(
     price_components(events, catalog).0
 }
 
-pub(crate) struct EventPrices<'c, 'm, C> {
-    catalog: &'c C,
-    rates: BTreeMap<&'m str, Option<&'c RateCard>>,
+type ModelKey<'a> = (&'a str, Option<&'a str>);
+struct EventPrices<'a, 'm, C> {
+    catalog: &'a C,
+    rates: BTreeMap<ModelKey<'m>, Vec<Observation>>,
 }
 
-impl<'c, 'm, C: RateLookup> EventPrices<'c, 'm, C> {
-    pub(crate) fn new(catalog: &'c C) -> Self {
-        Self {
-            catalog,
-            rates: BTreeMap::new(),
-        }
-    }
-
-    fn rate(&mut self, model: &'m str) -> Option<&'c RateCard> {
-        *self
+impl<'m, C: RateLookup> EventPrices<'_, 'm, C> {
+    fn resolve(&mut self, event: &'m UsageEvent) -> Option<(&Observation, Option<&'static str>)> {
+        let provider = event.provider.as_deref();
+        let key = (event.model.as_str(), provider);
+        let series = self
             .rates
-            .entry(model)
-            .or_insert_with(|| self.catalog.rate(model))
-    }
-
-    pub(crate) fn picodollars(
-        &mut self,
-        event: &'m UsageEvent,
-    ) -> Option<(u128, Option<&'static str>)> {
-        let (card, fallback) = if let Some(rate) = self.rate(&event.model) {
-            (rate, None)
-        } else if event.tool == Tool::Codex && event.model == "codex-auto-review" {
-            let target = auto_review_model(event.timestamp);
-            (self.rate(target)?, Some(target))
-        } else {
-            return None;
-        };
-        Some((event_picodollars(&event.tokens, card), fallback))
+            .entry(key)
+            .or_insert_with(|| self.catalog.observations(key.0, provider));
+        let (series, fallback) =
+            if series.is_empty() && event.tool == Tool::Codex && event.model == "codex-auto-review"
+            {
+                let target = auto_review_model(event.timestamp);
+                (
+                    &*self
+                        .rates
+                        .entry((target, provider))
+                        .or_insert_with(|| self.catalog.observations(target, provider)),
+                    Some(target),
+                )
+            } else {
+                (self.rates.get(&key)?, None)
+            };
+        let index = series
+            .partition_point(|r| r.observed_at_us <= event.timestamp.as_microsecond())
+            .saturating_sub(1);
+        Some((series.get(index)?, fallback))
     }
 }
 
@@ -95,43 +129,124 @@ fn price_components<'a>(
     catalog: &impl RateLookup,
 ) -> (PricingReport, BTreeMap<Tool, u128>) {
     let mut report = PricingReport::default();
-    let mut total_picos: u128 = 0;
-    let mut tool_picos: BTreeMap<Tool, u128> = BTreeMap::new();
-    let mut model_picos: BTreeMap<String, u128> = BTreeMap::new();
-    let mut prices = EventPrices::new(catalog);
+    let mut tool_picos = BTreeMap::<Tool, u128>::new();
+    let mut model_picos = BTreeMap::<String, u128>::new();
+    let mut parts = [0u128; 6];
+    let mut priced = [false; 6];
+    let mut missing = BTreeMap::<&str, [u64; 6]>::new();
+    let mut applied = BTreeMap::new();
+    let mut prices = EventPrices {
+        catalog,
+        rates: BTreeMap::new(),
+    };
     for event in events {
-        tool_picos.entry(event.tool).or_default();
-
-        match prices.picodollars(event) {
-            Some((picos, fallback)) => {
-                if let Some(target) = fallback {
-                    let count = report
-                        .auto_review_estimates
-                        .entry(target.to_owned())
-                        .or_default();
-                    *count = count.saturating_add(1);
-                }
-                total_picos = total_picos.saturating_add(picos);
-                let t_entry = tool_picos.entry(event.tool).or_insert(0);
-                *t_entry = t_entry.saturating_add(picos);
-                let m_entry = model_picos.entry(event.model.clone()).or_insert(0);
-                *m_entry = m_entry.saturating_add(picos);
+        let by_tool = tool_picos.entry(event.tool).or_default();
+        let Some((rate, fallback)) = prices.resolve(event) else {
+            report.missing_price(event.tool, event.model.clone(), 1);
+            let entry = missing.entry(&event.model).or_default();
+            for (counter, n) in entry.iter_mut().zip(counts(&event.tokens)) {
+                *counter = counter.saturating_add(n);
             }
-            None => report.missing_price(event.tool, event.model.clone(), 1),
+            continue;
+        };
+        if let Some(target) = fallback {
+            let count = report
+                .auto_review_estimates
+                .entry(target.into())
+                .or_default();
+            *count = count.saturating_add(1);
+        }
+        let estimated =
+            fallback.is_some() || rate.observed_at_us > event.timestamp.as_microsecond();
+        let model = fallback.map_or(event.model.as_str(), |v| v);
+        let mut value = 0u128;
+        let mut incomplete = false;
+        for (tier, amounts, rates) in tiers(&event.tokens, &rate.card) {
+            if amounts == [0; 6] {
+                continue;
+            }
+            let key = (
+                model,
+                event.provider.as_deref(),
+                tier,
+                rate.observed_at_us,
+                estimated,
+            );
+            applied.entry(key).or_insert_with(|| AppliedRate {
+                model: model.into(),
+                provider: event.provider.clone(),
+                tier: tier.into(),
+                estimated,
+                source: rate.source.clone(),
+                observed_at_us: rate.observed_at_us,
+                micro_per_mtok: BUCKETS
+                    .into_iter()
+                    .zip(rates.values())
+                    .map(|(k, v)| (k.into(), (v != MISSING).then_some(v)))
+                    .collect(),
+            });
+            for (i, (n, price)) in amounts.into_iter().zip(rates.values()).enumerate() {
+                if n == 0 {
+                    continue;
+                }
+                if price == MISSING {
+                    let counter = &mut missing.entry(&event.model).or_default()[i];
+                    *counter = counter.saturating_add(n);
+                    incomplete = true;
+                } else {
+                    let amount = u128::from(n) * u128::from(price);
+                    priced[i] = true;
+                    parts[i] = parts[i].saturating_add(amount);
+                    value = value.saturating_add(amount);
+                }
+            }
+        }
+        if incomplete {
+            report.missing_price(event.tool, event.model.clone(), 1);
+        }
+        *by_tool = by_tool.saturating_add(value);
+        let by_model = model_picos.entry(event.model.clone()).or_default();
+        *by_model = by_model.saturating_add(value);
+    }
+    report.total_cost_nanodollars =
+        round_picodollars_to_nanodollars(parts.into_iter().fold(0, u128::saturating_add));
+    report.cost_by_tool = allocate(&tool_picos, report.total_cost_nanodollars);
+    report.cost_by_model = allocate(&model_picos, report.total_cost_nanodollars);
+    let details = &mut report.pricing;
+    details.rates = applied.into_values().collect();
+    details.last_checked_at_us = catalog.checked_at();
+    for (model, amounts) in missing {
+        for (name, n) in BUCKETS.into_iter().zip(amounts).filter(|(_, n)| *n > 0) {
+            let counter = details.missing_tokens.entry(name.into()).or_default();
+            *counter = counter.saturating_add(n);
+            details
+                .missing_by_model
+                .get_or_insert_default()
+                .entry(model.into())
+                .or_default()
+                .insert(name.into(), n);
         }
     }
-
-    report.total_cost_nanodollars = round_picodollars_to_nanodollars(total_picos);
-    report.cost_by_tool = allocate(&tool_picos, report.total_cost_nanodollars);
-    for (model, picos) in model_picos {
-        report
-            .cost_by_model
-            .insert(model, round_picodollars_to_nanodollars(picos));
+    details.status = if !priced.contains(&true) && !details.missing_tokens.is_empty() {
+        "unavailable"
+    } else if !details.missing_tokens.is_empty() {
+        "partial"
+    } else {
+        "complete"
     }
-
+    .into();
+    let split = allocate(
+        &BTreeMap::from_iter(BUCKETS.into_iter().zip(parts)),
+        report.total_cost_nanodollars,
+    );
+    for (i, name) in BUCKETS.into_iter().enumerate() {
+        let known = priced[i] || !details.missing_tokens.contains_key(name);
+        details
+            .components
+            .insert(name.into(), known.then_some(split[name]));
+    }
     (report, tool_picos)
 }
-
 // Round once per report. Divide that integer first among rows, then among their Tools.
 // Using sorted keys as the final tie-breaker keeps the result independent of event order.
 fn allocate<K: Ord + Clone>(picos: &BTreeMap<K, u128>, target: u64) -> BTreeMap<K, u64> {

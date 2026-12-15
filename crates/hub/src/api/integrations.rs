@@ -44,7 +44,6 @@ struct Integration {
     machines: Vec<MachineIntegration>,
     built_in: bool,
     editable: bool,
-    subscription_provider: Option<String>,
 }
 
 impl Integration {
@@ -58,9 +57,6 @@ impl Integration {
             machines: Vec::new(),
             built_in: builtin(item.id).is_some(),
             editable,
-            subscription_provider: builtin(item.id)
-                .and_then(|m| m.subscription.as_ref())
-                .map(|s| s.provider.to_owned()),
         }
     }
 }
@@ -69,7 +65,6 @@ impl Integration {
 #[ts(export)]
 struct IntegrationsResponse {
     integrations: Vec<Integration>,
-    plans: Vec<tokonomi_core::config::PlanEntry>,
     rejected: Vec<String>,
     local_machine_id: String,
     revision: Option<String>,
@@ -170,7 +165,6 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
             machines: vec![],
             built_in: false,
             editable: false,
-            subscription_provider: None,
         });
     }
     let mut integrations: Vec<_> = registry
@@ -182,7 +176,6 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
     let rejected = registry.rejected();
     Json(IntegrationsResponse {
         integrations,
-        plans: tokonomi_core::config::bundled_plan_catalog(),
         rejected,
         revision,
         local_machine_id: state.local_machine_id.clone(),

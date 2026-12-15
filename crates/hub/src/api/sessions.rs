@@ -5,8 +5,7 @@ use axum::extract::{Path as UrlPath, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use tokonomi_core::billing::attribution;
-use tokonomi_core::model::{BillingMethod, TokenCounts, Tool, UsageEvent};
+use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{ConfiguredPrices, grouped_prices, price_events};
 use tokonomi_store::hub::{SEARCH_LIMIT_CAP, SearchFilter, SessionRollup};
 use ts_rs::TS;
@@ -220,7 +219,7 @@ pub(crate) async fn sessions_route(
     if !matches!(measure, None | Some("cost" | "tokens")) {
         return Err(bad_request("invalid measure"));
     }
-    let catalog = scope.config.configured_prices(state.price_catalog());
+    let catalog = state.configured_prices(&scope.config);
     let mut cost = price_events(rows.iter().map(|r| &r.event), &catalog).total_cost_nanodollars;
     let mut window = SearchFilter {
         since_us: scope.since_us,
@@ -348,10 +347,13 @@ pub(crate) struct OptionalToolQuery {
 #[derive(Serialize, TS)]
 #[ts(rename = "SessionStep")]
 struct SessionStepDto {
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credited_machine_id: Option<String>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credited_session_id: Option<String>,
     provider: Option<String>,
-    billing_method: Option<BillingMethod>,
-    subscription_id: Option<String>,
-    plan: Option<String>,
     actual_spend_nanodollars: Option<String>,
     priced: bool,
     estimated_using: Option<String>,
@@ -493,7 +495,7 @@ pub(crate) async fn session_detail_route(
     }
 
     let config = state.with_document(Clone::clone);
-    let catalog = config.configured_prices(state.price_catalog());
+    let catalog = state.configured_prices(&config);
     let root_events = events_by_session
         .get(&detail.session.session_id)
         .map(Vec::as_slice)
@@ -520,6 +522,10 @@ pub(crate) async fn session_detail_route(
         &mut visited,
     );
 
+    let credits = match state.store.credits(false) {
+        Ok(c) => c,
+        Err(err) => return error_response(&store_err(err)),
+    };
     let start_us = detail.session.first_event_us;
     let mut steps = Vec::with_capacity(detail.steps.len());
     for (idx, ev) in detail.steps.iter().enumerate() {
@@ -535,11 +541,10 @@ pub(crate) async fn session_detail_route(
             Some(sub) => format!("{} · {sub}", ev.model),
             None => format!("{} · turn {}", ev.model, idx + 1),
         };
-        let billing = attribution(&config, &machine_id, ev);
+        let owner = credits.owner(&machine_id, ev);
         steps.push(SessionStepDto {
-            billing_method: billing.method,
-            plan: ev.plan.clone(),
-            subscription_id: billing.subscription_id.map(str::to_owned),
+            credited_machine_id: owner.map(|o| o.0.clone()),
+            credited_session_id: owner.map(|o| o.1.clone()),
             actual_spend_nanodollars: ev.actual_spend_nanodollars.map(|n| n.to_string()),
             event_id: ev.event_id.clone(),
             timestamp: format_ts_us(ts_us),

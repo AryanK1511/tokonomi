@@ -122,24 +122,12 @@ export function ActivityTimeline({ steps, zone }: { steps: SessionStep[]; zone: 
 
 function EventBreakdown({ step }: { step: SessionStep }) {
   const value = step.priced ? formatUsdFromNanodollars(step.cost_nanodollars) : "Missing rate";
-  const billing =
-    step.billing_method === "subscription"
-      ? "Subscription · " + (step.subscription_id || "Unassigned")
-      : step.billing_method === "api"
-        ? "API"
-        : "Unknown billing";
   const tokens = step.tokens;
   const rows = [
     ["Session", step.session_id],
     ["Model", step.model],
     ["Provider", step.provider ?? "Unknown"],
-    ["Billing", billing],
-    ["Plan", step.plan],
-    ["Actual spend", formatMoney(step.actual_spend_nanodollars)],
-    [
-      "Estimated API spend",
-      step.billing_method === "api" && step.actual_spend_nanodollars == null ? value : null,
-    ],
+    ["Reported charges", step.actual_spend_nanodollars == null ? null : formatMoney(step.actual_spend_nanodollars)],
     ["API-equivalent value", value],
     ["Estimated using", step.estimated_using],
     ["Input", formatInteger(tokens.input_tokens)],

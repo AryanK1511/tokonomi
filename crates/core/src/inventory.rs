@@ -27,6 +27,7 @@ pub enum IntegrationStatus {
 #[ts(export)]
 pub enum IntegrationError {
     SourceUnavailable,
+    UnresolvedRepair,
     InvalidDefinition,
     UnsupportedFormat,
 }

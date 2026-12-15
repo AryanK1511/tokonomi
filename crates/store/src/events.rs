@@ -5,9 +5,7 @@ use diesel::prelude::*;
 use diesel::sqlite::Sqlite;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use tokonomi_core::model::{
-    BillingMethod, SubagentFilter, TokenCounts, Tool, UsageEvent, merge_events,
-};
+use tokonomi_core::model::{SubagentFilter, TokenCounts, Tool, UsageEvent, merge_events};
 use tokonomi_core::num::{to_i64, to_u64};
 
 use crate::connection::read_only;
@@ -50,8 +48,6 @@ pub(crate) struct EventRow {
     cache_write_1h_tokens: i64,
     provider: Option<String>,
     response_hash: Option<String>,
-    billing_method: Option<String>,
-    plan: Option<String>,
     actual_spend_nanodollars: Option<String>,
     billing_observed_us: Option<String>,
 }
@@ -65,11 +61,6 @@ fn event_to_row(machine_id: &str, e: &UsageEvent) -> Result<EventRow, StoreError
             .transpose()?,
         machine_id: machine_id.to_owned(),
         provider: e.provider.clone(),
-        billing_method: e.billing_method.map(|method| match method {
-            BillingMethod::Api => "api".to_owned(),
-            BillingMethod::Subscription => "subscription".to_owned(),
-        }),
-        plan: e.plan.clone(),
         actual_spend_nanodollars: e.actual_spend_nanodollars.map(|n| n.to_string()),
         response_hash: e.response_hash.clone(),
         event_id: e.event_id.clone(),
@@ -99,13 +90,6 @@ pub(crate) fn row_to_event(r: EventRow) -> Result<UsageEvent, StoreError> {
             .map(serde_json::from_str)
             .transpose()?,
         provider: r.provider,
-        billing_method: match r.billing_method.as_deref() {
-            None => None,
-            Some("api") => Some(BillingMethod::Api),
-            Some("subscription") => Some(BillingMethod::Subscription),
-            Some(_) => return Err(StoreError::Database("invalid billing method".into())),
-        },
-        plan: r.plan,
         actual_spend_nanodollars: r
             .actual_spend_nanodollars
             .map(|s| s.parse::<u64>())
@@ -140,6 +124,12 @@ pub(crate) fn upsert_events(
     let mut inserted = 0;
     let mut touched = BTreeSet::new();
     for event in batch {
+        if event.response_hash.is_some() {
+            diesel::sql_query("INSERT OR IGNORE INTO usage_receipts(machine,event) VALUES (?,?)")
+                .bind::<diesel::sql_types::Text, _>(machine)
+                .bind::<diesel::sql_types::Text, _>(&event.event_id)
+                .execute(conn)?;
+        }
         let prior = usage_events::table
             .find((machine, &event.event_id))
             .select(EventRow::as_select())
@@ -319,10 +309,14 @@ impl TokonomiStore {
             machine_id: Some(self.local_machine_id.clone()),
             subagents: filter.subagents,
         };
-        self.query_events(&range, filter.model.as_deref())?
+        let credits = self.credits(true)?;
+        let mut events = self
+            .query_events(&range, filter.model.as_deref())?
             .into_iter()
             .map(row_to_event)
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        events.retain_mut(|e| credits.include(&self.local_machine_id, e));
+        Ok(events)
     }
 
     pub fn list_local_unsynced_events(&self, limit: usize) -> Result<Vec<UsageEvent>, StoreError> {
@@ -383,6 +377,10 @@ impl TokonomiStore {
                     acknowledged += 1;
                 }
             }
+            diesel::sql_query("UPDATE usage_replacements SET pending=0 WHERE machine=? AND pending=1 AND NOT EXISTS (
+                SELECT 1 FROM json_each(replacements) r LEFT JOIN usage_events u ON u.machine_id=usage_replacements.machine AND u.event_id=r.value
+                WHERE u.synced_at IS NULL)")
+                .bind::<diesel::sql_types::Text,_>(&self.local_machine_id).execute(conn)?;
             Ok(acknowledged)
         })
     }
@@ -442,8 +440,6 @@ mod tests {
         UsageEvent {
             provider: None,
             billing_observed_us: None,
-            billing_method: None,
-            plan: None,
             actual_spend_nanodollars: None,
             response_hash: None,
             event_id: id.to_owned(),

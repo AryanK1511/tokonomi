@@ -3,4 +3,4 @@ import type { Capability } from "./Capability";
 import type { MachineIntegration } from "./MachineIntegration";
 import type { ToolId } from "./ToolId";
 
-export type Integration = { id: ToolId, name: string, color: string, icon: string | null, capabilities: Array<Capability>, machines: Array<MachineIntegration>, built_in: boolean, editable: boolean, subscription_provider: string | null, };
+export type Integration = { id: ToolId, name: string, color: string, icon: string | null, capabilities: Array<Capability>, machines: Array<MachineIntegration>, built_in: boolean, editable: boolean, };

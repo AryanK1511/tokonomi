@@ -11,13 +11,9 @@ pub(crate) const MANIFEST: Builtin = Builtin {
         "Library/Application Support/orca/agy-sessions/*/conversations",
     ],
     setting: "conversations_dirs",
-    subscription: Some(crate::registry::PlanSource {
-        provider: "google",
-        detect: None,
-    }),
     aliases: &["agy"],
     trace: Some(crate::registry::TraceFormat::AntigravityDb),
-    accepts: |p| {
+    accepts: |p, _| {
         p.extension().is_some_and(|e| e == "db") && !p.ends_with("conversation_summaries.db")
     },
     read: super::reader::read,

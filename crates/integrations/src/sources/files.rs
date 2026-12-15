@@ -24,6 +24,14 @@ pub fn tail(
     path: &Path,
     saved: Option<&SourceCursor>,
 ) -> Result<Option<(SourceCursor, Vec<u8>)>, StoreError> {
+    if crate::history::compressed(path) {
+        let id = crate::history::snapshot_id(path, &path.metadata()?)?;
+        if saved.is_some_and(|c| c.file_id == id) {
+            return Ok(None);
+        }
+        let cursor = effective_jsonl_cursor(&path.to_string_lossy(), None, id.as_deref(), 0);
+        return Ok(Some((cursor, crate::history::read(path)?)));
+    }
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let cursor = effective_jsonl_cursor(
@@ -90,7 +98,7 @@ pub(crate) fn snapshot(
     saved: Option<&SourceCursor>,
     parse: impl FnOnce(&Value) -> Option<Vec<UsageEvent>>,
 ) -> ReadResult {
-    let bytes = std::fs::read(path)?;
+    let bytes = crate::history::read(path)?;
     let cursor = SourceCursor {
         source_path: path.to_string_lossy().into_owned(),
         file_id: file_identity(&path.metadata()?),
@@ -116,13 +124,9 @@ pub(crate) fn database(
     saved: Option<&SourceCursor>,
     parse: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<Vec<UsageEvent>>,
 ) -> ReadResult {
-    use rusqlite::{Connection, OpenFlags};
     use sha2::{Digest, Sha256};
     let events = (|| {
-        let mut db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let mut db = crate::history::database(path)?;
         db.busy_timeout(std::time::Duration::from_secs(2))?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
         let tx = db.transaction()?;

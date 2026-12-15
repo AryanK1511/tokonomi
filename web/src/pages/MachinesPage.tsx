@@ -7,6 +7,7 @@ import {
   type CreateJoinTokenResponse,
   type MachineSummary,
 } from "@/api/hub/machines";
+import { useProgressQuery, type MachineProgress } from "@/api/hub/progress";
 import { useCatalog } from "@/components/integrations/Catalog";
 import { Button, Modal, StatusPill } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
@@ -16,6 +17,7 @@ import "@/components/activity/activity-tables.css";
 
 export function MachinesPage() {
   const { filters, zone } = useActivity();
+  const { data: progress } = useProgressQuery();
   const { data, isError, refetch } = useMachinesQuery(filters);
   const [target, setTarget] = useState<MachineSummary>();
   const join = useCreateJoinTokenMutation();
@@ -70,6 +72,9 @@ export function MachinesPage() {
                     <StatusPill status={m.status} />
                     <div className="mt-1 text-xs text-[var(--text-secondary)]">
                       <ScanStatus machine={m} zone={zone} />
+                      {!m.revoked_at && (
+                        <ImportCounts report={progress?.machines.find((p) => p.machine_id === m.machine_id)} zone={zone} />
+                      )}
                     </div>
                   </td>
                   <td data-label="Last contact" className="font-mono">
@@ -93,6 +98,11 @@ export function MachinesPage() {
                     </span>
                     <div className="text-xs text-[var(--text-secondary)]">
                       {m.active_tools.map((tool) => meta(tool, m.machine_id).label).join(" · ")}
+                      {m.unresolved_repairs?.map((tool) => (
+                        <p key={tool} className="text-[var(--status-warn)]">
+                          {meta(tool, m.machine_id).label} history repair pending
+                        </p>
+                      ))}
                     </div>
                   </td>
                   <td data-label="Access" className="text-right">
@@ -137,6 +147,23 @@ export function MachinesPage() {
       </Modal>
       {target && <RevokeDialog machine={target} close={() => setTarget(undefined)} />}
     </>
+  );
+}
+
+function ImportCounts({ report, zone }: { report?: MachineProgress; zone: string }) {
+  if (!report?.updated_at_us) return null;
+  const { usage, capture, status, updated_at_us } = report;
+  const time = new Date(updated_at_us / 1000).toISOString();
+  return (
+    <div className="mt-1 space-y-0.5 tabular-nums">
+      {usage.total > 0 && <div>Usage {formatInteger(usage.processed)} of {formatInteger(usage.total)}</div>}
+      {capture.total > 0 && <div>Traces {formatInteger(capture.processed)} of {formatInteger(capture.total)}</div>}
+      {status === "offline" && (
+        <time dateTime={time} title={formatTimestamp(time, zone)}>
+          Last report {formatRelativeTime(time)}
+        </time>
+      )}
+    </div>
   );
 }
 

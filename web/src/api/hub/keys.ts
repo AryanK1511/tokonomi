@@ -13,7 +13,6 @@ export const hubKeys = {
   progress: resource<never>("progress"),
   integrations: resource<never>("integrations"),
   integration: resource<{ id: string }>("integration"),
-  billing: resource<{ month?: string; time_zone?: string }>("billing"),
   initialScan: resource<never>("initial-scan"),
   overview: resource<ActivityFilters>("overview"),
   attribution: resource<ActivityFilters & { groupBy: AttributionGroupBy }>("attribution"),

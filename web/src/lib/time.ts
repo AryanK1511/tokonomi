@@ -12,6 +12,7 @@ export const presets = {
   this_week: "This week",
   this_month: "This month",
   previous_month: "Previous month",
+  this_year: "This year",
   all: "All time",
 } as const;
 
@@ -79,6 +80,8 @@ function calendarBounds(range: string, zone: string, now: number) {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   } else if (range === "this_week") {
     cursor.setUTCDate(cursor.getUTCDate() - ((cursor.getUTCDay() + 6) % 7));
+  } else if (range === "this_year") {
+    cursor.setUTCMonth(0, 1);
   } else if (range === "this_month" || range === "previous_month") {
     cursor.setUTCDate(1);
     if (range === "previous_month") {

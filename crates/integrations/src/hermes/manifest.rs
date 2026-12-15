@@ -8,9 +8,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".hermes/logs", ".hermes/profiles/*/logs"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("agent.log"),
+    accepts: |p, _| p.ends_with("agent.log"),
     read: super::reader::read,
 };

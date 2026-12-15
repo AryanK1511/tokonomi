@@ -8,9 +8,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".local/share/opencode"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| crate::sources::opencode::accepts(p, "opencode"),
+    accepts: |p, _| crate::sources::opencode::accepts(p, "opencode"),
     read: crate::sources::opencode::read,
 };

@@ -205,23 +205,12 @@ impl SubagentFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum BillingMethod {
-    Api,
-    Subscription,
-}
-
-/// A sparse snapshot may inherit billing evidence from an earlier response record.
+/// A sparse snapshot may inherit a provider or charge from an earlier response record.
 /// Absent fields use the event timestamp, so ordinary events need no extra payload.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BillingObservedUs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    method: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     charge: Option<i64>,
 }
@@ -234,10 +223,6 @@ pub struct UsageEvent {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_method: Option<BillingMethod>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_spend_nanodollars: Option<u64>,
     pub event_id: String,
@@ -372,18 +357,6 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         |e| e.provider.as_ref().filter(|s| !s.is_empty()),
         |t| t.provider,
     );
-    let (billing_method, method_at) = latest_evidence(
-        existing,
-        incoming,
-        |e| e.billing_method.as_ref(),
-        |t| t.method,
-    );
-    let (plan, plan_at) = latest_evidence(
-        existing,
-        incoming,
-        |e| e.plan.as_ref().filter(|s| !s.is_empty()),
-        |t| t.plan,
-    );
     let (actual_spend_nanodollars, charge_at) = latest_evidence(
         existing,
         incoming,
@@ -392,15 +365,11 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
     );
     let observed = BillingObservedUs {
         provider: provider_at,
-        method: method_at,
-        plan: plan_at,
         charge: charge_at,
     };
     UsageEvent {
         billing_observed_us: (observed != BillingObservedUs::default()).then(|| Box::new(observed)),
         provider,
-        billing_method,
-        plan,
         actual_spend_nanodollars,
         response_hash: pick_optional(
             &existing.response_hash,

@@ -39,7 +39,23 @@ pub fn merge_source_catalogs(
     if let Some(l) = litellm {
         generated_at = generated_at.max(l.generated_at);
         for (k, v) in &l.models {
-            models.insert(k.clone(), *v);
+            let mut resolved = *v;
+            // Bare names alone do not prove that two vendors are interchangeable.
+            let key = if k.starts_with('@') {
+                Some(k.clone())
+            } else {
+                super::lookup::publisher(k).map(|p| format!("@{p}/{k}"))
+            };
+            if let Some(other) = key.and_then(|key| models_dev?.models.get(&key)) {
+                resolved.base.supplement(other.base);
+                if let (Some(high), Some(extra)) = (&mut resolved.above_200k, other.above_200k) {
+                    high.supplement(extra);
+                }
+            }
+            if models.contains_key(&format!("models.dev:{k}")) {
+                models.insert(format!("litellm:{k}"), *v);
+            }
+            models.insert(k.clone(), resolved);
         }
     }
 

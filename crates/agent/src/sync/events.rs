@@ -151,6 +151,12 @@ impl EventSyncer {
         {
             client.expire_policy();
         }
+        let pending = store.pending_corrections()?;
+        let reserved: std::collections::HashSet<_> = pending
+            .iter()
+            .flat_map(|c| &c.replacement_event_ids)
+            .collect();
+        let mut replacements = pending.iter().peekable();
         let mut batches_sent = 0u64;
         let mut events_synced = 0u64;
         let mut cursor: Option<(Timestamp, String)> = None;
@@ -162,7 +168,34 @@ impl EventSyncer {
                     break;
                 }
                 let mut batch = Vec::new();
-                'pages: loop {
+                let mut corrections = Vec::new();
+                // Keep a correction and its complete replacement set in the same request.
+                while let Some(change) = replacements.peek().copied() {
+                    if !batch.is_empty()
+                        && batch.len() + change.replacement_event_ids.len() > MAX_INGEST_BATCH
+                    {
+                        break;
+                    }
+                    replacements.next();
+                    let rows = store.replacement_events(&change.replacement_event_ids)?;
+                    if rows.len() == change.replacement_event_ids.len()
+                        && rows.len() <= MAX_INGEST_BATCH
+                        && rows
+                            .iter()
+                            .all(|e| filter.allows_usage(e.tool, e.project.as_deref()))
+                    {
+                        for row in rows {
+                            if !batch
+                                .iter()
+                                .any(|e: &UsageEvent| e.event_id == row.event_id)
+                            {
+                                batch.push(row);
+                            }
+                        }
+                        corrections.push(change);
+                    }
+                }
+                'pages: while corrections.is_empty() {
                     let page = store.list_local_unsynced_events_after(
                         cursor.as_ref().map(|(ts, id)| (*ts, id.as_str())),
                         MAX_INGEST_BATCH,
@@ -172,7 +205,9 @@ impl EventSyncer {
                     }
                     for e in page {
                         cursor = Some((e.timestamp, e.event_id.clone()));
-                        if filter.allows_usage(e.tool, e.project.as_deref()) {
+                        if !reserved.contains(&e.event_id)
+                            && filter.allows_usage(e.tool, e.project.as_deref())
+                        {
                             batch.push(e);
                             if batch.len() == MAX_INGEST_BATCH {
                                 break 'pages;
@@ -186,6 +221,8 @@ impl EventSyncer {
                 #[derive(Serialize)]
                 struct Ingest<'a> {
                     events: &'a [UsageEvent],
+                    #[serde(skip_serializing_if = "Vec::is_empty")]
+                    corrections: Vec<&'a tokonomi_store::Correction>,
                 }
                 // Keep original projects for policy rechecks after the reply. A local path is
                 // never portable metadata for a custom reader.
@@ -200,7 +237,10 @@ impl EventSyncer {
                         event.project = None;
                     }
                 }
-                let body = serde_json::to_string(&Ingest { events: &wire })?;
+                let body = serde_json::to_string(&Ingest {
+                    events: &wire,
+                    corrections,
+                })?;
                 // The live settings or the other transport's policy may have changed
                 // while this page was being assembled. Rebuild from unsynced rows.
                 if client
@@ -208,6 +248,7 @@ impl EventSyncer {
                     .is_none_or(|p| client.filter(capture, sync, &p) != filter)
                 {
                     cursor = None;
+                    replacements = pending.iter().peekable();
                     continue;
                 }
                 (AgentEndpoint::Ingest, body, batch)
@@ -410,8 +451,6 @@ mod tests {
         UsageEvent {
             provider: None,
             billing_observed_us: None,
-            billing_method: None,
-            plan: None,
             actual_spend_nanodollars: None,
             response_hash: None,
             event_id: key.to_owned(),
@@ -669,8 +708,6 @@ mod tests {
                 event("a"),
                 UsageEvent {
                     provider: None,
-                    billing_method: None,
-                    plan: None,
                     actual_spend_nanodollars: None,
                     response_hash: None,
                     tool: Tool::Codex,
@@ -727,8 +764,6 @@ mod tests {
             .collect();
         events.push(UsageEvent {
             provider: None,
-            billing_method: None,
-            plan: None,
             actual_spend_nanodollars: None,
             response_hash: None,
             tool: Tool::Codex,
@@ -771,8 +806,6 @@ mod tests {
         let events: Vec<_> = (0..2 * MAX_INGEST_BATCH + 2)
             .map(|i| UsageEvent {
                 provider: None,
-                billing_method: None,
-                plan: None,
                 actual_spend_nanodollars: None,
                 response_hash: None,
                 tool: if i % 2 == 0 {

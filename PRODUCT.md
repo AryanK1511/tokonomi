@@ -20,11 +20,11 @@ Tokonomi brings usage, costs and searchable agent history together across tools 
 
 ## Operating Context
 
-Developers check recent consumption, investigate unexpected changes, revisit decisions in earlier conversations and evaluate subscriptions. They may start with a time interval, a project or a remembered phrase.
+Developers check recent consumption, investigate unexpected changes, revisit decisions in earlier conversations and compare costs over time. They may start with a time interval, a project or a remembered phrase.
 
 ## Capabilities and Constraints
 
 - Attribute usage to the selected interval, including the relevant portion of sessions that span its boundaries.
-- Distinguish actual charges, estimated API spend, API-equivalent value and token consumption.
+- Distinguish reported charges, API-equivalent value and token consumption.
 - Keep usage useful when a source provides partial data. Make gaps in pricing, session attribution and transcript availability visible.
 - Respect collection and retention settings. Support investigation without requiring conversation capture.

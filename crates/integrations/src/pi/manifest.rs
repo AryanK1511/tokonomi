@@ -8,9 +8,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".pi/agent/sessions"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: crate::reader::jsonl,
+    accepts: |p, _| crate::reader::jsonl(p),
     read: crate::sources::pi::read,
 };

@@ -2,6 +2,11 @@
 //! Behavior: spec/store.md
 
 mod connection;
+mod credit;
+mod prices;
+mod repair;
+pub use credit::Credits;
+pub use repair::{Correction, PendingRepair};
 mod cursors;
 mod error;
 mod events;

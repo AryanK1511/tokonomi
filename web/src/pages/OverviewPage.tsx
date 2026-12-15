@@ -1,12 +1,16 @@
-import { useState } from "react";
-import { Undo2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useProgressQuery } from "@/api/hub/progress";
+import { useCatalog } from "@/components/integrations/Catalog";
+import { UsageBreakdown } from "@/components/activity/UsageBreakdown";
+import { ChevronDown, Undo2, X } from "lucide-react";
 import { useOverviewQuery, type BurnPoint, type OverviewResponse } from "@/api/hub/overview";
 import { useSessionsQuery } from "@/api/hub/sessions";
 import { scanning, useInitialScanQuery } from "@/api/hub/initial-scan";
 import { InitialScan } from "@/components/activity/InitialScan";
-import { SubscriptionROI } from "@/components/activity/SubscriptionROI";
 import type { Measure } from "@/api/hub/types";
 import { UsageChart } from "@/components/activity/UsageChart";
+import { ToolUsage } from "@/components/activity/ToolUsage";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button, HubUnavailableBanner } from "@/components/ui/primitives";
 import { clearBucket, useActivity } from "@/lib/activity";
@@ -16,9 +20,13 @@ import { formatTimestamp } from "@/lib/time";
 import "@/components/activity/overview.css";
 
 function Metrics({ data }: { data: OverviewResponse }) {
+  const [expanded, setExpanded] = useState<number>();
   const events = data.by_tool.reduce((n, t) => n + t.event_count, 0);
   const tokens = sumTokens(data.total_tokens);
-  const api = formatApiValue(data.cost_nanodollars, data.unpriced_events, events);
+  const status = data.pricing?.status;
+  const api = status === "unavailable" ? "Unavailable" : status
+    ? formatMoney(String(data.cost_nanodollars))
+    : formatApiValue(data.cost_nanodollars, data.unpriced_events, events);
   const cards = [
     [
       "Tokens",
@@ -28,19 +36,20 @@ function Metrics({ data }: { data: OverviewResponse }) {
     [
       "API-equivalent value",
       api.replace(" (partial)", ""),
-      data.unpriced_events
+      status === "partial" ? "Partial pricing" : data.unpriced_events
         ? data.unpriced_events === events
           ? "Missing model rates"
           : "Partial pricing"
-        : "At model rates",
-    ],
-    ["Actual spend", formatMoney(data.actual_spend_nanodollars), "Reported charges"],
-    [
-      "Estimated API spend",
-      formatMoney(data.estimated_api_spend_nanodollars),
-      data.unpriced_api_events ? "Some API rates are missing" : "Usage without reported charges",
+        : "Estimated at model rates",
     ],
   ];
+  if (data.actual_spend_nanodollars != null) {
+    cards.push([
+      "Reported charges",
+      formatMoney(data.actual_spend_nanodollars),
+      "Only charges recorded by tools",
+    ]);
+  }
   return (
     <>
       <dl className="metrics">
@@ -53,29 +62,29 @@ function Metrics({ data }: { data: OverviewResponse }) {
             >
               {value}
             </dd>
-            <dd className="caption">{detail}</dd>
+            <dd className="caption">
+              {detail}
+              {(i === 0 || (i === 1 && data.pricing)) && (
+                <button
+                  className="breakdown-toggle"
+                  aria-label={i === 0 ? "Token breakdown" : "Pricing breakdown"}
+                  aria-expanded={expanded === i}
+                  aria-controls={expanded === i ? "usage-breakdown" : undefined}
+                  onClick={() => setExpanded(expanded === i ? undefined : i)}
+                >
+                  Details <ChevronDown size={14} aria-hidden />
+                </button>
+              )}
+            </dd>
           </div>
         ))}
       </dl>
+      {expanded != null && <UsageBreakdown data={data} showRates={expanded === 1} />}
       <div className="price-notes">
         {data.unpriced_events > 0 && (
           <p>
             {formatInteger(data.unpriced_events)} {data.unpriced_events === 1 ? "event" : "events"}{" "}
             missing rates for {data.unpriced_models.join(", ")}.
-          </p>
-        )}
-        {Object.entries(data.auto_review_estimates).map(([model, count]) => (
-          <p key={model}>
-            {formatInteger(count)} codex-auto-review events estimated at {model} rates.
-          </p>
-        ))}
-        {data.unassigned_tokens > 0 && (
-          <p>
-            {formatInteger(data.unassigned_tokens)} unassigned tokens
-            {data.unknown_billing_tokens > 0 &&
-              (BigInt(data.unknown_billing_tokens) === BigInt(data.unassigned_tokens)
-                ? " with unknown billing"
-                : `, including ${formatInteger(data.unknown_billing_tokens)} with unknown billing`)}
           </p>
         )}
       </div>
@@ -141,7 +150,35 @@ export function OverviewPage() {
   const { filters, params, setParams, zone } = useActivity();
   const { data, error, refetch } = useOverviewQuery(filters);
   const { data: scan, isError: scanError } = useInitialScanQuery();
-  const importing = !scanError && scanning(scan);
+  const { data: progress } = useProgressQuery();
+  const { local, tools } = useCatalog();
+  const included = (selection: string | string[] | undefined, id: string) =>
+    !selection || selection === "all" || (Array.isArray(selection) ? selection.includes(id) : selection === id);
+  const selectedMachines = progress?.machines.filter(
+    (machine) => machine.status === "online" && included(filters.machine_id, machine.machine_id),
+  );
+  const showLocal = !scanError && local && included(filters.machine_id, local);
+  const importing = selectedMachines?.some((machine) =>
+    Object.entries(machine.tools).some(([id, { usage }]) =>
+      included(filters.tool, id) && usage.processed < usage.total,
+    ),
+  ) || Boolean(showLocal && !filters.tool && scanning(scan));
+  const failed = tools.filter((tool) => included(filters.tool, tool.id) &&
+    tool.machines.some((source) => source.status === "error" && source.allowed &&
+      selectedMachines?.some((machine) => machine.machine_id === source.machine_id)),
+  );
+  const wasImporting = useRef(false);
+  useEffect(() => {
+    if (importing) {
+      const timer = window.setInterval(() => void refetch({ cancelRefetch: false }), 2_000);
+      wasImporting.current = true;
+      return () => window.clearInterval(timer);
+    }
+    if (wasImporting.current) {
+      wasImporting.current = false;
+      void refetch();
+    }
+  }, [importing, refetch]);
   const [previous, setPrevious] = useState<URLSearchParams>();
   const measure = params.get("measure") === "cost" ? "cost" : "tokens";
   const selected = data?.burn_series.find(
@@ -179,7 +216,17 @@ export function OverviewPage() {
 
   return (
     <>
-      {scan && !scanError && <InitialScan scan={scan} />}
+      {scan && showLocal && <InitialScan scan={scan} />}
+      {(importing || failed.length > 0) && (
+        <p className="mb-4 text-sm text-[var(--text-secondary)]" role="status">
+          {importing
+            ? "Totals are partial while usage imports."
+            : "Usage is incomplete. Some files could not be read for " + failed.map((t) => t.name).join(", ") + "."}
+          {" "}<Link className="underline underline-offset-2" to={"/machines?" + params.toString()}>
+            {importing ? "View progress" : "Check machines"}
+          </Link>
+        </p>
+      )}
       {data && !error && <Metrics data={data} />}
       <section className="overview-group" aria-labelledby="usage">
         <div className="page-line">
@@ -232,7 +279,7 @@ export function OverviewPage() {
       {!error && selected && (
         <Contributors point={selected} measure={measure} clear={() => setParams(next())} />
       )}
-      <SubscriptionROI />
+      {data && !error && <ToolUsage report={data} />}
     </>
   );
 }

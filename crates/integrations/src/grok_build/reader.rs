@@ -44,7 +44,7 @@ fn inference(
 
 pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadResult {
     // The bounded unified log trims its beginning in place, even when its size is unchanged.
-    let bytes = std::fs::read(path)?;
+    let bytes = crate::history::read(path)?;
     let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
     let id = tokonomi_core::fs::file_identity(&path.metadata()?);
     let mut cursor = effective_jsonl_cursor(&path.to_string_lossy(), None, id.as_deref(), 0);

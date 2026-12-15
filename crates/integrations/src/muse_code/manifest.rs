@@ -8,9 +8,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".local/share/muse/sessions"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("session.jsonl"),
+    accepts: |p, _| p.ends_with("session.jsonl"),
     read: super::reader::read,
 };

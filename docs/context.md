@@ -6,8 +6,8 @@ Tokonomi helps developers understand their AI coding activity across the machine
 
 - Identify a change in token usage or API-equivalent value, narrow the time range, then inspect the contributing sessions and their subagents.
 - Look up a word from a prompt, reply or tool result and return to the matching turn in a captured trace. A session without a trace still contributes to analytics.
-- Compare projects, machines, tools, providers and models. A tool such as OpenCode can use several providers in one session. A model name alone cannot establish a provider or a billing method.
-- Review recorded charges, estimated API spend and monthly subscription ROI. The Hub applies one set of subscription mappings to combined usage. Excluding a plan from ROI keeps its activity visible.
+- Compare projects, machines, tools, providers and models. A tool such as OpenCode can use several providers in one session. A model name alone cannot establish a provider.
+- Review tokens, API-equivalent value and any charges the tools reported for the same time range and filters. Missing charges stay hidden. An explicit zero stays visible.
 
 ## Scope of v1
 

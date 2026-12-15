@@ -2,5 +2,4 @@
 
 pub(crate) mod manifest;
 pub mod parser;
-pub(crate) mod plan;
 pub(crate) mod reader;

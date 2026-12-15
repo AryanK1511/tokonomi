@@ -64,6 +64,8 @@ pub enum PricingCacheError {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CachedSourceFile {
+    #[serde(default)]
+    explicit_rates: bool,
     checked_at: Timestamp,
     etag: Option<String>,
     catalog: PriceCatalog,
@@ -176,9 +178,19 @@ pub(crate) fn default_pricing_cache_dir() -> PathBuf {
 
 fn read_cached_source(path: &Path) -> Option<CachedSourceFile> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let parsed: CachedSourceFile = serde_json::from_str(&raw).ok()?;
+    let mut parsed: CachedSourceFile = serde_json::from_str(&raw).ok()?;
     if parsed.catalog.models.is_empty() {
         return None;
+    }
+    if !parsed.explicit_rates {
+        parsed.etag = None;
+        for card in parsed.catalog.models.values_mut() {
+            for rates in std::iter::once(&mut card.base).chain(card.above_200k.iter_mut()) {
+                rates.cache_read_micro_per_mtok = tokonomi_core::pricing::MISSING;
+                rates.cache_write_5m_micro_per_mtok = tokonomi_core::pricing::MISSING;
+                rates.cache_write_1h_micro_per_mtok = tokonomi_core::pricing::MISSING;
+            }
+        }
     }
     Some(parsed)
 }
@@ -222,6 +234,7 @@ impl Source {
         }
         self.data
             .as_ref()
+            .filter(|data| data.explicit_rates)
             .map_or(Duration::ZERO, |data| remaining(now, data.checked_at, TTL))
     }
 
@@ -247,6 +260,7 @@ impl Source {
                     return Ok((false, false));
                 };
                 let record = CachedSourceFile {
+                    explicit_rates: true,
                     checked_at: now,
                     etag,
                     catalog,

@@ -1,4 +1,4 @@
-import { parseMetricsJson } from "../exact-json";
+import { parseExactJson } from "../exact-json";
 import { fetchJson } from "../http";
 import type { ActivityFilters } from "./types";
 
@@ -11,7 +11,7 @@ export function hubFetch<T>(
 }
 
 export function getMetrics<T>(path: string): Promise<T> {
-  return hubFetch<T>(path, undefined, parseMetricsJson);
+  return hubFetch<T>(path, undefined, parseExactJson);
 }
 
 export function sendJson(method: string, body: unknown): RequestInit {

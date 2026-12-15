@@ -14,12 +14,11 @@ pub(crate) const MANIFEST: Builtin = Builtin {
         "AppData/Roaming/Code/User/globalStorage/kilocode.kilo-code/tasks",
     ],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("ui_messages.json") || crate::sources::opencode::accepts(p, "kilo"),
+    accepts: |p, _| p.ends_with("ui_messages.json") || crate::sources::opencode::accepts(p, "kilo"),
     read: |t, p, s| {
-        if p.ends_with("ui_messages.json") {
+        if crate::history::original(p).ends_with("ui_messages.json") {
             crate::sources::vscode::tasks(t, p, s, true)
         } else {
             crate::sources::opencode::read(t, p, s)

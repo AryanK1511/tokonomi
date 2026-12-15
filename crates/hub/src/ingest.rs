@@ -12,16 +12,7 @@ use tokonomi_store::hub::ChunkUpload;
 use crate::api::format_ts_us;
 use crate::auth::authenticated;
 use crate::sse::HubStreamEvent;
-use crate::{HubError, HubState, error_response, store_err};
-
-impl HubState {
-    fn store_events(&self, machine_id: &str, events: &[UsageEvent]) -> Result<(), HubError> {
-        self.store
-            .ingest_events(machine_id, events)
-            .map(|_| ())
-            .map_err(store_err)
-    }
-}
+use crate::{HubState, error_response, store_err};
 
 fn policy_response(policy: &CollectionPolicy) -> Response {
     (StatusCode::OK, Json(json!({ "collection_policy": policy }))).into_response()
@@ -100,7 +91,17 @@ pub(super) async fn heartbeat_route(
 #[derive(Deserialize)]
 struct IngestRequest {
     #[serde(default)]
-    events: Vec<UsageEvent>,
+    events: Vec<IncomingUsage>,
+    #[serde(default)]
+    corrections: Vec<tokonomi_store::Correction>,
+}
+
+#[derive(Deserialize)]
+struct IncomingUsage {
+    #[serde(flatten)]
+    event: UsageEvent,
+    response_identity: Option<String>,
+    origin_machine_id: Option<String>,
 }
 
 pub(super) async fn ingest_route(
@@ -134,7 +135,21 @@ pub(super) async fn ingest_route(
         Ok(items) => items,
         Err(err) => return error_response(&store_err(err)),
     };
-    if request.events.iter().any(|e| {
+    let mut origins = std::collections::HashSet::new();
+    let incoming: Vec<_> = request
+        .events
+        .into_iter()
+        .map(|mut row| {
+            if row.origin_machine_id.as_deref() == Some(machine_id.as_str()) {
+                origins.insert(row.event.event_id.clone());
+            }
+            if row.response_identity.is_some() {
+                row.event.response_hash = row.response_identity;
+            }
+            row.event
+        })
+        .collect();
+    if incoming.iter().any(|e| {
         e.response_hash
             .as_deref()
             .is_some_and(|h| !tokonomi_core::billing::valid_response_hash(h))
@@ -145,8 +160,7 @@ pub(super) async fn ingest_route(
         )
             .into_response();
     }
-    let allowed: Vec<UsageEvent> = request
-        .events
+    let allowed: Vec<UsageEvent> = incoming
         .into_iter()
         .filter(|e| {
             tokonomi_integrations::registry::builtin(e.tool).is_some()
@@ -158,7 +172,11 @@ pub(super) async fn ingest_route(
         })
         .filter(|e| policy.allows_tool(e.tool) && policy.allows_project(e.project.as_deref()))
         .collect();
-    match state.store_events(&machine_id, &allowed) {
+    match state
+        .store
+        .ingest_corrected(&machine_id, &allowed, &request.corrections, &origins)
+        .map_err(store_err)
+    {
         Ok(()) => {
             if !allowed.is_empty() {
                 state.events.send(HubStreamEvent::usage_updated(

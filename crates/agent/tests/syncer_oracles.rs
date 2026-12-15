@@ -24,8 +24,6 @@ fn event(tool: Tool, seq: u64) -> UsageEvent {
     UsageEvent {
         provider: None,
         billing_observed_us: None,
-        billing_method: None,
-        plan: None,
         actual_spend_nanodollars: None,
         response_hash: None,
         event_id: format!("{}-{seq:05}", tool.as_str()),

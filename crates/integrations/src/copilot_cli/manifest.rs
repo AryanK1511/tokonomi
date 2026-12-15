@@ -8,9 +8,8 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     logo: include_bytes!("logo.png"),
     defaults: &[".copilot/session-state"],
     setting: "dirs",
-    subscription: None,
     aliases: &[],
     trace: None,
-    accepts: |p| p.ends_with("events.jsonl"),
+    accepts: |p, _| p.ends_with("events.jsonl"),
     read: super::reader::read,
 };

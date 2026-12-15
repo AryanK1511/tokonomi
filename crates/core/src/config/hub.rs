@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use super::policy::{CollectionPolicy, MachineEntry};
-use super::subscriptions::Subscription;
 use super::validation::{ServerUrl, parse_server_url};
 
 const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:7742";
@@ -27,7 +26,6 @@ impl Default for RawServer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HubConfig {
     pub server_url: String,
-    pub subscriptions: Vec<Subscription>,
     pub logging: CollectionPolicy,
     pub machines: BTreeMap<String, MachineEntry>,
 }

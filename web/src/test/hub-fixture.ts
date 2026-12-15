@@ -5,14 +5,12 @@ import type {
   AttributionRow,
 } from "@/api/hub/attribution";
 import type { ScanProgress } from "@/api/hub/initial-scan";
-import type { BillingResponse } from "@/api/hub/billing";
 import type {
   Integration,
   IntegrationSettings,
   IntegrationsResponse,
   UpdateIntegration,
 } from "@/api/hub/integrations";
-import bundledPlans from "../../../crates/core/src/bundled_plans.json";
 import type { HubConfigResponse, TokonomiConfig } from "@/api/hub/config";
 import type {
   CreateJoinTokenRequest,
@@ -40,11 +38,6 @@ import { NANODOLLARS_PER_USD, sumTokens } from "@/lib/format";
 const USD = (dollars: number): number => Math.round(dollars * NANODOLLARS_PER_USD);
 
 const INITIAL_CONFIG: TokonomiConfig = {
-  subscriptions: [
-    { id: "anthropic", provider: "anthropic", plan: "ultra" },
-    { id: "openai", provider: "openai", plan: "pro_200" },
-    { id: "google", provider: "google", plan: "ai_pro" },
-  ],
   hub: {
     server: {
       url: "https://hub.tokonomi.ts.net",
@@ -483,9 +476,6 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
       subagent_id: spec.subagentId,
       label: spec.label,
       provider: session.tool === "codex" && idx === 0 ? "gateway" : null,
-      billing_method: session.tool === "codex" ? "api" : null,
-      subscription_id: null,
-      plan: null,
       actual_spend_nanodollars: session.tool === "codex" && idx === 0 ? "0" : null,
       priced: session.unpriced_events === 0 || idx >= session.unpriced_events,
       estimated_using: null,
@@ -650,7 +640,7 @@ function makeIntegrations(): Integration[] {
     name: string,
     color: string,
     state: Integration["machines"][number]["status"],
-    subscription_provider: string | null = null,
+    traces = false,
   ): Integration {
     const built_in = id !== "studio";
     return {
@@ -658,10 +648,9 @@ function makeIntegrations(): Integration[] {
       name,
       color,
       icon: null,
-      capabilities: subscription_provider ? ["usage", "traces"] : ["usage"],
+      capabilities: traces ? ["usage", "traces"] : ["usage"],
       built_in,
       editable: built_in,
-      subscription_provider,
       machines: [
         {
           machine_id: built_in ? LOCAL_ID : "mach-linux-02",
@@ -677,33 +666,15 @@ function makeIntegrations(): Integration[] {
     };
   }
   return [
-    item("claude_code", "Claude Code", "#D97757", "detected", "anthropic"),
-    item("codex", "OpenAI Codex", "#10B981", "detected", "openai"),
-    item("antigravity", "Antigravity", "#818CF8", "detected", "google"),
+    item("claude_code", "Claude Code", "#D97757", "detected", true),
+    item("codex", "OpenAI Codex", "#10B981", "detected", true),
+    item("antigravity", "Antigravity", "#818CF8", "detected", true),
     item("studio", "Remote Studio", "#D946EF", "detected"),
     item("muse_code", "Muse Code", "#3164EE", "detected"),
     item("opencode", "OpenCode", "#657490", "error"),
     item("pi", "Pi", "#399D62", "disabled"),
     item("gemini_cli", "Gemini CLI", "#3B85FD", "missing"),
   ];
-}
-
-function billingData(month: string, config: TokonomiConfig): BillingResponse {
-  const subscriptions = config.subscriptions.map(({ id, plan, provider, include_in_roi }) => ({
-    id, plan, provider, include_in_roi: include_in_roi !== false,
-    tokens: 52800, unpriced_events: 0, effective_cost_nanodollars: "10000000000",
-    api_value_nanodollars: "35250000000", roi_bps: 35250,
-  }));
-  return {
-    month, time_zone: "UTC", is_current_month: month === new Date().toISOString().slice(0, 7),
-    subscriptions,
-    overall: {
-      tokens: 158400, unpriced_events: 0, effective_cost_nanodollars: "30000000000",
-      api_value_nanodollars: "105750000000", roi_bps: 35250,
-    },
-    actual_spend_nanodollars: "9870000000", estimated_api_spend_nanodollars: "16200000000",
-    unassigned_tokens: 542, unknown_billing_tokens: 95, unpriced_api_events: 0,
-  };
 }
 
 class HubFixture {
@@ -715,7 +686,6 @@ class HubFixture {
       local_machine_id: LOCAL_ID,
       revision: this.currentRevision(),
       rejected: [],
-      plans: bundledPlans,
     };
   }
 
@@ -780,7 +750,6 @@ class HubFixture {
       editable: true,
       capabilities: existing?.capabilities ?? ["usage"],
       machines: [machine, ...others],
-      subscription_provider: existing?.subscription_provider ?? null,
     };
     this.integrations = [...this.integrations.filter((t) => t.id !== id), item];
     this.configVersion++;
@@ -796,9 +765,6 @@ class HubFixture {
   }
 
   getInitialScan(): ScanProgress | null { return null; }
-  getBilling(month = new Date().toISOString().slice(0, 7)) {
-    return billingData(month, this.config);
-  }
 
   getProgress() {
     return {
@@ -926,7 +892,6 @@ class HubFixture {
     );
 
     const totalApi = byTool.reduce((s, t) => s + t.cost_nanodollars, 0);
-    const billing = this.getBilling();
     const points = makeBurnSeries();
     const totalInputSide =
       totalTokens.input_tokens +
@@ -946,16 +911,8 @@ class HubFixture {
       since_us: points[0].start_us,
       until_us: points[points.length - 1].end_us,
       interval: "day",
-      month: billing.month,
-      time_zone: billing.time_zone,
-      is_current_month: billing.is_current_month,
-      actual_spend_nanodollars: billing.actual_spend_nanodollars,
-      estimated_api_spend_nanodollars: billing.estimated_api_spend_nanodollars,
-      unknown_billing_tokens: billing.unknown_billing_tokens,
-      unassigned_tokens: billing.unassigned_tokens,
-      unpriced_api_events: billing.unpriced_api_events,
-      total_plan_price_nanodollars: billing.overall.effective_cost_nanodollars,
-      overall_roi_bps: billing.overall.roi_bps,
+      time_zone: "UTC",
+      actual_spend_nanodollars: "9870000000",
       active_machine_count: this.machines.filter((m) => m.status === "online").length,
       total_machine_count: this.machines.length,
       session_count: byTool.reduce((s, t) => s + t.session_count, 0),
