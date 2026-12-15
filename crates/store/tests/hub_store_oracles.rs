@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::trace::{TraceDocKind, blob_key, compute_source_hash, encode_chunk};
-use tokonomi_hub_store::{
+use tokonomi_store::hub::{
     BlobError, ChunkBlobStore, ChunkUpload, HubStore, HubStoreError, LocalFsBlobStore, NewMachine,
     PutChunkOutcome, SearchFilter, SessionRollup, TraceDeletion,
 };

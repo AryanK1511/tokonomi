@@ -1,4 +1,4 @@
-use tokonomi_store::TokonomiStore;
+use tokonomi_store::{TokonomiStore, hub::HubStore};
 
 // Covers: R-DB-3
 #[test]
@@ -48,6 +48,7 @@ fn fresh_schema_and_identity_are_installed_once() -> Result<(), Box<dyn std::err
     };
     let migrations = inspect()?;
     assert_eq!(migrations.len(), 1);
+    assert_eq!(HubStore::open(&db)?.local_machine_id()?, original);
     assert_eq!(TokonomiStore::open(&db)?.local_machine_id()?, original);
     assert_eq!(migrations, inspect()?);
     let conn = rusqlite::Connection::open(db)?;

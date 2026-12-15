@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use tempfile::TempDir;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, sha256_hex};
 use tokonomi_core::trace::{blob_key, compute_source_hash, encode_chunk};
-use tokonomi_hub_store::{
+use tokonomi_store::hub::{
     BlobError, ChunkBlobStore, ChunkUpload, HubStore, NewMachine, PutChunkOutcome, SearchFilter,
     SessionListFilter, SubagentFilter, TraceDeletion, TranscriptTurnKind, UsageQueryFilter,
 };

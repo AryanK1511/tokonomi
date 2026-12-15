@@ -220,11 +220,12 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
         ..paid.clone()
     };
     let cursor = SourceCursor::default();
+    let hub = tokonomi_store::hub::HubStore::from_store(store.clone());
     let sync_time = Timestamp::UNIX_EPOCH;
     let both = |store: &mut TokonomiStore, event: &UsageEvent| -> TestResult {
         let batch = std::slice::from_ref(event);
         store.commit_local_scan_batch(&cursor, batch)?;
-        store.ingest_remote_events("remote", batch)?;
+        hub.ingest_events("remote", batch)?;
         Ok(())
     };
     both(&mut store, &blank)?;
@@ -255,6 +256,7 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
     both(&mut store, &paid)?;
     both(&mut store, &blank)?;
     assert_eq!(store.list_local_unsynced_events(5)?, [free.clone()]);
+    assert_eq!(hub.list_usage_events("remote")?, [free.clone()]);
     for id in [&local_id[..], "remote"] {
         assert_eq!(
             store.list_usage_events(Some(id))?,
