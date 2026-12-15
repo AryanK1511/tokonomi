@@ -35,11 +35,9 @@ export function catalogFrom(data?: IntegrationsResponse) {
         local?.name ??
         item?.name ??
         id.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
-      const last = label.split(" ").at(-1) ?? label;
       const color = local?.color ?? item?.color;
       return {
         label,
-        shortLabel: last.toLowerCase() === id ? last : label,
         icon: safeIcon(local ? local.icon : item?.icon),
         color: color && validColor.test(color) ? color : fallbackColor,
       };

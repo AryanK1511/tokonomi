@@ -79,3 +79,17 @@
   .activity-header { margin-bottom: 18px; }
   .page-line { gap: 12px; }
 }
+
+@media (max-width: 540px) {
+  .rail nav {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
+    padding: 0 10px 8px; overflow: visible;
+  }
+  .rail nav a { padding: 9px 8px; gap: 6px; }
+  .rail nav svg { display: block; width: 14px; }
+}
+@media (max-width: 350px) {
+  .rail nav svg { display: none; }
+  .rail nav a { justify-content: center; }
+  .rail-footer .status span + span { display: none; }
+}

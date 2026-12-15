@@ -89,16 +89,6 @@
   }
 }
 
-.surface-panel {
-  background-color: var(--bg-panel);
-  border: 1px solid var(--border-hairline);
-}
-
-.surface-elevated {
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-}
-
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 7px;

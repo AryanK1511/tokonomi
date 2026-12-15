@@ -4,8 +4,6 @@ import * as TabsPrimitive from "@radix-ui/react-tabs";
 import { cva, type VariantProps } from "class-variance-authority";
 import { AlertTriangle, X } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
-import type { ToolId } from "@/api/hub/types";
-import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
@@ -80,30 +78,6 @@ export function Panel({
     >
       {children}
     </div>
-  );
-}
-
-export function ToolBadge({
-  tool,
-  machine,
-  compact = false,
-}: {
-  tool: ToolId;
-  machine?: string;
-  compact?: boolean;
-}) {
-  const meta = useCatalog().meta(tool, machine);
-  return (
-    <span
-      className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)]"
-      style={{
-        backgroundColor: meta.color + "1F",
-        border: `1px solid ${meta.color + "55"}`,
-      }}
-    >
-      <IntegrationIcon id={tool} machine={machine} className="size-4 rounded" />
-      <span className="truncate">{compact ? meta.shortLabel : meta.label}</span>
-    </span>
   );
 }
 
@@ -264,28 +238,6 @@ export function Modal({
   );
 }
 
-export function PageHeader({
-  title,
-  subtitle,
-  actions,
-}: {
-  title: string;
-  subtitle: string;
-  actions?: ReactNode;
-}) {
-  return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div className="min-w-0 break-words">
-        <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-          {title}
-        </h1>
-        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{subtitle}</p>
-      </div>
-      {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
-    </div>
-  );
-}
-
 export function HubUnavailableBanner({
   error,
   onRetry,
@@ -301,16 +253,13 @@ export function HubUnavailableBanner({
         </div>
         <div className="flex-1">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-            Unable to reach Tokonomi Hub API
+            Couldn’t load data from the Hub
           </h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            {error.message}. Ensure <code className="font-mono">tokonomi hub</code> is running on{" "}
-            <code className="font-mono">127.0.0.1:7742</code>.
-          </p>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">{error.message}</p>
           <div className="mt-4 flex items-center gap-2">
             {onRetry && (
               <Button variant="secondary" onClick={onRetry}>
-                Retry Connection
+                Retry
               </Button>
             )}
           </div>

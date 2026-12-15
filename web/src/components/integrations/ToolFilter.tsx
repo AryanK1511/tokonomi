@@ -1,30 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ListFilter } from "lucide-react";
 import { Input } from "@/components/ui/primitives";
-import { cn } from "@/lib/utils";
 import { IntegrationIcon, matchesSearch, useCatalog } from "./Catalog";
 
 export function ToolFilter({
   selected,
   onChange,
-  single,
-  traces,
 }: {
   selected: string[];
   onChange: (next: string[]) => void;
-  single?: boolean;
-  traces?: boolean;
 }) {
   const { tools, meta } = useCatalog();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const container = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const items = traces ? tools.filter((t) => t.capabilities.includes("traces")) : tools;
-  const matches = items.filter((item) => matchesSearch(item, search));
-  const quick = single
-    ? items.filter((t) => t.machines.some((m) => m.status === "detected")).slice(0, 3)
-    : [];
+  const matches = tools.filter((item) => matchesSearch(item, search));
 
   useEffect(() => {
     if (!open) return;
@@ -36,8 +27,8 @@ export function ToolFilter({
   }, [open]);
 
   function choose(id: string) {
-    if (!id || single) {
-      onChange(id ? [id] : []);
+    if (!id) {
+      onChange([]);
       setOpen(false);
       toggle.current?.focus();
     } else {
@@ -77,20 +68,6 @@ export function ToolFilter({
         <span className="max-w-40 truncate">{summary}</span>
         <ChevronDown size={12} />
       </button>
-      {quick.map(({ id }) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={selected.includes(id)}
-          className={cn(
-            "max-w-40 cursor-pointer truncate rounded-md px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]",
-            selected.includes(id) && "bg-[var(--bg-elevated)] text-[var(--text-primary)]",
-          )}
-          onClick={() => choose(selected.includes(id) ? "" : id)}
-        >
-          {meta(id).shortLabel}
-        </button>
-      ))}
       {open && (
         <div className="absolute left-0 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-xl">
           <Input
