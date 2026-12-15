@@ -128,6 +128,24 @@ describe("Settings", () => {
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
   });
 
+  // Covers: R-VIEW-7 R-PAY-4
+  it("keeps malformed usage mappings editable instead of opening the subscriptions form", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings");
+    await user.click(await screen.findByRole("button", { name: "Raw JSON" }));
+    const invalid = '{"usage_mappings":{}}';
+    edit("Raw config.json editor", invalid);
+    await user.click(screen.getByRole("button", { name: "Back to settings" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/usage_mappings/);
+    expect(screen.getByLabelText("Raw config.json editor")).toHaveValue(invalid);
+    await user.click(save());
+    expect(requests.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    edit("Raw config.json editor", '{"usage_mappings":[{"provider":"example","api":true}]}');
+    await user.click(screen.getByRole("button", { name: "Back to settings" }));
+    await user.click(screen.getByRole("link", { name: "Subscriptions" }));
+    expect(screen.getByRole("button", { name: "Edit mapping 1" })).toBeVisible();
+  });
+
   // Covers: R-VIEW-7 R-LFT-8
   it("reads the Hub's preserved privacy policy after a sparse save without SSE", async () => {
     const user = userEvent.setup();
