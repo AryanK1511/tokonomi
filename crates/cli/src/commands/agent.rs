@@ -169,9 +169,9 @@ impl AgentRunContext {
         watcher
     }
 
-    fn sync_events(&mut self) {
+    fn sync_events(&mut self) -> Result<(), AgentAuthError> {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
-            return;
+            return Ok(());
         };
         let config = self.config.active();
         let outcome = self.syncer.drain_once(
@@ -188,15 +188,16 @@ impl AgentRunContext {
             Ok(SyncOutcome::RetryScheduled { delay, reason }) => {
                 eprintln!("warning: event sync failed ({reason}), retry after {delay:?}");
             }
-            Ok(SyncOutcome::Revoked) => eprintln!("warning: {}", AgentAuthError::ReEnrollRequired),
+            Ok(SyncOutcome::Revoked) => return Err(AgentAuthError::ReEnrollRequired),
             Ok(SyncOutcome::Idle | SyncOutcome::BackedOff { .. }) => {}
             Err(err) => eprintln!("warning: event sync failed: {err}"),
         }
+        Ok(())
     }
 
-    fn sync_traces(&mut self, backfill: bool) {
+    fn sync_traces(&mut self, backfill: bool) -> Result<(), AgentAuthError> {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
-            return;
+            return Ok(());
         };
         let config = self.config.active();
         match self.trace_syncer.drain_once(
@@ -218,11 +219,12 @@ impl AgentRunContext {
                     eprintln!("warning: {warning}");
                 }
                 if out.stopped {
-                    eprintln!("warning: {}", AgentAuthError::ReEnrollRequired);
+                    return Err(AgentAuthError::ReEnrollRequired);
                 }
             }
             Err(err) => eprintln!("warning: trace sync failed: {err}"),
         }
+        Ok(())
     }
 
     fn collect(&mut self, changed: Option<&[PathBuf]>) -> Result<ScanStats, CliError> {
@@ -267,7 +269,7 @@ impl AgentRunContext {
             reason
         };
         if let Err(err) = self.handle_reason(&pass) {
-            eprintln!("warning: scan pass failed: {err}");
+            eprintln!("warning: {err}");
         }
         refreshed
     }
@@ -280,8 +282,8 @@ impl AgentRunContext {
         let stats = self.collect(changed)?;
         self.record_local_activity();
         self.sweep_retention();
-        self.sync_events();
-        self.sync_traces(matches!(reason, RescanReason::Startup));
+        self.sync_events()?;
+        self.sync_traces(matches!(reason, RescanReason::Startup))?;
         Ok(stats.events_upserted)
     }
 }
@@ -733,15 +735,15 @@ mod tests {
         let client = new_client(Box::new(transport))?;
         let mut ctx = context(&dir.path().join("idle"), sources, client)?;
         ctx.collect(None)?;
-        ctx.sync_events();
+        ctx.sync_events()?;
 
         // Only the first pass has a pending chunk to refresh the idle timer.
         for expected_heartbeats in [1, 2] {
             ctx.syncer
                 .record_contact(Instant::now() - Duration::from_secs(300));
-            ctx.sync_traces(false);
+            ctx.sync_traces(false)?;
             assert_eq!(ctx.chunks_uploaded, 1);
-            ctx.sync_events();
+            ctx.sync_events()?;
             assert_eq!(heartbeats.load(Ordering::Relaxed), expected_heartbeats);
         }
         Ok(())
@@ -1002,7 +1004,7 @@ mod tests {
         )?;
         ctx.collector = Collector::new(&ctx.store)?;
         ctx.collect(None)?;
-        ctx.sync_traces(false);
+        ctx.sync_traces(false)?;
         assert_eq!(ctx.chunks_uploaded, 0);
         let local = ctx.store.local_machine_id()?;
         let chunks = ctx.store.list_trace_chunks(Some(&local))?;
