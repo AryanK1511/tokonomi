@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -7,6 +8,7 @@ use thiserror::Error;
 use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::inventory::InventoryItem;
 use tokonomi_core::model::UsageEvent;
+use tokonomi_core::progress::{CollectionProgress, StageStatus};
 
 use tokonomi_store::StoreError;
 use tokonomi_store::TokonomiStore;
@@ -15,6 +17,7 @@ use crate::auth::{AgentAuthError, AgentEndpoint, HubClient, heartbeat_payload};
 use crate::sync::backoff::{BackoffState, JitterRng};
 
 pub const MAX_INGEST_BATCH: usize = 500;
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SyncOutcome {
@@ -48,7 +51,8 @@ pub struct EventSyncer {
     last_contact: Option<Instant>,
     last_heartbeat: Option<Instant>,
     advertised: Vec<InventoryItem>,
-    progress: Option<tokonomi_core::progress::CollectionProgress>,
+    progress: Option<Arc<Mutex<CollectionProgress>>>,
+    last_report: Option<CollectionProgress>,
     progress_only: bool,
 }
 
@@ -67,14 +71,57 @@ fn portable_project(project: &str) -> bool {
 }
 
 impl EventSyncer {
-    pub fn report_progress(
-        &mut self,
-        report: tokonomi_core::progress::CollectionProgress,
-        only: bool,
-    ) {
+    pub fn track_progress(&mut self, report: Arc<Mutex<CollectionProgress>>, only: bool) {
         self.progress_only = only;
         self.progress = Some(report);
     }
+
+    fn snapshot(&self, client: &HubClient) -> Option<CollectionProgress> {
+        let mut snapshot = self.progress.as_ref()?.lock().ok()?.clone();
+        if snapshot.tools.is_empty() {
+            return None;
+        }
+        if let Some(remote) = client.policy() {
+            for (&tool, stage) in &mut snapshot.tools {
+                if !remote.allows_tool(tool) {
+                    stage.usage_sync = Some(StageStatus::Disabled);
+                }
+                if !remote.traces || !remote.allows_tool(tool) {
+                    stage.trace_sync = Some(StageStatus::Disabled);
+                }
+            }
+        }
+        Some(snapshot)
+    }
+
+    fn progress_due(&self, snapshot: &CollectionProgress, now: Instant) -> bool {
+        self.last_report.as_ref() != Some(snapshot)
+            || (snapshot.tools.values().any(|stage| {
+                [stage.usage_sync, stage.trace_sync].contains(&Some(StageStatus::Running))
+            }) && self
+                .last_heartbeat
+                .is_none_or(|last| now.saturating_duration_since(last) >= PROGRESS_INTERVAL))
+    }
+
+    fn uploading(&self, batch: &[UsageEvent]) {
+        if let Some(report) = &self.progress
+            && let Ok(mut report) = report.lock()
+        {
+            for stage in report.tools.values_mut() {
+                if stage.usage_sync == Some(StageStatus::Running) {
+                    stage.usage_sync = Some(StageStatus::Idle);
+                }
+            }
+            for event in batch {
+                if let Some(stage) = report.tools.get_mut(&event.tool)
+                    && stage.usage_sync != Some(StageStatus::Disabled)
+                {
+                    stage.usage_sync = Some(StageStatus::Running);
+                }
+            }
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -92,6 +139,10 @@ impl EventSyncer {
                     || prev.icon != next.icon
                     || prev.capabilities != next.capabilities
             })
+    }
+
+    pub fn retry_at(&self) -> Option<Instant> {
+        self.next_retry_at
     }
 
     pub fn backoff_failures(&self) -> u32 {
@@ -139,18 +190,26 @@ impl EventSyncer {
         }
 
         let only = std::mem::take(&mut self.progress_only);
+        if !only && self.next_retry_at.is_none() && self.progress.is_some() {
+            self.uploading(&store.list_local_unsynced_events(MAX_INGEST_BATCH)?);
+        }
+        let mut progress = self.snapshot(client);
+        if only
+            && progress
+                .as_ref()
+                .is_none_or(|report| !self.progress_due(report, now_mono))
+        {
+            return Ok(SyncOutcome::Idle);
+        }
         let inventory = store.local_inventory()?;
         // Leave a minute of margin before the next five-minute rescan.
         let due = |last| now_mono.saturating_duration_since(last) >= Duration::from_secs(240);
-        if self.progress.is_some() || self.last_contact.is_some_and(due)
+        let mut heartbeat = progress.is_some() || self.last_contact.is_some_and(due)
             || (!inventory.is_empty() && self.last_heartbeat.is_some_and(due))
             || self.inventory_changed(&inventory)
             // A trace-only pass gets no ingest response. Refresh before sending any
             // queued content so stricter project rules take effect.
-            || (sync.traces && client.policy().is_some() && !store.list_local_unsynced_chunks(1)?.is_empty())
-        {
-            client.expire_policy();
-        }
+            || (sync.traces && client.policy().is_some() && !store.list_local_unsynced_chunks(1)?.is_empty());
         let pending = store.pending_corrections()?;
         let reserved: std::collections::HashSet<_> = pending
             .iter()
@@ -161,7 +220,7 @@ impl EventSyncer {
         let mut events_synced = 0u64;
         let mut cursor: Option<(Timestamp, String)> = None;
         loop {
-            let policy = client.policy();
+            let policy = client.policy().filter(|_| !heartbeat);
             let (endpoint, body, mut batch) = if let Some(remote) = &policy {
                 let filter = client.filter(capture, sync, remote);
                 if !filter.sync_usage {
@@ -251,10 +310,11 @@ impl EventSyncer {
                     replacements = pending.iter().peekable();
                     continue;
                 }
+                self.uploading(&batch);
                 (AgentEndpoint::Ingest, body, batch)
             } else {
                 let mut payload: serde_json::Value = serde_json::from_str(&heartbeat_payload())?;
-                if let Some(report) = self.progress.take() {
+                if let Some(report) = &progress {
                     payload["progress"] = serde_json::to_value(report)?;
                 }
                 if !inventory.is_empty() || !self.advertised.is_empty() {
@@ -262,14 +322,27 @@ impl EventSyncer {
                 }
                 (AgentEndpoint::Heartbeat, payload.to_string(), Vec::new())
             };
-            match client.post(endpoint, &body) {
+            let response = client.post(endpoint, &body);
+            if endpoint == AgentEndpoint::Heartbeat
+                && !matches!(&response, Ok(resp) if resp.status == 200)
+            {
+                client.expire_policy();
+            }
+            let now = if self.progress.is_some() {
+                Instant::now().max(now_mono)
+            } else {
+                now_mono
+            };
+            match response {
                 Ok(resp) if resp.status == 200 => {
                     let Some(remote) = client.policy() else {
                         let reason = "hub response carried no collection policy".to_owned();
-                        return Ok(self.schedule_retry(now_mono, rng, reason));
+                        return Ok(self.schedule_retry(now, rng, reason));
                     };
                     if endpoint == AgentEndpoint::Heartbeat {
-                        self.last_heartbeat = Some(now_mono);
+                        heartbeat = false;
+                        self.last_report = progress.take();
+                        self.last_heartbeat = Some(now);
                         self.advertised.clone_from(&inventory);
                     }
                     self.backoff.reset();
@@ -291,19 +364,27 @@ impl EventSyncer {
                 Err(AgentAuthError::ReEnrollRequired) => return Ok(SyncOutcome::Revoked),
                 Ok(resp) => {
                     let reason = format!("hub responded HTTP {}", resp.status);
-                    return Ok(self.schedule_retry(now_mono, rng, reason));
+                    return Ok(self.schedule_retry(now, rng, reason));
                 }
                 Err(_) => {
                     return Ok(self.schedule_retry(
-                        now_mono,
+                        now,
                         rng,
                         "hub transport failed, check connectivity".to_owned(),
                     ));
                 }
             }
-            self.record_contact(now_mono);
+            self.record_contact(now);
             if only {
                 break;
+            }
+            if endpoint == AgentEndpoint::Ingest
+                && self
+                    .last_heartbeat
+                    .is_some_and(|last| now.saturating_duration_since(last) >= PROGRESS_INTERVAL)
+            {
+                progress = self.snapshot(client);
+                heartbeat = progress.is_some();
             }
         }
 
@@ -561,6 +642,53 @@ mod tests {
                 expected
             );
         }
+        Ok(())
+    }
+
+    // Covers: R-PROG-1, R-PROG-4, R-AGNT-16, R-SYNC-1
+    #[test]
+    fn unchanged_progress_refreshes_during_upload_and_retry_drains_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        store.commit_local_scan_batch(&SourceCursor::default(), &[event("queued")])?;
+        let (mut hub, seen) = client(&[(200, POLICY), (503, ""), (200, POLICY), (200, POLICY)])?;
+        let mut report = CollectionProgress::default();
+        report.tools.entry(Tool::ClaudeCode).or_default().trace_sync = Some(StageStatus::Running);
+        let report = Arc::new(Mutex::new(report));
+        let mut syncer = EventSyncer::new();
+        let start = Instant::now() + Duration::from_secs(60);
+        let mut tick = |now| {
+            syncer.track_progress(report.clone(), syncer.retry_at().is_none_or(|at| now < at));
+            let result = syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &tokonomi_integrations::config::default_capture(),
+                &SyncPolicy::default(),
+                now,
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            Ok::<_, SyncError>((result, syncer.retry_at()))
+        };
+        tick(start)?;
+        tick(start + Duration::from_secs(1))?;
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let due = start + PROGRESS_INTERVAL;
+        let (outcome, retry) = tick(due)?;
+        assert!(matches!(outcome, SyncOutcome::RetryScheduled { .. }));
+        assert_eq!(retry, Some(due + Duration::from_secs(1)));
+        assert!(matches!(tick(due)?.0, SyncOutcome::BackedOff { .. }));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let (outcome, retry) = tick(retry.unwrap())?;
+        assert!(matches!(
+            outcome,
+            SyncOutcome::Synced {
+                events_synced: 1,
+                ..
+            }
+        ));
+        assert_eq!(retry, None);
+        assert!(store.list_local_unsynced_events(1)?.is_empty());
         Ok(())
     }
 

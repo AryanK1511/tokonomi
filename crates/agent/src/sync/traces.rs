@@ -12,6 +12,7 @@ use tokonomi_core::trace::throttle_delay_us;
 use tokonomi_store::StoreError;
 use tokonomi_store::{LocalTraceChunkRecord, TokonomiStore};
 
+use super::backoff::{BackoffState, SystemJitterRng};
 use crate::auth::{AgentAuthError, HubClient};
 
 const SYNC_BATCH: usize = 256;
@@ -31,6 +32,7 @@ pub struct TraceSyncOutcome {
     pub chunks_uploaded: u64,
     pub chunks_skipped: u64,
     pub stopped: bool,
+    pub retry_after: Option<Duration>,
     pub warnings: Vec<String>,
 }
 
@@ -38,6 +40,7 @@ pub struct TraceSyncOutcome {
 pub struct TraceSyncer {
     started: Instant,
     backfill_bytes: u64,
+    backoff: BackoffState,
     progress: Option<Arc<Mutex<CollectionProgress>>>,
 }
 
@@ -73,6 +76,7 @@ impl TraceSyncer {
         Self {
             started,
             backfill_bytes: 0,
+            backoff: BackoffState::new(),
             progress: None,
         }
     }
@@ -176,6 +180,7 @@ impl TraceSyncer {
                 ];
                 match client.post_trace_chunk(&headers, &body) {
                     Ok(resp) if resp.status == 200 => {
+                        self.backoff.reset();
                         self.stage(chunk.tool, StageStatus::Idle);
                         let Some(remote) = client.policy().filter(|p| p.traces) else {
                             return Ok(outcome);
@@ -209,6 +214,8 @@ impl TraceSyncer {
                     }
                     failure => {
                         self.stage(chunk.tool, StageStatus::Error);
+                        outcome.retry_after =
+                            Some(self.backoff.record_failure(&mut SystemJitterRng));
                         let reason = match failure {
                             Ok(resp) => format!("hub responded HTTP {}", resp.status),
                             Err(_) => "hub transport failed, check connectivity".to_owned(),
@@ -584,6 +591,7 @@ mod tests {
         assert_eq!(out.chunks_skipped, 1);
         assert_eq!(out.warnings.len(), 1);
         assert!(out.warnings[0].contains("413"));
+        assert_eq!(out.retry_after, None);
         assert_eq!(pending, ["private", "large"]);
         Ok(())
     }
@@ -595,6 +603,10 @@ mod tests {
         assert_eq!(out.chunks_skipped, 0);
         assert_eq!(out.warnings.len(), 1);
         assert!(out.warnings[0].contains("500"));
+        assert!(
+            (Duration::from_secs(1)..=Duration::from_millis(1200))
+                .contains(&out.retry_after.ok_or("missing retry")?)
+        );
         assert_eq!(pending, ["private", "unavailable", "last"]);
         Ok(())
     }

@@ -9,6 +9,23 @@ use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, SystemWatcherClock, WatcherRunReport,
 };
 
+pub(super) const PROGRESS_TICK: Duration = Duration::from_millis(500);
+
+// File changes during backoff coalesce into the retry. Disconnect still stops the worker.
+fn wait_for_sync(rx: &mpsc::Receiver<()>, retry: Option<Instant>) -> Option<bool> {
+    loop {
+        let wait = retry.map_or(PROGRESS_TICK, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        match rx.recv_timeout(wait) {
+            Ok(()) if retry.is_some_and(|at| Instant::now() < at) => continue,
+            Ok(()) => return Some(false),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Some(retry.is_none()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
 // A slow pass must neither backpressure its peer nor accumulate copies of the source tree.
 fn pass_queue() -> (impl Fn(ScanPlan), impl Iterator<Item = ScanPlan>) {
     let pending = Arc::new(Mutex::new(None::<ScanPlan>));
@@ -101,7 +118,16 @@ pub(super) fn watch(
             let mut syncer = TraceSyncer::new(Instant::now());
             syncer.track_progress(uploads.report.clone());
             let mut backfill = true;
-            while upload_rx.recv().is_ok() {
+            let mut retry = None;
+            loop {
+                if retry.is_some() {
+                    if wait_for_sync(&upload_rx, retry).is_none() {
+                        break;
+                    }
+                } else if upload_rx.recv().is_err() {
+                    break;
+                }
+                retry = None;
                 if shutdown.is_triggered() {
                     break;
                 }
@@ -120,6 +146,11 @@ pub(super) fn watch(
                 backfill = false;
                 match result {
                     Ok(out) => {
+                        if out.stopped {
+                            eprintln!("warning: {}", super::AgentAuthError::ReEnrollRequired);
+                            break;
+                        }
+                        retry = out.retry_after.map(|delay| Instant::now() + delay);
                         for warning in out.warnings {
                             eprintln!("warning: {warning}");
                         }
@@ -129,20 +160,18 @@ pub(super) fn watch(
             }
         });
         scope.spawn(move || {
-            loop {
-                let progress_only = match event_rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(()) => {
-                        ctx.record_local_activity();
-                        false
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => true,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
+            while let Some(progress_only) = wait_for_sync(&event_rx, ctx.syncer.retry_at()) {
+                if !progress_only {
+                    ctx.record_local_activity();
+                }
                 match ctx.contact(progress_only) {
                     Ok(true) if !progress_only => {
                         let _ = upload_tx.try_send(());
                     }
-                    Err(err) => eprintln!("warning: {err}"),
+                    Err(err) => {
+                        eprintln!("warning: {err}");
+                        break;
+                    }
                     Ok(_) => {}
                 }
             }
