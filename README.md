@@ -72,7 +72,9 @@ The Hub and Agent watch for file changes and rescan every five minutes by defaul
 
 The Hub and Agent pick up source, watcher and capture changes on subsequent scans. Restart after changing `db_path` or `hub.local_collection`. Command-line overrides take precedence.
 
-**Pre-release data** · V1 starts with a [fresh Diesel schema](crates/store/migrations). It refuses incompatible databases and never automatically resets them. Stop Tokonomi and back up your data and config before switching versions. Use a fresh data directory and compatible config. Only if you intend to permanently discard the default data, config, credentials and pricing cache, run `just reset` and review the paths before confirming. Custom paths require separate handling.
+**Pre-release data** · V1 starts with a [fresh Diesel schema](crates/store/migrations). It refuses incompatible databases and never automatically resets them. Stop Tokonomi and back up your data and config before switching versions. Use a fresh data directory and compatible config.
+
+**Reset** · Run `just reset` and review the paths before confirming. It stops your local Tokonomi services and processes, including their workers, then permanently deletes the listed data, config, credentials and pricing cache. If processes are still running after 30 seconds, it aborts before deletion. Custom database paths require separate handling.
 
 ### Verify changes
 

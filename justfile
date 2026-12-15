@@ -72,13 +72,57 @@ reset:
     if [[ -n ${XDG_CACHE_HOME:-} && "$XDG_CACHE_HOME" != "$HOME/.cache" ]]; then
         paths+=("$XDG_CACHE_HOME/tokonomi")
     fi
-    printf 'Stop any running Tokonomi agent or Hub before resetting.\n'
-    printf 'Permanently delete these Tokonomi directories?\n'
+    printf 'Stop all your local Tokonomi processes and services, then permanently delete these directories?\n'
     printf '  %s\n' "${paths[@]}"
     printf 'Continue? [y/N] '
-    if read -r answer && [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]]; then
-        rm -rf -- "${paths[@]}"
-        printf 'Tokonomi data, configuration, and pricing cache removed.\n'
-    else
+    if ! read -r answer || [[ "$answer" != [yY] && "$answer" != [yY][eE][sS] ]]; then
         printf 'Reset cancelled.\n'
+        exit 0
     fi
+
+    # Stop managed services first so their supervisors do not restart them.
+    for service in agent hub; do
+        case "$OSTYPE" in
+            darwin*)
+                target="gui/$UID/sh.tokonomi.$service"
+                if launchctl print "$target" >/dev/null 2>&1; then
+                    launchctl bootout "$target"
+                fi
+                ;;
+            linux*)
+                unit="tokonomi-$service.service"
+                if [[ -f "$HOME/.config/systemd/user/$unit" ]]; then
+                    systemctl --user stop "$unit"
+                fi
+                ;;
+        esac
+    done
+
+    tokonomi_pids() {
+        ps -A -o uid=,pid=,stat=,ucomm= |
+            awk -v owner="$UID" '$1 == owner && $3 !~ /^Z/ && $4 == "tokonomi" && NF == 4 {print $2}'
+    }
+
+    pids=$(tokonomi_pids)
+    if [[ -n "$pids" ]]; then
+        printf 'Waiting for Tokonomi and its workers to stop...\n'
+        for pid in $pids; do
+            if ! kill -TERM "$pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+                printf 'Reset aborted. Could not stop Tokonomi (PID %s).\n' "$pid" >&2
+                exit 1
+            fi
+        done
+        deadline=$((SECONDS + 30))
+        while true; do
+            pids=$(tokonomi_pids)
+            [[ -z "$pids" ]] && break
+            if (( SECONDS >= deadline )); then
+                printf 'Reset aborted. Tokonomi is still running (PIDs %s).\n' "$pids" >&2
+                exit 1
+            fi
+            sleep 0.2
+        done
+    fi
+
+    rm -rf -- "${paths[@]}"
+    printf 'Tokonomi data, configuration, and pricing cache removed.\n'
