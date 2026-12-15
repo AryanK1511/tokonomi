@@ -59,7 +59,9 @@ export function SettingsPage() {
   const stale = draft && draft.etag !== query.data.etag;
   const invalidRetention = config.capture?.trace_retention_days === 0;
   const blocked = !current.etag || !!query.data.error || mutation.isPending;
-  const dirty = !!draft;
+  const dirty =
+    draft != null &&
+    (draft.config !== query.data.config || (raw != null && raw !== query.data.raw_json));
   function change(update: (c: TokonomiConfig) => TokonomiConfig) {
     setDraft({ config: update(structuredClone(config)), etag: current.etag });
     setError("");
@@ -79,6 +81,7 @@ export function SettingsPage() {
       if (action === "format") setRaw(formatConfigJson(next));
       if (action === "form") {
         if (dirty) change(() => next);
+        else setDraft(null);
         setRaw(null);
       }
     } catch (e) {
@@ -102,7 +105,14 @@ export function SettingsPage() {
             </Button>
           )}
           {raw == null ? (
-            <Button variant="ghost" onClick={() => setRaw(formatConfigJson(config))}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                // Bind the editor to its original revision even if a refresh precedes the first keystroke.
+                setDraft({ config, etag: current.etag });
+                setRaw(formatConfigJson(config));
+              }}
+            >
               <Code2 size={15} />
               Raw JSON
             </Button>
@@ -203,7 +213,6 @@ export function SettingsPage() {
               value={raw}
               onChange={(event) => {
                 setRaw(event.target.value);
-                if (!draft) setDraft({ config, etag: current.etag });
                 setError("");
                 mutation.reset();
               }}
