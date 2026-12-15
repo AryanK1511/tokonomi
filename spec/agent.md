@@ -27,6 +27,8 @@ All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R
 - `R-DISC-5` [golden, negative]: When a full scan discovers multiple sources, each pass shall start with the most recently modified files across **Tools**, break ties by **Tool** ID and path, and preserve each reader’s record order. Source modification times affect scheduling only.
 - `R-DISC-6` [golden, negative]: While a historical scan is running, the watcher shall process debounced live changes between historical sources without waiting for the entire scan to finish. After each batch of changes, each pass with pending history shall advance at least one historical source before taking another batch.
 - `R-DISC-7` [golden, negative]: When revisiting compressed history, each pass shall skip decoding unchanged files it has finished, retry unfinished sources from its last committed cursor and re-evaluate replaced files. A corrupt or incomplete compressed stream shall follow `R-DISC-2` and `R-PASS-7` without marking that source complete or preventing the next source from being processed.
+- `R-DISC-8` [golden, negative, differential]: When the first usage scan after upgrade encounters legacy response identities, the scanner shall revisit affected eligible sources even with completed **Source Cursors**, including compressed history. It shall repair usage under `R-STOR-40` without resetting the database or recapturing **Traces**. Subsequent scans shall resume incremental collection.
+- `R-DISC-9` [golden, negative]: If a source is missing, unreadable or cannot be linked to old usage with certainty, then the scanner shall retain the affected history, report the unresolved repair by **Tool** locally and in enrolled heartbeats without source paths or contents and retry when evidence becomes available. It shall never add a replacement alongside the old contribution.
 
 ### Concurrent collection
 
@@ -46,6 +48,7 @@ The authenticated heartbeat accepts an optional `integrations` array. Each entry
 - `R-SYNC-1` [golden, differential]: When an enrolled **Agent** first connects or reconnects after offline collection, it shall send eligible local history, including pending records captured before enrollment, under the current sync filter. Retried batches shall produce the same usage totals and **Trace Archive** keys as one successful delivery.
 - `R-SYNC-2` [golden, negative]: When syncing a **Usage Event**, the **Agent** shall preserve recorded **Provider**, **Model** and explicit charge separately for each response. It shall omit credentials, raw account identifiers, plans, billing methods and locally computed price estimates.
 - `R-SYNC-3` [golden, negative]: Where capture or either upload toggle is disabled, the **Agent** shall suppress only the corresponding operation. Changing a toggle shall leave previously stored history intact. Trace upload remains subject to both policies under `R-LFT-9`.
+- `R-SYNC-4` [golden, negative, differential]: When repaired history has already synced, the **Agent** shall send eligible corrections with opaque response and replacement identifiers under the current sync filter. While offline or awaiting acknowledgement it shall preserve pending corrections. Retries and reconnects shall yield the same totals as a single delivery under `R-API-23`.
 
 ## Live OS Filesystem Watcher (`AGNT`)
 

@@ -37,8 +37,12 @@ The portable definition of an **Integration**, including its identity, branding,
 _Avoid_: User preferences, Tokonomi Config
 
 **Usage Event**:
-One deduplicated record of tokens consumed by a single model response, identified by a deterministic event ID.
+One **Tool**’s record of the tokens consumed by a single model response in a **Session**. Copies in other **Sessions** or on other **Machines** can describe the same response.
 _Avoid_: Log line, request
+
+**Response Identity**:
+Evidence that two **Usage Events** describe the same response from the same **Tool**, even when recorded in different **Sessions** or on different **Machines**.
+_Avoid_: File position, token count
 
 **Source Cursor**:
 The saved position for reading **Usage Events** from one **Tool** log file or database, including the parser checkpoint.
@@ -85,11 +89,11 @@ The immutable object store (`traces/` next to `tokonomi.sqlite`) on a **Machine*
 _Avoid_: Blob store, bucket, encrypted archive
 
 **Rate Card**:
-The integer token prices in microdollars per 1,000,000 tokens for one model, comprising base-tier rates and optional long-context (`> 200_000` tokens) rates.
+The known integer prices in microdollars per million tokens for a **Model** and optional **Provider**, including any long-context rates. An absent rate is unknown. An explicit zero is a known price.
 _Avoid_: Price entry, rate row
 
 **Price Catalog**:
-A read-only, timestamped collection of **Rate Cards** keyed by model ID.
+A timestamped collection of **Rate Cards** that distinguishes sources and **Providers** for the same **Model**.
 _Avoid_: Price table, pricing database
 
 **Cached Catalog**:

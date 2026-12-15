@@ -1835,3 +1835,6 @@ async fn heartbeat_omits_obsolete_redaction_policy() -> TestResult {
     assert!(body["collection_policy"].get("redaction").is_none());
     Ok(())
 }
+
+#[path = "contracts/calculations.rs"]
+mod calculations;

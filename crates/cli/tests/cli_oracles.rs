@@ -870,3 +870,6 @@ fn portable_fourth_tool_traverses_cli_and_keeps_history_when_disabled()
     assert_eq!(report["cost_nanodollars"], 44300);
     Ok(())
 }
+
+#[path = "contracts/calculations.rs"]
+mod calculations;

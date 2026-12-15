@@ -416,7 +416,7 @@ proptest! {
 
 // Covers: R-PR-6
 #[test]
-fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multipliers()
+fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_explicit_cache_rates()
 -> Result<(), Box<dyn std::error::Error>> {
     let litellm_json = r#"{
         "sample_spec": { "max_tokens": 4096 },
@@ -426,16 +426,28 @@ fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multiplie
             "litellm_provider": "anthropic",
             "input_cost_per_token": 3e-6,
             "output_cost_per_token": 0.000015,
+            "cache_read_input_token_cost": 3e-7,
+            "cache_creation_input_token_cost": 3.75e-6,
+            "cache_creation_input_token_cost_above_1hr": 6e-6,
+            "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+            "cache_creation_input_token_cost_above_200k_tokens": 7.5e-6,
+            "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 12e-6,
             "input_cost_per_token_above_200k_tokens": 6e-6,
             "output_cost_per_token_above_200k_tokens": 0.0000225
         },
         "gpt-5-codex": {
             "litellm_provider": "openai",
+            "cache_read_input_token_cost": 1.25e-7,
+            "cache_creation_input_token_cost": 1.25e-6,
+            "cache_creation_input_token_cost_above_1hr": 1.25e-6,
             "input_cost_per_token": 0.00000125,
             "output_cost_per_token": 0.00001
         },
         "gemini-3-pro": {
             "litellm_provider": "gemini",
+            "cache_read_input_token_cost": 1.25e-7,
+            "cache_creation_input_token_cost": 1.25e-6,
+            "cache_creation_input_token_cost_above_1hr": 1.25e-6,
             "input_cost_per_token": 0.00000125,
             "output_cost_per_token": 0.00001
         }
@@ -493,7 +505,8 @@ fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multiplie
                         "input": 3,
                         "output": 15,
                         "cache_read": 0.3,
-                        "cache_write": 3.75
+                        "cache_write": 3.75,
+                        "cache_write_1h": 6
                     }
                 },
                 "invalid-entry": {
@@ -506,6 +519,9 @@ fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multiplie
                 "gemini-4-neon": {
                     "cost": {
                         "input": 1.25,
+                        "cache_read": 0.125,
+                        "cache_write": 1.25,
+                        "cache_write_1h": 1.25,
                         "output": 10
                     }
                 }
@@ -795,5 +811,130 @@ fn auto_review_uses_event_date_only_when_the_recorded_model_lacks_rates()
     assert_eq!(price_events(&[ev], &catalog).unpriced_events, 1);
     catalog.models.insert("codex-auto-review".into(), luna);
     assert_eq!(price_events(&events, &catalog).total_cost_nanodollars, 56);
+    Ok(())
+}
+
+// Covers: R-PR-6 R-PR-12 R-PR-13
+#[test]
+fn unknown_cache_components_never_acquire_an_input_multiplier()
+-> Result<(), Box<dyn std::error::Error>> {
+    let catalog = parse_litellm_catalog(
+        r#"{
+        "claude-test":{"input_cost_per_token":3e-6,"output_cost_per_token":15e-6,
+                       "cache_creation_input_token_cost":4e-6}
+    }"#,
+        ts(0),
+    )?;
+    // Input and five-minute writes are priced. Neither a read nor an hour write is.
+    for (read, hour) in [(0, 0), (10_000, 0), (0, 10_000), (10_000, 10_000)] {
+        let event = make_event(
+            Tool::ClaudeCode,
+            "claude-test",
+            "response",
+            TokenCounts {
+                input_tokens: 1000,
+                cache_write_5m_tokens: 500,
+                cache_read_tokens: read,
+                cache_write_1h_tokens: hour,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            price_events([&event], &catalog).total_cost_nanodollars,
+            5_000_000
+        );
+    }
+    Ok(())
+}
+
+// Covers: R-PR-6 R-PR-7 R-PR-13
+#[test]
+fn secondary_rates_fill_only_matching_provider_tier_and_duration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let primary = parse_litellm_catalog(
+        r#"{"claude-test":{
+        "litellm_provider":"anthropic","input_cost_per_token":4e-6,"output_cost_per_token":2e-5,
+        "cache_creation_input_token_cost":0,"input_cost_per_token_above_200k_tokens":8e-6
+    }}"#,
+        ts(0),
+    )?;
+    let secondary = parse_models_dev_catalog(
+        r#"{
+        "a-reseller":{"models":{"claude-test":{"cost":{"input":1,"output":2,"cache_read":1,"cache_write_1h":10}}}},
+        "anthropic":{"models":{"claude-test":{"cost":{"input":5,"output":25,"cache_read":0.2,"cache_write":7,
+            "context_over_200k":{"input":9,"cache_read":0.6}}}}}
+    }"#,
+        ts(0),
+    )?;
+    let catalog = merge_source_catalogs(Some(&primary), Some(&secondary));
+    for (input, expected) in [(100, 600_000), (200_001, 1_600_608_000)] {
+        let mut event = make_event(
+            Tool::ClaudeCode,
+            "claude-test",
+            "one",
+            TokenCounts {
+                input_tokens: input,
+                cache_read_tokens: 1000,
+                cache_write_5m_tokens: 100,
+                cache_write_1h_tokens: 100,
+                ..Default::default()
+            },
+        );
+        event.provider = Some("anthropic".into());
+        assert_eq!(
+            price_events([&event], &catalog).total_cost_nanodollars,
+            expected
+        );
+    }
+    Ok(())
+}
+
+// Covers: R-PR-7 R-PR-8
+#[test]
+fn publisher_and_recorded_provider_beat_first_reseller_and_ambiguous_matches()
+-> Result<(), Box<dyn std::error::Error>> {
+    let primary = parse_litellm_catalog(
+        r#"{"gemini/gemini-4-neon":{
+        "litellm_provider":"gemini","input_cost_per_token":3e-6,"output_cost_per_token":15e-6,
+        "cache_read_input_token_cost":1.5e-7
+    }}"#,
+        ts(0),
+    )?;
+    let secondary = parse_models_dev_catalog(
+        r#"{
+        "a-reseller":{"models":{"gemini-4-neon":{"cost":{"input":1.5,"output":7.5,"cache_read":0.075}},
+                                 "mystery":{"cost":{"input":1,"output":2}}}},
+        "google":{"models":{"gemini-4-neon":{"cost":{"input":4,"output":20,"cache_read":0.25}}}},
+        "other":{"models":{"mystery":{"cost":{"input":10,"output":20}}}}
+    }"#,
+        ts(0),
+    )?;
+    let catalog = merge_source_catalogs(Some(&primary), Some(&secondary));
+    let mut event = make_event(
+        Tool::Antigravity,
+        "gemini-4-neon-h",
+        "one",
+        TokenCounts {
+            input_tokens: 1000,
+            cache_read_tokens: 1000,
+            ..Default::default()
+        },
+    );
+    for (provider, expected) in [
+        (None, 3_150_000),
+        (Some("google"), 3_150_000),
+        (Some("a-reseller"), 1_575_000),
+    ] {
+        event.provider = provider.map(str::to_owned);
+        assert_eq!(
+            price_events([&event], &catalog).total_cost_nanodollars,
+            expected
+        );
+    }
+    event.provider = None;
+    event.model = "mystery".into();
+    let report = price_events([&event], &catalog);
+    assert_eq!(report.unpriced_events, 1);
+    assert_eq!(report.total_cost_nanodollars, 0);
     Ok(())
 }
