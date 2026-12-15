@@ -41,6 +41,8 @@ pub(crate) struct BreakdownRow {
     pub(crate) tokens: TokenCounts,
     pub(crate) total_tokens: u64,
     pub(crate) event_count: u64,
+    #[serde(skip)]
+    pub(crate) unpriced_events: u64,
     pub(crate) cost_nanodollars: u64,
     pub(crate) cost_usd: String,
     #[serde(rename = "isFallback")]
@@ -103,6 +105,7 @@ pub(crate) fn build_breakdowns(
                 total_tokens: tokens.total(),
                 tokens,
                 event_count: u64::try_from(members.len()).unwrap_or(u64::MAX),
+                unpriced_events: pricing.unpriced_events,
                 cost_nanodollars: pricing.total_cost_nanodollars,
                 is_fallback: !pricing.auto_review_estimates.is_empty(),
                 cost_usd: format_usd_from_nanodollars(pricing.total_cost_nanodollars.into()),
