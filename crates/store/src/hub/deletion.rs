@@ -53,6 +53,11 @@ impl HubStore {
             TraceDeletion::Project { project } => se::sessions
                 .filter(se::project.eq(project))
                 .select((se::machine_id, se::tool, se::session_id))
+                .union(tc::trace_chunks.filter(tc::project.eq(project)).select((
+                    tc::machine_id,
+                    tc::tool,
+                    tc::session_id,
+                )))
                 .load(conn)?,
             TraceDeletion::OlderThan { before_us } => {
                 let old_sessions: Vec<(String, String, String)> = se::sessions
