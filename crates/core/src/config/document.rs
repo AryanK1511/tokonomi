@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::billing::Billing;
 use crate::model::Tool;
 use crate::pricing::{ConfiguredPrices, PriceCatalog, RateCard};
 use serde::Deserialize;
@@ -22,7 +21,6 @@ pub struct TokonomiConfig {
     pub subscriptions: Vec<Subscription>,
     pub usage_mappings: Vec<UsageMapping>,
     pub reporting_time_zone: Option<String>,
-    pub billing: Billing,
     pub model_aliases: BTreeMap<String, String>,
     pub pricing_overrides: BTreeMap<String, RateCard>,
     pub capture: CapturePolicy,
@@ -183,7 +181,6 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
         subscriptions: raw.subscriptions,
         usage_mappings: raw.usage_mappings,
         reporting_time_zone: raw.reporting_time_zone,
-        billing: Billing::default(),
         model_aliases: raw.model_aliases,
         pricing_overrides: raw.pricing_overrides,
         capture: raw.capture,

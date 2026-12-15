@@ -5,10 +5,9 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::pricing::{
-    CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, PricingConfig,
-    RateCard, TierMode, compute_roi_bps, format_usd_from_nanodollars, lookup_rate_card,
-    merge_source_catalogs, parse_litellm_catalog, parse_models_dev_catalog, price_events,
-    price_tokens,
+    CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, RateCard, TierMode,
+    compute_roi_bps, format_usd_from_nanodollars, lookup_rate_card, merge_source_catalogs,
+    parse_litellm_catalog, parse_models_dev_catalog, price_events, price_tokens,
 };
 
 fn ts(secs: i64) -> Timestamp {
@@ -218,7 +217,7 @@ fn unpriced_models_are_reported_without_failing_query() {
         ),
     ];
 
-    let report = price_events(&events, &catalog, &PricingConfig::default());
+    let report = price_events(&events, &catalog);
     assert_eq!(report.total_cost_nanodollars, 1_000_000);
     assert_eq!(report.unpriced_events, 2);
     assert!(report.unpriced_models.contains("gpt-6.2-sol"));
@@ -317,7 +316,7 @@ fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumula
             },
         ),
     ];
-    let rep_whole = price_events(&whole_events, &catalog1, &PricingConfig::default());
+    let rep_whole = price_events(&whole_events, &catalog1);
     assert_eq!(rep_whole.total_cost_nanodollars, 1_027_506_000);
 
     let marginal_events = vec![make_event(
@@ -330,7 +329,7 @@ fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumula
             ..TokenCounts::default()
         },
     )];
-    let rep_marginal = price_events(&marginal_events, &catalog1, &PricingConfig::default());
+    let rep_marginal = price_events(&marginal_events, &catalog1);
     assert_eq!(rep_marginal.total_cost_nanodollars, 340_000_000);
 
     let rounding_events = vec![
@@ -353,14 +352,14 @@ fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumula
             },
         ),
     ];
-    let rep_r1 = price_events(&rounding_events, &catalog1, &PricingConfig::default());
+    let rep_r1 = price_events(&rounding_events, &catalog1);
     assert_eq!(rep_r1.total_cost_nanodollars, 625);
 
     let mut catalog2 = catalog1;
     if let Some(card) = catalog2.models.get_mut("custom-gemini") {
         card.base.cache_read_micro_per_mtok = 1_000_000;
     }
-    let rep_r2 = price_events(&rounding_events, &catalog2, &PricingConfig::default());
+    let rep_r2 = price_events(&rounding_events, &catalog2);
     assert_eq!(rep_r2.total_cost_nanodollars, 2_000);
 }
 
@@ -423,7 +422,7 @@ proptest! {
         ];
         let expected_picos = naive_event_picodollars(&t1, &card) + naive_event_picodollars(&t2, &card);
         let expected = u64::try_from((expected_picos + 500) / 1_000).unwrap_or(u64::MAX);
-        let report = price_events(&events, &catalog, &PricingConfig::default());
+        let report = price_events(&events, &catalog);
         prop_assert_eq!(report.total_cost_nanodollars, expected);
     }
 }
@@ -760,7 +759,6 @@ fn rejects_malformed_wrong_root_or_empty_upstream_catalogs() {
 fn auto_review_uses_event_date_only_when_the_recorded_model_lacks_rates()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut catalog = PriceCatalog::default();
-    let config = PricingConfig::default();
     let mut ev = make_event(
         Tool::Codex,
         "codex-auto-review",
@@ -794,7 +792,7 @@ fn auto_review_uses_event_date_only_when_the_recorded_model_lacks_rates()
         );
         events.push(ev.clone());
     }
-    let report = price_events(&events, &catalog, &config);
+    let report = price_events(&events, &catalog);
     assert_eq!(
         report.cost_by_model,
         BTreeMap::from([("codex-auto-review".into(), 34)])
@@ -804,14 +802,11 @@ fn auto_review_uses_event_date_only_when_the_recorded_model_lacks_rates()
         .models
         .remove("gpt-5.6-luna")
         .ok_or("missing fixture")?;
-    assert_eq!(price_events(&events, &catalog, &config).unpriced_events, 1);
+    assert_eq!(price_events(&events, &catalog).unpriced_events, 1);
     catalog.models.insert("gpt-5.6-luna".into(), luna);
     ev.tool = Tool::ClaudeCode;
-    assert_eq!(price_events(&[ev], &catalog, &config).unpriced_events, 1);
+    assert_eq!(price_events(&[ev], &catalog).unpriced_events, 1);
     catalog.models.insert("codex-auto-review".into(), luna);
-    assert_eq!(
-        price_events(&events, &catalog, &config).total_cost_nanodollars,
-        56
-    );
+    assert_eq!(price_events(&events, &catalog).total_cost_nanodollars, 56);
     Ok(())
 }
