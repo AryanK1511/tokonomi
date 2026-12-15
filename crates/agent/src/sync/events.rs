@@ -174,10 +174,10 @@ impl EventSyncer {
                     events: &'a [UsageEvent],
                 }
                 // Keep original projects for policy rechecks after the reply. A local path is
-                // never portable metadata for a custom or usage-only reader.
+                // never portable metadata for a custom reader.
                 let mut wire = batch.clone();
                 for event in &mut wire {
-                    if tokonomi_integrations::registry::trace_format(event.tool).is_none()
+                    if tokonomi_integrations::registry::builtin(event.tool).is_none()
                         && event
                             .project
                             .as_deref()
