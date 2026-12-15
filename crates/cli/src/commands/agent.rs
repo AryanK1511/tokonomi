@@ -559,7 +559,9 @@ fn run_agent_install_service(
     let path = installer
         .install(platform, &spec)
         .map_err(|e| CliError::Args(e.to_string()))?;
-    Ok(format!("Installed agent service at {}\n", path.display()))
+    Ok(crate::cli::installed_service(
+        "agent", &path, platform, installer,
+    ))
 }
 
 pub(crate) fn run_agent_subcommand(

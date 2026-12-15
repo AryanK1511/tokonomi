@@ -257,7 +257,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
             let path = installer
                 .install_hub(platform, &spec)
                 .map_err(|e| CliError::Args(e.to_string()))?;
-            Ok(format!("Installed hub service at {}\n", path.display()))
+            Ok(crate::cli::installed_service("hub", &path, platform, installer))
         }
         _ => Err(CliError::Args(
             "usage: tokonomi hub <serve [--no-scan] | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service [--no-scan]> [--db <path>] [--config <path>]"

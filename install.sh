@@ -57,7 +57,7 @@ def select(channel):
     return versions[max(stable)]
 
 
-parser = argparse.ArgumentParser(allow_abbrev=False)
+parser = argparse.ArgumentParser(prog="install.sh", allow_abbrev=False)
 options = parser.add_mutually_exclusive_group()
 options.add_argument("--channel", choices=["stable","rc"])
 options.add_argument("--version")

@@ -76,6 +76,9 @@ def check_pin():
 
 def list_releases():
     releases = history()
+    if not releases:
+        print("No published releases")
+        return
     ordered = sorted(releases, key=version, reverse=True)
     stable = next((s for s in ordered if version(s)[3]), None)
     for label in ordered:

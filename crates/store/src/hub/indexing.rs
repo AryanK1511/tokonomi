@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Nullable, Text};
 use tokonomi_core::model::sha256_hex;
@@ -44,19 +46,27 @@ impl HubStore {
         c: &ChunkRow,
         docs: &[TraceDoc],
         now_us: i64,
-    ) -> Result<bool, HubStoreError> {
+    ) -> Result<Option<&'static str>, HubStoreError> {
         self.conn()?.immediate_transaction(|conn| {
             // Reading the archive is slow and happens outside the lock. Retention or another
             // indexer may have removed, replaced or indexed this chunk in the meantime.
-            let pending = trace_chunks::table
-                .find((&c.machine_id, &c.tool, &c.source_hash, c.seq))
+            let row = trace_chunks::table.find((&c.machine_id, &c.tool, &c.source_hash, c.seq));
+            let pending = row
                 .filter(trace_chunks::indexed_at_us.is_null())
                 .filter(trace_chunks::sha256.eq(&c.sha256));
             let claimed = diesel::update(pending)
                 .set(trace_chunks::indexed_at_us.eq(now_us))
                 .execute(conn)?;
             if claimed == 0 {
-                return Ok(false);
+                let current = row
+                    .select(trace_chunks::sha256)
+                    .first::<String>(conn)
+                    .optional()?;
+                return Ok(Some(match current {
+                    None => "removed during indexing",
+                    Some(sha) if sha != c.sha256 => "replaced during indexing",
+                    Some(_) => "already indexed by another indexer",
+                }));
             }
             for (ordinal, doc) in docs.iter().enumerate() {
                 let text = if doc.kind == TraceDocKind::ToolOutput {
@@ -80,7 +90,7 @@ impl HubStore {
                 .execute(conn)?;
             }
 
-            Ok(true)
+            Ok(None)
         })
     }
 
@@ -105,6 +115,11 @@ impl HubStore {
         use tokonomi_core::progress::StageStatus;
         let pending = load_chunks(&mut *self.conn()?, None, true)?;
         let mut report = IndexReport::default();
+        let mut skips = BTreeMap::new();
+        let mut skip = |reason: String, key: String| {
+            report.skipped += 1;
+            skips.entry(reason).or_insert((0_u64, key)).0 += 1;
+        };
         for chunk in pending {
             let tool = parse_tool(&chunk.tool)?;
             report_status(&chunk.machine_id, tool, StageStatus::Running);
@@ -112,10 +127,7 @@ impl HubStore {
                 Ok(raw) => raw,
                 Err(reason) => {
                     report_status(&chunk.machine_id, tool, StageStatus::Error);
-                    report.skipped += 1;
-                    report
-                        .warnings
-                        .push(format!("skipping trace chunk {}: {reason}", chunk.blob_key));
+                    skip(reason, chunk.blob_key);
                     continue;
                 }
             };
@@ -130,11 +142,16 @@ impl HubStore {
                     StageStatus::Idle
                 },
             );
-            if result? {
-                report.indexed += 1;
+            if let Some(reason) = result? {
+                skip(reason.into(), chunk.blob_key);
             } else {
-                report.skipped += 1;
+                report.indexed += 1;
             }
+        }
+        for (reason, (count, key)) in skips {
+            report
+                .warnings
+                .push(format!("{count} skipped: {reason} (first chunk: {key})"));
         }
         Ok(report)
     }
@@ -158,6 +175,56 @@ impl HubStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Covers: R-HUB-6, R-STOR-35
+    #[test]
+    fn skips_are_counted_by_reason() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::hub::{ChunkUpload, LocalFsBlobStore};
+        use tokonomi_core::{model::Tool, trace::encode_chunk};
+
+        let dir = tempfile::tempdir()?;
+        let store = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        for seq in 0..3 {
+            let encoded = encode_chunk(b"{}")?;
+            store.put_trace_chunk(
+                &blobs,
+                &ChunkUpload {
+                    machine_id: store.local_machine_id()?,
+                    tool: Tool::Codex,
+                    session_id: "test".into(),
+                    source_hash: "a".repeat(64),
+                    seq,
+                    sha256: encoded.sha256,
+                    compressed: encoded.compressed,
+                    parser_version: 1,
+                },
+            )?;
+        }
+        let mut chunks = load_chunks(&mut *store.conn()?, None, true)?;
+        blobs.delete(&chunks[2].blob_key)?;
+        let mut other = None;
+        let report = store.index_pending_with(&blobs, 2, |_, _, _| {
+            other.get_or_insert_with(|| store.index_pending(&blobs, 1));
+        })?;
+        assert_eq!(other.ok_or("missing competing pass")??.indexed, 2);
+        assert_eq!((report.indexed, report.skipped), (0, 3));
+        assert_eq!(report.warnings.len(), 2);
+        assert!(report.warnings[0].starts_with("2 skipped: already indexed"));
+        assert!(report.warnings[1].starts_with("1 skipped: blob missing"));
+
+        chunks[0].sha256 = "b".repeat(64);
+        assert_eq!(
+            store.index_chunk(&chunks[0], &[], 3)?,
+            Some("replaced during indexing")
+        );
+        chunks[0].seq = 4;
+        assert_eq!(
+            store.index_chunk(&chunks[0], &[], 3)?,
+            Some("removed during indexing")
+        );
+        Ok(())
+    }
 
     #[test]
     fn truncation_never_splits_a_utf8_character() {
