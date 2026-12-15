@@ -55,7 +55,7 @@ function withChild() {
     { turn_index: 0, role: "user", timestamp: null, content: "Look at the database" },
     { turn_index: 1, role: "tool_call", timestamp: null, content: "query needle" },
     { turn_index: 2, role: "tool_result", timestamp: null, content: "Before the result" },
-    { turn_index: 3, role: "assistant", timestamp: null, content: "<img src=x> Needle found" },
+    { turn_index: 3, role: "assistant", timestamp: null, content: "<img src=x> <mark>literal</mark> Needle found" },
     { turn_index: 4, role: "user", timestamp: null, content: "After the result" },
   ];
   return child;
@@ -72,6 +72,7 @@ it("finds child-only matches, opens the exact turn and preserves the search and 
   const hit = screen.getByRole("link", { name: /Needle found/i });
   expect(hit.querySelector("mark")).toHaveTextContent("Needle");
   expect(hit.querySelector("img")).toBeNull();
+  expect(hit).toHaveTextContent("<mark>literal</mark>");
   const path = new URL((hit as HTMLAnchorElement).href);
   expect(path.pathname).toBe("/sessions/mach-mbp-01/worker-1");
   expect(path.searchParams.getAll("tool")).toEqual(["codex", "claude_code"]);

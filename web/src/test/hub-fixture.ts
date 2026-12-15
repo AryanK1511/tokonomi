@@ -1263,7 +1263,7 @@ class HubFixture {
           session_id: s.session_id,
           turn_index: t.turn_index,
           role: t.role,
-          snippet: buildHighlightedSnippet(t.content, query),
+          snippet: buildSnippet(t.content, query),
         }));
       });
       const metadata = members.some((s) =>
@@ -1309,7 +1309,7 @@ class HubFixture {
           turn.content.toLowerCase().includes(q) ||
           (turn.tool_name?.toLowerCase().includes(q) ?? false);
         if (!matches) continue;
-        const snippet = buildHighlightedSnippet(turn.content, q);
+        const snippet = buildSnippet(turn.content, q);
         hits.push({
           hit_id: `${key}#${turn.turn_index}`,
           machine_id: session.machine_id,
@@ -1444,7 +1444,7 @@ class HubFixture {
   }
 }
 
-function buildHighlightedSnippet(content: string, query: string): string {
+function buildSnippet(content: string, query: string): string {
   const flat = content.replace(/\s+/g, " ").trim();
   if (!query) {
     return flat.length > 160 ? `${flat.slice(0, 160)}…` : flat;
@@ -1457,10 +1457,7 @@ function buildHighlightedSnippet(content: string, query: string): string {
   const end = Math.min(flat.length, idx + query.length + 85);
   const prefix = start > 0 ? "…" : "";
   const suffix = end < flat.length ? "…" : "";
-  const before = flat.slice(start, idx);
-  const hit = flat.slice(idx, idx + query.length);
-  const after = flat.slice(idx + query.length, end);
-  return `${prefix}${before}<mark>${hit}</mark>${after}${suffix}`;
+  return prefix + flat.slice(start, end) + suffix;
 }
 
 export const hubFixture = new HubFixture();
