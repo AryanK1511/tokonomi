@@ -102,7 +102,7 @@ it("uses filter display names on reload and keeps each key for inspection and re
 it("shows a selected hostname and keeps an unknown machine removable", async () => {
   const user = userEvent.setup();
   renderAppAt("/?machine_id=missing");
-  await user.click(button(/Filters/));
+  await user.click(await screen.findByRole("button", { name: /Filters/ }));
   await user.click(await screen.findByRole("button", { name: /mbp-m4-max.local/ }));
   await user.click(button("Done"));
   expect(button("Machine mbp-m4-max.local")).toBeVisible();
@@ -113,11 +113,13 @@ it("shows a selected hostname and keeps an unknown machine removable", async () 
 it("remembers both sidebar positions across page loads", async () => {
   const user = userEvent.setup();
   renderAppAt("/");
+  await screen.findByRole("button", { name: "Toggle sidebar" });
   for (const collapsed of [true, false]) {
     await user.click(button("Toggle sidebar"));
     cleanup();
     document.documentElement.classList.toggle("narrow-rail", !collapsed);
     renderAppAt("/projects");
+    await screen.findByRole("button", { name: "Toggle sidebar" });
     expect(document.documentElement.classList.contains("narrow-rail")).toBe(collapsed);
     expect(button("Toggle sidebar")).toHaveAttribute("aria-expanded", String(!collapsed));
   }
@@ -128,6 +130,7 @@ it("still toggles the sidebar when browser storage is unavailable", async () => 
     throw new Error("Storage unavailable");
   });
   renderAppAt("/");
+  await screen.findByRole("button", { name: "Toggle sidebar" });
   expect(document.documentElement).not.toHaveClass("narrow-rail");
   await userEvent.click(button("Toggle sidebar"));
   expect(document.documentElement).toHaveClass("narrow-rail");
