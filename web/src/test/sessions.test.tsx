@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,8 +13,10 @@ import { hubFixture } from "./hub-fixture";
 const fetchMock = vi.fn(hubFetchMock);
 const search = "Search sessions and transcripts";
 
-function open(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60000 } } });
+function open(
+  path: string,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60000 } } }),
+) {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -274,4 +276,137 @@ it("focuses the exact hit in long tool output and allows reading outside the ini
   } finally {
     HTMLElement.prototype.scrollIntoView = scroll;
   }
+});
+
+// Covers: R-VIEW-10 R-NAV-3 R-DRILL-3
+it("refreshes the exact interval after a pricing change, even when the link supplied a snapshot", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const root = hubFixture.sessions[0];
+  const path =
+    "/?range=all&interval=auto&measure=cost&bucket_start_us=0&frozen_since_us=0&frozen_until_us=3600000000&frozen_interval=month&tool=claude_code&tool=codex";
+  root.cost_nanodollars = 2_000_000_000;
+  const user = open(path, client);
+  await user.click(screen.getByRole("link", { name: root.session_id }));
+  const interval = await screen.findByRole("row", { name: /selected interval/i });
+  expect(interval).toHaveTextContent("$2.00");
+  root.cost_nanodollars = 4_500_000_000;
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("row", { name: /session lifetime/i })).toHaveTextContent("$4.50"),
+  );
+  expect(interval).toHaveTextContent("$4.50");
+  expect(interval).toHaveTextContent("Includes subagents");
+  const requests = fetchMock.mock.calls
+    .map(([url]) => new URL(String(url), "http://hub.test"))
+    .filter(({ pathname }) => pathname === "/api/v1/sessions");
+  const params = requests.at(-1)!.searchParams;
+  expect(params.get("bucket_start_us")).toBe("0");
+  expect(params.get("since_us")).toBe("0");
+  expect(params.get("until_us")).toBe("3600000000");
+  expect(params.get("interval")).toBe("month");
+  expect(params.get("measure")).toBe("cost");
+  expect(params.has("range")).toBe(false);
+  expect(params.getAll("tool")).toEqual(["claude_code", "codex"]);
+  expect(screen.getByRole("link", { name: "Back to Overview" })).toHaveAttribute("href", path);
+});
+
+// Covers: R-VIEW-10 R-VIEW-14 R-NAV-4
+it("uses the current child contribution and keeps lifetime usage on failed or empty interval refreshes", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const child = withChild();
+  const root = hubFixture.sessions[0];
+  const currentChild = { ...child, total_tokens: 19, cost_nanodollars: 125_000_000 };
+  const sessions = vi
+    .spyOn(hubFixture, "getSessions")
+    .mockReturnValue([{ ...root, contributions: [currentChild] }]);
+  const user = open("/?bucket_start_us=0&frozen_since_us=0&frozen_until_us=3600000000", client);
+  await user.click(screen.getByRole("button", { name: /subagents/i }));
+  await user.click(screen.getByRole("link", { name: child.session_id }));
+  const interval = await screen.findByRole("row", { name: /selected interval/i });
+  expect(within(interval).getByRole("cell", { name: "19" })).toBeVisible();
+  expect(interval).toHaveTextContent("$0.13");
+  expect(interval).not.toHaveTextContent("Includes subagents");
+  expect(screen.getByRole("row", { name: /session lifetime/i })).toHaveTextContent("640");
+  fetchMock.mockImplementation((input, init) =>
+    String(input).startsWith("/api/v1/sessions?")
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : hubFetchMock(input, init),
+  );
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t restore the selection/i);
+  expect(screen.queryByText("Selected interval")).toBeNull();
+  fetchMock.mockImplementation(hubFetchMock);
+  sessions.mockReturnValue([]);
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText(/no usage in this interval/i)).toBeVisible();
+  expect(screen.queryByText("Selected interval")).toBeNull();
+  expect(screen.getByRole("row", { name: /session lifetime/i })).toHaveTextContent("640");
+});
+
+// Covers: R-VIEW-15 R-VIEW-16 R-DRILL-5
+it("highlights a tool name found in the index when the arguments do not contain it", async () => {
+  const root = hubFixture.sessions[0];
+  const key = [root.machine_id, root.tool, root.session_id].join("::");
+  hubFixture.transcripts[key] = [
+    { turn_index: 0, role: "user", timestamp: null, content: "Check the module" },
+    {
+      turn_index: 1,
+      role: "tool_call",
+      tool_name: "Read",
+      timestamp: null,
+      content: '{"file_path":"demo.rs"}',
+    },
+  ];
+  vi.spyOn(hubFixture, "getSessions").mockReturnValue([
+    {
+      ...root,
+      matches: [
+        {
+          session_id: root.session_id,
+          turn_index: 1,
+          role: "tool_call",
+          snippet: 'Read {"file_path":"demo.rs"}',
+        },
+      ],
+    },
+  ]);
+  const user = open("/sessions?q=read");
+  await user.click(await screen.findByRole("button", { name: /1 match/i }));
+  await user.click(screen.getByRole("link", { name: /demo\.rs/i }));
+  const log = await screen.findByRole("region", { name: "Transcript" });
+  const tool = await within(log).findByText("Read");
+  expect(tool.tagName).toBe("MARK");
+  expect(tool.closest("li")).toHaveAttribute("aria-current", "true");
+  expect(tool.closest("li")).toHaveTextContent('{"file_path":"demo.rs"}');
+});
+
+// Covers: R-VIEW-10 R-NAV-3
+it("restores a bookmarked interval at Overview with the original filters and default token measure", async () => {
+  const root = hubFixture.sessions[0];
+  const query = "bucket_start_us=0&frozen_since_us=0&frozen_until_us=3600000000&tool=claude_code";
+  open(
+    "/sessions/" +
+      root.machine_id +
+      "/" +
+      root.session_id +
+      "?" +
+      query +
+      "&session_tool=" +
+      root.tool,
+  );
+  await screen.findByText("Selected interval");
+  expect(screen.getByRole("link", { name: "Back to Overview" })).toHaveAttribute(
+    "href",
+    "/?" + query,
+  );
+  const selection = fetchMock.mock.calls.find(([url]) =>
+    String(url).startsWith("/api/v1/sessions?"),
+  );
+  expect(new URL(String(selection?.[0]), "http://hub.test").searchParams.get("measure")).toBe(
+    "tokens",
+  );
 });

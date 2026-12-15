@@ -39,7 +39,7 @@ export function SessionDetailPage() {
   const returnTo =
     state?.returnTo && Object.hasOwn(destinations, state.returnTo.pathname)
       ? state.returnTo
-      : { pathname: "/sessions", search: search.toString() };
+      : { pathname: search.has("bucket_start_us") ? "/" : "/sessions", search: search.toString() };
   const tool = params.get("session_tool") || undefined;
   const { data, error, refetch } = useSessionDetailQuery(machineId, sessionId, tool);
   return (
@@ -83,15 +83,16 @@ function SessionContent({
   const tool = useCatalog().meta(s.tool, s.machine_id);
   const selection = sessionFilters(filters, params);
   const bucket = selection.bucket_start_us;
-  const rehydrate = !!selection.q || (!scope && bucket != null);
+  const rehydrate = !!selection.q || bucket != null;
   const results = useSessionsQuery(selection, rehydrate);
-  const group = results.data?.sessions.find(
+  const current = rehydrate && !results.error ? results.data : undefined;
+  const group = current?.sessions.find(
     (row) =>
       row.machine_id === s.machine_id &&
       row.tool === s.tool &&
       (row.session_id === s.session_id || row.contributions.some((c) => c.session_id === s.session_id)),
   );
-  const contribution = scope ?? (group && scopedUsage(group, s.session_id));
+  const contribution = rehydrate ? group && scopedUsage(group, s.session_id) : scope;
   const matches = group?.matches.filter((m) => m.session_id === s.session_id) ?? [];
   return (
     <>
@@ -160,7 +161,7 @@ function SessionContent({
           Couldn’t restore the selection. <Button onClick={() => void results.refetch()}>Retry</Button>
         </p>
       )}
-      {!scope && bucket != null && !results.error && !contribution && (
+      {bucket != null && !results.error && !contribution && (
         <p role="status" className="text-sm">
           {results.data ? "No usage in this interval." : "Loading interval…"}
         </p>
@@ -170,7 +171,7 @@ function SessionContent({
           {tree.children.length > 0 && <Subagents session={s} tree={tree} returnTo={returnTo} />}
           <ActivityTimeline steps={steps} zone={zone} />
         </div>
-        <Transcript session={s} matches={matches} truncated={!!results.data?.matches_truncated} />
+        <Transcript session={s} matches={matches} truncated={!!current?.matches_truncated} />
       </div>
     </>
   );
