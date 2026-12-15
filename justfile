@@ -126,3 +126,27 @@ reset:
 
     rm -rf -- "${paths[@]}"
     printf 'Tokonomi data, configuration, and pricing cache removed.\n'
+
+# Build the native archive locally without publishing.
+release-build:
+    python3 scripts/release/run.py build
+
+# Verify the current branch, package and test the installed binary.
+release-check:
+    python3 scripts/release/run.py check
+
+# Dispatch a new candidate from a clean checkout of origin/main.
+release-rc:
+    python3 scripts/release/run.py dispatch rc
+
+# Promote a tested release candidate without recompiling its executables.
+release-promote label:
+    python3 scripts/release/run.py dispatch promote "$1"
+
+# Retry only the Homebrew formula for a published stable release.
+release-homebrew label:
+    python3 scripts/release/run.py dispatch homebrew "$1"
+
+# List stable and candidate releases.
+release-list:
+    python3 scripts/release/run.py list

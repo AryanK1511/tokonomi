@@ -155,3 +155,13 @@ _Avoid_: Sync config, agent filter
 **Trace**:
 Original **Session** transcript content (prompts, replies, tool calls and outputs) captured locally into the **Trace Archive** and optionally synced to a remote **Hub**.
 _Avoid_: Transcript upload, raw log, conversation
+
+## Distribution
+
+**Tokonomi Build**:
+One platform's executable with the **Hub**, **Agent** and dashboard, identified by its target version, source commit, platform and executable digest.
+_Avoid_: Release, installer
+
+**Tokonomi Release**:
+A named set of **Tokonomi Builds** for all supported platforms. A release candidate and the stable release promoted from it have different labels and share the same **Tokonomi Builds**.
+_Avoid_: Build, channel, **Revision**

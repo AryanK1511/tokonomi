@@ -93,7 +93,7 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 ## Initial Config Creation (`INIT`)
 
 - `R-INIT-7` [golden]: When `tokonomi local`, any `tokonomi agent` subcommand, or `tokonomi hub serve` runs without `--config` and `~/.config/tokonomi/config.json` does not exist, the CLI shall create that file with the **Initial Config** before loading configuration and then load the created file.
-- `R-INIT-8` [negative]: Where `--config <path>` is passed or the command is `tokonomi pricing update`, the CLI shall create no **Tokonomi Config** file.
+- `R-INIT-8` [negative]: Where `--config <path>` is passed or the command is `tokonomi pricing update`, `tokonomi --version`, `tokonomi upgrade` or `tokonomi uninstall`, the CLI shall create no **Tokonomi Config** file.
 - `R-INIT-9` [golden]: The config initializer shall write the defaults above with an absolute `<home>/.local/share/tokonomi/tokonomi.sqlite` path and `sources` set to `{}` to inherit manifest defaults. The resulting file shall pass `R-LFT-6`.
 - `R-INIT-10` [golden, negative]: The config initializer shall create the file by writing a temporary file in the target directory and hard-linking it to the target path; if the target path exists at link time, then the config initializer shall remove its temporary file, leave the existing file byte-for-byte unchanged, and load the existing file.
 - `R-INIT-11` [golden]: When the config initializer creates the file, the CLI shall write exactly one line `tokonomi: created config at <path>` to `stderr` and nothing to `stdout`; where the file already exists, the CLI shall write no such line.

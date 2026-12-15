@@ -6,5 +6,6 @@ pub mod cli;
 mod commands;
 pub mod config;
 pub mod pricing_cache;
+pub mod release;
 mod report;
 pub use tokonomi_agent::scanner;
