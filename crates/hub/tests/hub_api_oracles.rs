@@ -1765,3 +1765,6 @@ async fn overview_reports_auto_review_estimates_separately_from_unpriced_events(
 mod billing;
 #[path = "contracts/integrations.rs"]
 mod integrations;
+
+#[path = "contracts/activity.rs"]
+mod activity;
