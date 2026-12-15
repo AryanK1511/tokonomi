@@ -1,18 +1,18 @@
 use diesel::prelude::*;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tokonomi_core::model::Tool;
 use tokonomi_core::model::TraceFormat;
 use tokonomi_core::trace::visit_trace_blocks;
 
 use super::indexing::load_chunk_text;
-use super::traces::ChunkRow;
 use super::{HubStore, parse_tool};
-use crate::schema::trace_chunks;
-use crate::{
+use crate::hub::{
     ChunkBlobStore, HubStoreError, SearchFilter, SessionTranscript, TraceHit, TranscriptTurn,
     TranscriptTurnKind,
 };
+use crate::schema::trace_chunks;
+use crate::traces::ChunkRow;
 
 fn json_value_text(value: &Value) -> String {
     match value {
@@ -223,8 +223,31 @@ impl HubStore {
         filter: &SearchFilter,
         limit: usize,
     ) -> Result<Vec<(TraceHit, usize, Option<String>)>, HubStoreError> {
-        use trace_chunks::dsl as tc;
         let hits = self.search_traces(query, filter, limit)?;
+        self.resolve_turns(blobs, hits)
+    }
+
+    pub fn search_scoped_turns(
+        &self,
+        blobs: &dyn ChunkBlobStore,
+        query: &str,
+        filter: &SearchFilter,
+        limit: usize,
+        scope: &BTreeSet<(String, Tool, String)>,
+    ) -> Result<Vec<(TraceHit, usize, Option<String>)>, HubStoreError> {
+        if scope.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hits = self.search_hits(query, filter, limit, Some(scope))?;
+        self.resolve_turns(blobs, hits)
+    }
+
+    fn resolve_turns(
+        &self,
+        blobs: &dyn ChunkBlobStore,
+        hits: Vec<TraceHit>,
+    ) -> Result<Vec<(TraceHit, usize, Option<String>)>, HubStoreError> {
+        use trace_chunks::dsl as tc;
         let mut positions = vec![None; hits.len()];
         let mut sessions = BTreeMap::new();
         for (rank, hit) in hits.iter().enumerate() {
@@ -329,7 +352,7 @@ mod tests {
 
     #[test]
     fn ranked_hits_resolve_to_session_turns() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::{ChunkUpload, LocalFsBlobStore, NewMachine};
+        use crate::hub::{ChunkUpload, LocalFsBlobStore, NewMachine};
         use tokonomi_core::trace::{compute_source_hash, encode_chunk};
         let dir = tempfile::tempdir()?;
         let store = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;

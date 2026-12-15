@@ -2,8 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OpenFlags};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
 use tokonomi_core::inventory::InventoryItem;
@@ -38,8 +37,6 @@ pub enum SyncOutcome {
 pub enum SyncError {
     #[error(transparent)]
     Store(#[from] StoreError),
-    #[error(transparent)]
-    Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -251,32 +248,10 @@ impl EventSyncer {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct LocalQueueStats {
-    pub total_events: u64,
-    pub synced_events: u64,
-    pub unsynced_events: u64,
-    pub last_synced_at_secs: Option<i64>,
-}
+pub use tokonomi_store::LocalQueueStats;
 
 pub fn query_local_queue_stats(db_path: &Path) -> Result<LocalQueueStats, SyncError> {
-    if !db_path.exists() {
-        return Ok(LocalQueueStats::default());
-    }
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.busy_timeout(Duration::from_millis(5_000))?;
-    let sql = "SELECT COUNT(*), COUNT(synced_at), MAX(synced_at) FROM usage_events
-         WHERE machine_id = (SELECT machine_id FROM machines WHERE is_local = 1)";
-    let (total, synced, last_synced): (i64, i64, Option<i64>) =
-        conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let total_u64 = u64::try_from(total).unwrap_or(0);
-    let synced_u64 = u64::try_from(synced).unwrap_or(0);
-    Ok(LocalQueueStats {
-        total_events: total_u64,
-        synced_events: synced_u64,
-        unsynced_events: total_u64.saturating_sub(synced_u64),
-        last_synced_at_secs: last_synced,
-    })
+    Ok(tokonomi_store::query_local_queue_stats(db_path)?)
 }
 
 #[cfg(test)]

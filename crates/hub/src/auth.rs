@@ -3,7 +3,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokonomi_hub_store::MachineCredential;
+use tokonomi_store::hub::MachineCredential;
 
 use crate::{HubError, HubState, error_response};
 

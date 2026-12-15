@@ -7,7 +7,7 @@ use tokonomi_core::{
     model::{Tool, UsageEvent},
     pricing::{ConfiguredPrices, grouped_prices},
 };
-use tokonomi_hub_store::HubUsageEvent;
+use tokonomi_store::hub::HubUsageEvent;
 use ts_rs::TS;
 
 use super::{ByToolNanodollars, activity::Activity, bad_request};

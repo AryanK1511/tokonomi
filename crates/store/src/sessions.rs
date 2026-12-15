@@ -5,10 +5,12 @@ use diesel::sql_types::Text;
 use diesel::sqlite::Sqlite;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 
-use super::usage::{EVENT_COLUMNS, HubEventRow, USAGE_TABLE, row_to_event};
-use super::{HubStore, parse_tool, to_u64};
-use crate::schema::{sessions, trace_chunks};
-use crate::{HubStoreError, SessionDetailRecord, SessionListFilter, SessionRollup};
+use crate::TokonomiStore;
+use crate::events::{EventRow, row_to_event};
+use crate::hub::{HubStore, parse_tool};
+use crate::hub::{HubStoreError, SessionDetailRecord, SessionListFilter, SessionRollup};
+use crate::schema::{sessions, trace_chunks, usage_events};
+use tokonomi_core::num::to_u64;
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = sessions)]
@@ -53,7 +55,7 @@ fn session_row_to_rollup(r: SessionRow) -> Result<SessionRollup, HubStoreError> 
     })
 }
 
-impl HubStore {
+impl TokonomiStore {
     pub fn list_sessions(
         &self,
         machine_id: Option<&str>,
@@ -75,7 +77,9 @@ impl HubStore {
             .map(session_row_to_rollup)
             .collect()
     }
+}
 
+impl HubStore {
     pub fn list_sessions_filtered(
         &self,
         filter: &SessionListFilter,
@@ -97,28 +101,31 @@ impl HubStore {
         if let Some(ref machine_id) = filter.machine_id {
             query = query.filter(se::machine_id.eq(machine_id.clone()));
         }
-        let needle = filter
-            .q
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
-        let mut results = Vec::new();
-        for row in query.load(&mut *self.conn()?)? {
-            let rollup = session_row_to_rollup(row)?;
-            if let Some(ref q) = needle {
-                let id_match = rollup.session_id.to_ascii_lowercase().contains(q);
-                let proj_match = rollup
-                    .project
-                    .as_deref()
-                    .is_some_and(|p| p.to_ascii_lowercase().contains(q));
-                if !id_match && !proj_match {
-                    continue;
-                }
-            }
-            results.push(rollup);
+        if let Some(q) = filter.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            use usage_events::dsl as e;
+            let literal = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{literal}%");
+            let matching_model = e::usage_events
+                .filter(e::machine_id.eq(se::machine_id))
+                .filter(e::tool.eq(se::tool))
+                .filter(e::session_id.eq(se::session_id))
+                .filter(e::model.like(pattern.clone()).escape('\\'));
+            query = query.filter(
+                se::session_id
+                    .like(pattern.clone())
+                    .escape('\\')
+                    .or(se::project.like(pattern).escape('\\'))
+                    .or(diesel::dsl::exists(matching_model)),
+            );
         }
-        Ok(results)
+        query
+            .load(&mut *self.conn()?)?
+            .into_iter()
+            .map(session_row_to_rollup)
+            .collect()
     }
 
     pub fn sessions_with_traces(&self) -> Result<BTreeSet<(String, Tool, String)>, HubStoreError> {
@@ -190,13 +197,12 @@ impl HubStore {
         let session_ids: Vec<String> = visited.into_iter().collect();
         let session_ids_json = serde_json::to_string(&session_ids)
             .map_err(|e| HubStoreError::Database(e.to_string()))?;
-        let step_rows: Vec<HubEventRow> = diesel::sql_query(format!(
-            "SELECT {EVENT_COLUMNS} FROM {}
+        let step_rows: Vec<EventRow> = diesel::sql_query(
+            "SELECT * FROM usage_events
              WHERE machine_id = ?1 AND tool = ?2
                 AND session_id IN (SELECT value FROM json_each(?3))
              ORDER BY timestamp_us, event_id",
-            USAGE_TABLE
-        ))
+        )
         .bind::<Text, _>(machine_id)
         .bind::<Text, _>(&tool_str)
         .bind::<Text, _>(&session_ids_json)
@@ -220,4 +226,52 @@ impl HubStore {
             has_traces: trace_count > 0,
         }))
     }
+}
+
+const REFRESH_SESSION_SQL: &str = "
+INSERT INTO sessions (machine_id, tool, session_id, project, parent_session_id, is_subagent,
+    first_event_us, last_event_us, event_count, input_tokens, output_tokens, thinking_tokens,
+    cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
+SELECT e.machine_id, e.tool, e.session_id,
+    (SELECT p.project FROM usage_events p
+      WHERE p.machine_id = e.machine_id AND p.tool = e.tool AND p.session_id = e.session_id
+        AND p.project <> '' ORDER BY p.timestamp_us, p.event_id LIMIT 1),
+    (SELECT p.parent_session_id FROM usage_events p
+      WHERE p.machine_id = e.machine_id AND p.tool = e.tool AND p.session_id = e.session_id
+        AND p.parent_session_id <> '' ORDER BY p.timestamp_us, p.event_id LIMIT 1),
+    MAX(e.is_subagent), MIN(e.timestamp_us), MAX(e.timestamp_us), COUNT(*),
+    SUM(e.input_tokens), SUM(e.output_tokens), SUM(e.thinking_tokens),
+    SUM(e.cache_read_tokens), SUM(e.cache_write_5m_tokens), SUM(e.cache_write_1h_tokens)
+FROM usage_events e
+WHERE e.machine_id = ?1 AND e.tool = ?2 AND e.session_id = ?3
+GROUP BY e.machine_id, e.tool, e.session_id
+ON CONFLICT (machine_id, tool, session_id) DO UPDATE SET
+    project = excluded.project,
+    parent_session_id = excluded.parent_session_id,
+    is_subagent = excluded.is_subagent,
+    first_event_us = excluded.first_event_us,
+    last_event_us = excluded.last_event_us,
+    event_count = excluded.event_count,
+    input_tokens = excluded.input_tokens,
+    output_tokens = excluded.output_tokens,
+    thinking_tokens = excluded.thinking_tokens,
+    cache_read_tokens = excluded.cache_read_tokens,
+    cache_write_5m_tokens = excluded.cache_write_5m_tokens,
+    cache_write_1h_tokens = excluded.cache_write_1h_tokens";
+
+pub(crate) fn refresh_session(
+    conn: &mut SqliteConnection,
+    machine_id: &str,
+    tool: &str,
+    session_id: &str,
+) -> QueryResult<()> {
+    let refreshed = diesel::sql_query(REFRESH_SESSION_SQL)
+        .bind::<Text, _>(machine_id)
+        .bind::<Text, _>(tool)
+        .bind::<Text, _>(session_id)
+        .execute(conn)?;
+    if refreshed == 0 {
+        diesel::delete(sessions::table.find((machine_id, tool, session_id))).execute(conn)?;
+    }
+    Ok(())
 }

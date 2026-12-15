@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokonomi_core::config::CollectionPolicy;
 use tokonomi_core::model::UsageEvent;
-use tokonomi_hub_store::ChunkUpload;
+use tokonomi_store::hub::ChunkUpload;
 
 use crate::api::format_ts_us;
 use crate::auth::authenticated;
@@ -62,7 +62,7 @@ pub(super) async fn heartbeat_route(
         if let Err(err) = tokonomi_integrations::registry::validate_inventory(&mut items) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error":err}))).into_response();
         }
-        if let Err(err) = state.local_store().set_inventory(&machine_id, &items) {
+        if let Err(err) = state.store.set_inventory(&machine_id, &items) {
             return error_response(&store_err(err));
         }
     }
@@ -116,7 +116,7 @@ pub(super) async fn ingest_route(
         return error_response(&store_err(err));
     }
     let policy = state.collection_policy(&machine_id);
-    let inventory = match state.local_store().inventory(Some(&machine_id)) {
+    let inventory = match state.store.inventory(Some(&machine_id)) {
         Ok(items) => items,
         Err(err) => return error_response(&store_err(err)),
     };

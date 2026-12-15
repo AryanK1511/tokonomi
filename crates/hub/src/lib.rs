@@ -25,6 +25,6 @@ pub use routes::router;
 pub use server::{serve, serve_with_shutdown, serve_with_startup};
 pub use sse::HubStreamEvent;
 pub use state::HubState;
-pub use tokonomi_hub_store::{DeletionReport, IndexReport, MachineInfo, TraceDeletion};
+pub use tokonomi_store::hub::{DeletionReport, IndexReport, MachineInfo, TraceDeletion};
 
 pub(crate) use error::{error_response, store_err};

@@ -1,8 +1,8 @@
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::hub::{HubStore, HubStoreError};
 use crate::schema::{join_tokens, machines};
-use crate::{HubStore, HubStoreError};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Queryable)]
 pub struct MachineInfo {
@@ -224,7 +224,7 @@ impl HubStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NewMachine;
+    use crate::hub::NewMachine;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

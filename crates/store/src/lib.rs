@@ -1,9 +1,23 @@
-//! Tokonomi Store: the local SQLite database shared by the Agent and Hub on one machine, holding machine identity, usage events, sessions, trace chunks, scan cursors and sync bookkeeping.
+//! SQLite connections, schema and queries for the Tokonomi Store.
 //! Behavior: spec/store.md
 
+mod connection;
+mod cursors;
 mod error;
-mod unified;
+mod events;
+pub mod hub;
+mod inventory;
+mod machines;
+mod schema;
+mod sessions;
+mod traces;
 
+pub use connection::{TokonomiStore, peek_local_machine_id};
+pub use cursors::{SourceCursor, TraceCursor, effective_jsonl_cursor, effective_trace_cursor};
 pub use error::StoreError;
+pub use events::{LocalQueueStats, QueryFilter, query_local_queue_stats};
+pub use hub::SessionRollup as UnifiedSessionRollup;
+pub use inventory::{KnownTools, peek_known_tools};
+pub use machines::LocalMachineRecord;
 pub use tokonomi_core::model::SubagentFilter;
-pub use unified::*;
+pub use traces::{LocalTraceChunkRecord, NewLocalTraceChunk, PurgeReport, ResyncReport};

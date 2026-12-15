@@ -93,7 +93,7 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
             catalog.insert(tool, Integration::new(item, true));
         }
     }
-    let stored = match state.local_store().inventory(None) {
+    let stored = match state.store.inventory(None) {
         Ok(v) => v,
         Err(e) => return error_response(&store_err(e)),
     };
@@ -156,7 +156,7 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
             });
         }
     }
-    let history = match state.local_store().historical_tools() {
+    let history = match state.store.historical_tools() {
         Ok(tools) => tools,
         Err(e) => return error_response(&store_err(e)),
     };

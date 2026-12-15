@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{grouped_prices, price_events};
-use tokonomi_hub_store::HubUsageEvent;
+use tokonomi_store::hub::HubUsageEvent;
 use ts_rs::TS;
 
 use super::{

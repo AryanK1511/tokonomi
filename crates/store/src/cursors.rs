@@ -1,4 +1,5 @@
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use crate::schema::{source_cursors, trace_cursors};
+use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::Tool;
 use tokonomi_core::trace::compute_source_hash;
@@ -95,78 +96,103 @@ pub fn effective_jsonl_cursor(
     }
 }
 
-fn row_to_trace_cursor(row: &Row<'_>) -> rusqlite::Result<TraceCursor> {
-    Ok(TraceCursor {
-        source_path: row.get(0)?,
-        file_id: row.get(1)?,
-        byte_offset: to_u64(row.get(2)?),
-        last_row_idx: row.get(3)?,
-        last_meta_idx: row.get(4)?,
-        next_seq: to_u64(row.get(5)?),
-        source_hash: row.get(6)?,
-    })
+pub(crate) fn write_source_cursor(
+    conn: &mut SqliteConnection,
+    cursor: &SourceCursor,
+) -> QueryResult<usize> {
+    use source_cursors::dsl as sc;
+    diesel::replace_into(sc::source_cursors)
+        .values((
+            sc::source_path.eq(&cursor.source_path),
+            sc::file_id.eq(&cursor.file_id),
+            sc::byte_offset.eq(to_i64(cursor.byte_offset)),
+            sc::last_row_idx.eq(cursor.last_row_idx),
+            sc::checkpoint_json.eq(&cursor.checkpoint_json),
+        ))
+        .execute(conn)
+}
+
+pub(crate) fn write_trace_cursor(
+    conn: &mut SqliteConnection,
+    cursor: &TraceCursor,
+) -> QueryResult<usize> {
+    use trace_cursors::dsl as tc;
+    diesel::replace_into(tc::trace_cursors)
+        .values((
+            tc::source_path.eq(&cursor.source_path),
+            tc::file_id.eq(&cursor.file_id),
+            tc::byte_offset.eq(to_i64(cursor.byte_offset)),
+            tc::last_row_idx.eq(cursor.last_row_idx),
+            tc::last_meta_idx.eq(cursor.last_meta_idx),
+            tc::next_seq.eq(to_i64(cursor.next_seq)),
+            tc::source_hash.eq(&cursor.source_hash),
+        ))
+        .execute(conn)
+}
+
+pub(crate) fn read_trace_cursor(
+    conn: &mut SqliteConnection,
+    path: &str,
+) -> QueryResult<Option<TraceCursor>> {
+    trace_cursors::table
+        .find(path)
+        .select((
+            trace_cursors::source_path,
+            trace_cursors::file_id,
+            trace_cursors::byte_offset,
+            trace_cursors::last_row_idx,
+            trace_cursors::last_meta_idx,
+            trace_cursors::next_seq,
+            trace_cursors::source_hash,
+        ))
+        .first(conn)
+        .optional()
+        .map(|r| {
+            r.map(
+                |(
+                    source_path,
+                    file_id,
+                    offset,
+                    last_row_idx,
+                    last_meta_idx,
+                    next_seq,
+                    source_hash,
+                )| TraceCursor {
+                    source_path,
+                    file_id,
+                    byte_offset: to_u64(offset),
+                    last_row_idx,
+                    last_meta_idx,
+                    next_seq: to_u64(next_seq),
+                    source_hash,
+                },
+            )
+        })
 }
 
 impl TokonomiStore {
-    pub(super) fn upsert_trace_cursor(
-        conn: &Connection,
-        cursor: &TraceCursor,
-    ) -> rusqlite::Result<()> {
-        conn.execute(
-            "INSERT INTO trace_cursors (source_path, file_id, byte_offset, last_row_idx,
-                last_meta_idx, next_seq, source_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT (source_path) DO UPDATE SET file_id = excluded.file_id,
-                byte_offset = excluded.byte_offset, last_row_idx = excluded.last_row_idx,
-                last_meta_idx = excluded.last_meta_idx, next_seq = excluded.next_seq,
-                source_hash = excluded.source_hash",
-            params![
-                cursor.source_path,
-                cursor.file_id,
-                to_i64(cursor.byte_offset),
-                cursor.last_row_idx,
-                cursor.last_meta_idx,
-                to_i64(cursor.next_seq),
-                cursor.source_hash,
-            ],
-        )?;
-        Ok(())
-    }
-
     pub fn get_source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT source_path, file_id, byte_offset, last_row_idx, checkpoint_json
-                 FROM source_cursors WHERE source_path = ?1",
-                [source_path],
-                |r| {
-                    Ok(SourceCursor {
-                        source_path: r.get(0)?,
-                        file_id: r.get(1)?,
-                        byte_offset: to_u64(r.get(2)?),
-                        last_row_idx: r.get(3)?,
-                        checkpoint_json: r.get(4)?,
-                    })
-                },
-            )
-            .optional()?)
+        let row = source_cursors::table
+            .find(source_path)
+            .first(&mut *self.conn()?)
+            .optional()?;
+        Ok(row.map(
+            |(source_path, file_id, offset, last_row_idx, checkpoint_json)| SourceCursor {
+                source_path,
+                file_id,
+                byte_offset: to_u64(offset),
+                last_row_idx,
+                checkpoint_json,
+            },
+        ))
     }
 
     pub fn get_trace_cursor(&self, source_path: &str) -> Result<Option<TraceCursor>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT source_path, file_id, byte_offset, last_row_idx, last_meta_idx, next_seq,
-                    source_hash
-                 FROM trace_cursors WHERE source_path = ?1",
-                [source_path],
-                row_to_trace_cursor,
-            )
-            .optional()?)
+        Ok(read_trace_cursor(&mut *self.conn()?, source_path)?)
     }
 
     pub fn put_trace_cursor(&mut self, cursor: &TraceCursor) -> Result<(), StoreError> {
-        Self::upsert_trace_cursor(&self.conn, cursor)?;
+        write_trace_cursor(&mut *self.conn()?, cursor)?;
         Ok(())
     }
 }

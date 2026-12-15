@@ -6,10 +6,10 @@ use tokonomi_core::trace::{
     TOOL_OUTPUT_INDEX_BYTES, TraceDocKind, decode_chunk, extract_trace_docs,
 };
 
-use super::traces::ChunkRow;
 use super::{HubStore, parse_tool};
+use crate::hub::{ChunkBlobStore, HubStoreError, IndexReport};
 use crate::schema::trace_chunks;
-use crate::{ChunkBlobStore, HubStoreError, IndexReport};
+use crate::traces::{ChunkRow, delete_chunk_docs, load_chunks};
 
 fn kind_str(kind: TraceDocKind) -> Result<String, HubStoreError> {
     match serde_json::to_value(kind) {
@@ -26,21 +26,6 @@ fn truncate_utf8(s: &str, max: usize) -> &str {
         .find(|&i| s.is_char_boundary(i))
         .unwrap_or(0);
     &s[..end]
-}
-
-pub(super) fn delete_chunk_docs(
-    conn: &mut SqliteConnection,
-    c: &ChunkRow,
-) -> Result<(), HubStoreError> {
-    diesel::sql_query(
-        "DELETE FROM trace_fts WHERE machine_id = ?1 AND tool = ?2 AND source_hash = ?3 AND seq = ?4",
-    )
-    .bind::<Text, _>(&c.machine_id)
-    .bind::<Text, _>(&c.tool)
-    .bind::<Text, _>(&c.source_hash)
-    .bind::<BigInt, _>(c.seq)
-    .execute(conn)?;
-    Ok(())
 }
 
 pub(super) fn load_chunk_text(blobs: &dyn ChunkBlobStore, c: &ChunkRow) -> Result<Vec<u8>, String> {
@@ -127,7 +112,7 @@ impl HubStore {
         now_us: i64,
     ) -> Result<IndexReport, HubStoreError> {
         let mut conn = self.conn()?;
-        let pending = Self::load_chunks(&mut conn, None, true)?;
+        let pending = load_chunks(&mut conn, None, true)?;
         Self::index_chunks(&mut conn, blobs, &pending, now_us)
     }
 
@@ -144,7 +129,7 @@ impl HubStore {
                 .execute(conn)?;
             Ok::<_, HubStoreError>(())
         })?;
-        let all = Self::load_chunks(&mut conn, None, false)?;
+        let all = load_chunks(&mut conn, None, false)?;
         Self::index_chunks(&mut conn, blobs, &all, now_us)
     }
 }

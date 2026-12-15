@@ -91,7 +91,7 @@ impl crate::HubState {
         if builtin(id).is_some() || self.config.lock().is_ok_and(|c| c.registry().contains(id)) {
             return Ok(Some(id));
         }
-        let store = self.local_store();
+        let store = &self.store;
         if store.fleet_tools().is_ok_and(|ids| ids.contains(&id))
             || store.historical_tools().is_ok_and(|ids| ids.contains(&id))
         {
@@ -113,7 +113,7 @@ fn ratio_bps(numerator: u64, denominator: u64) -> u64 {
 mod tests {
     use jiff::Timestamp;
     use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-    use tokonomi_hub_store::MachineRecord;
+    use tokonomi_store::hub::MachineRecord;
 
     use super::attribution::{short_project_label, tool_display_label};
     use super::machines::{ONLINE_WINDOW_US, machine_status};

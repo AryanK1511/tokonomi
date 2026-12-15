@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokonomi_core::trace::encode_chunk;
 use tokonomi_hub::{AuditWriter, Clock, HubState, TRACE_INDEX_INTERVAL, router};
-use tokonomi_hub_store::SearchFilter;
+use tokonomi_store::hub::SearchFilter;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error>>;

@@ -16,7 +16,7 @@ use tokonomi_core::model::{Tool, compute_event_id};
 use tokonomi_core::pricing::{ModelRates, PriceCatalog, RateCard, TierMode};
 use tokonomi_core::trace::{compute_source_hash, encode_chunk};
 use tokonomi_hub::{AuditWriter, Clock, HubState, router, serve_with_shutdown};
-use tokonomi_hub_store::MachineRecord;
+use tokonomi_store::hub::MachineRecord;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error>>;

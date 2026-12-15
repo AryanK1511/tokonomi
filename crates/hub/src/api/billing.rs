@@ -10,7 +10,7 @@ use tokonomi_core::billing::{
 };
 use tokonomi_core::config::TokonomiConfig;
 use tokonomi_core::pricing::ConfiguredPrices;
-use tokonomi_hub_store::UsageQueryFilter;
+use tokonomi_store::hub::UsageQueryFilter;
 use ts_rs::TS;
 
 use super::bad_request;

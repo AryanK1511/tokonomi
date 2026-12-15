@@ -10,7 +10,8 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokonomi_core::model::{ParseWarning, UsageEvent};
 
-use tokonomi_store::{StoreError, table_exists};
+use crate::reader::{source_error, table_exists};
+use tokonomi_store::StoreError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AntigravityScanResult {
@@ -19,7 +20,7 @@ pub struct AntigravityScanResult {
     pub next_row_idx: i64,
 }
 
-pub(super) fn open_readonly(path: &Path) -> Result<Connection, StoreError> {
+pub(super) fn open_readonly(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_millis(5_000))?;
@@ -74,6 +75,14 @@ pub fn read_antigravity_conversation_db(
     summaries_db_path: Option<&Path>,
     last_processed_idx: Option<i64>,
 ) -> Result<AntigravityScanResult, StoreError> {
+    read_conversation(db_path, summaries_db_path, last_processed_idx).map_err(source_error)
+}
+
+fn read_conversation(
+    db_path: &Path,
+    summaries_db_path: Option<&Path>,
+    last_processed_idx: Option<i64>,
+) -> rusqlite::Result<AntigravityScanResult> {
     let fallback_session_id = db_path
         .file_stem()
         .and_then(|s| s.to_str())

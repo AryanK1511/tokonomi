@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use thiserror::Error;
-use tokonomi_hub_store::HubStoreError;
+use tokonomi_store::hub::HubStoreError;
 
 #[derive(Debug, Error)]
 pub enum HubError {

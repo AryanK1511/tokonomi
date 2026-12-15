@@ -6,7 +6,6 @@ members = [
     "crates/store",
     "crates/hub",
     "crates/cli",
-    "crates/hub-store",
     "crates/agent",
 ]
 
@@ -26,6 +25,7 @@ diesel = { version = "2.4", default-features = false, features = [
     "returning_clauses_for_sqlite_3_35",
     "32-column-tables",
 ] }
+diesel_migrations = { version = "2.4", features = ["sqlite"] }
 getrandom = "0.3"
 http-body-util = "0.1"
 jiff = { version = "1.1", default-features = false, features = [

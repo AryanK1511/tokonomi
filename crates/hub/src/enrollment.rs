@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokonomi_core::ids::{new_machine_id, random_base64url};
-use tokonomi_hub_store::{Enrollment, EnrollmentOutcome};
+use tokonomi_store::hub::{Enrollment, EnrollmentOutcome};
 use ts_rs::TS;
 
 use crate::auth::digest;

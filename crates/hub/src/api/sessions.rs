@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{ConfiguredPrices, price_events};
-use tokonomi_hub_store::{SessionListFilter, SessionRollup};
+use tokonomi_store::hub::{SessionListFilter, SessionRollup};
 use ts_rs::TS;
 
 use super::{bad_request, format_ts_us, not_found};

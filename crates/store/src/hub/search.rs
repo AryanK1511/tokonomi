@@ -1,8 +1,10 @@
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Nullable, Text};
+use std::collections::BTreeSet;
+use tokonomi_core::model::Tool;
 
 use super::{HubStore, parse_tool, to_u64};
-use crate::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
+use crate::hub::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
 
 const SEARCH_SQL: &str = "
 SELECT trace_fts.machine_id AS machine_id, trace_fts.tool AS tool, trace_fts.session_id AS session_id,
@@ -18,9 +20,13 @@ WHERE trace_fts MATCH ?1
     AND (?4 IS NULL OR s.project = ?4)
     AND (?5 IS NULL OR trace_fts.session_id = ?5)
     AND (?6 IS NULL OR trace_fts.timestamp_us >= ?6)
-    AND (?7 IS NULL OR trace_fts.timestamp_us <= ?7)
+    AND (?7 IS NULL OR trace_fts.timestamp_us < ?7)
+    AND (?8 IS NULL OR (trace_fts.machine_id, trace_fts.tool, trace_fts.session_id) IN (
+        SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+        FROM json_each(?8)
+    ))
 ORDER BY bm25(trace_fts), trace_fts.machine_id, trace_fts.tool, trace_fts.source_hash, trace_fts.seq, trace_fts.doc_ordinal
-LIMIT ?8";
+LIMIT ?9";
 
 #[derive(QueryableByName)]
 struct HitRow {
@@ -60,6 +66,16 @@ impl HubStore {
         filter: &SearchFilter,
         limit: usize,
     ) -> Result<Vec<TraceHit>, HubStoreError> {
+        self.search_hits(query, filter, limit, None)
+    }
+
+    pub(super) fn search_hits(
+        &self,
+        query: &str,
+        filter: &SearchFilter,
+        limit: usize,
+        scope: Option<&BTreeSet<(String, Tool, String)>>,
+    ) -> Result<Vec<TraceHit>, HubStoreError> {
         let Some(fts) = fts_query(query) else {
             return Ok(Vec::new());
         };
@@ -72,6 +88,7 @@ impl HubStore {
             .bind::<Nullable<Text>, _>(filter.session_id.as_deref())
             .bind::<Nullable<BigInt>, _>(filter.since_us)
             .bind::<Nullable<BigInt>, _>(filter.until_us)
+            .bind::<Nullable<Text>, _>(scope.map(serde_json::to_string).transpose()?)
             .bind::<BigInt, _>(limit)
             .load(&mut *self.conn()?)?;
         rows.into_iter()

@@ -1,44 +1,3 @@
-use std::str::FromStr;
-
-use rusqlite::Row;
-use tokonomi_core::model::{TokenCounts, Tool};
-use tokonomi_core::num::to_u64;
-
-pub(super) const INTEGRATIONS_VERSION: &str = "20261213000002";
-pub(super) const INTEGRATIONS_SQL: &str = "
-ALTER TABLE usage_events ADD COLUMN provider TEXT;
-ALTER TABLE usage_events ADD COLUMN response_hash TEXT;
-CREATE TABLE integration_inventory (
- machine_id TEXT NOT NULL REFERENCES machines(machine_id),
- integration_id TEXT NOT NULL,
- metadata TEXT NOT NULL,
- advertised INTEGER NOT NULL,
- PRIMARY KEY(machine_id, integration_id)
-);
-CREATE TABLE account_connections (
- account_id TEXT PRIMARY KEY NOT NULL,
- provider TEXT NOT NULL,
- scope_id TEXT,
- credential_id TEXT,
- status TEXT NOT NULL,
- last_attempt_us INTEGER,
- last_success_us INTEGER,
- measurements TEXT NOT NULL DEFAULT '[]'
-);
-CREATE TABLE account_observations (
- account_id TEXT NOT NULL, provider TEXT NOT NULL, scope_id TEXT, at_us INTEGER NOT NULL, measurements TEXT NOT NULL
-);
-CREATE INDEX idx_account_history ON account_observations(account_id,provider,scope_id,at_us);";
-pub(super) const CAPTURE_REDACTION_VERSION: &str = "20261213000001";
-pub const UNIFIED_SCHEMA_VERSION: &str = "20261211000000";
-
-pub(super) const MIGRATIONS_TABLE_SQL: &str = "
-CREATE TABLE IF NOT EXISTS __diesel_schema_migrations (
-    version VARCHAR(50) PRIMARY KEY NOT NULL,
-    run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);";
-
-pub(super) const UNIFIED_SCHEMA_SQL: &str = "
 CREATE TABLE machines (
     machine_id TEXT PRIMARY KEY NOT NULL,
     hostname TEXT NOT NULL,
@@ -80,6 +39,12 @@ CREATE TABLE usage_events (
     cache_write_5m_tokens BIGINT NOT NULL,
     cache_write_1h_tokens BIGINT NOT NULL,
     synced_at BIGINT,
+    provider TEXT,
+    response_hash TEXT,
+    billing_method TEXT CHECK (billing_method IN ('api', 'subscription')),
+    plan TEXT,
+    -- SQLite INTEGER is signed. Decimal text preserves every u64, including explicit zero.
+    actual_spend_nanodollars TEXT,
     PRIMARY KEY (machine_id, event_id)
 );
 CREATE INDEX idx_usage_events_unsynced
@@ -123,6 +88,7 @@ CREATE TABLE trace_chunks (
     project TEXT,
     synced_at_us BIGINT,
     indexed_at_us BIGINT,
+    capture_pattern_hashes TEXT,
     PRIMARY KEY (machine_id, tool, source_hash, seq)
 );
 CREATE INDEX idx_trace_chunks_session ON trace_chunks (machine_id, tool, session_id);
@@ -131,7 +97,7 @@ CREATE INDEX idx_trace_chunks_unindexed ON trace_chunks (indexed_at_us)
 CREATE INDEX idx_trace_chunks_unsynced
     ON trace_chunks (machine_id, captured_at_us, source_hash, seq) WHERE synced_at_us IS NULL;
 
-CREATE VIRTUAL TABLE IF NOT EXISTS trace_fts USING fts5(
+CREATE VIRTUAL TABLE trace_fts USING fts5(
     text,
     machine_id UNINDEXED,
     tool UNINDEXED,
@@ -160,29 +126,12 @@ CREATE TABLE trace_cursors (
     last_meta_idx BIGINT,
     next_seq BIGINT NOT NULL,
     source_hash TEXT NOT NULL
-);";
+);
 
-pub(super) fn limit_param(limit: usize) -> i64 {
-    i64::try_from(limit).unwrap_or(i64::MAX)
-}
-
-pub(super) fn parse_tool(raw: &str) -> rusqlite::Result<Tool> {
-    Tool::from_str(raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            format!("unknown tool `{raw}`: {err}").into(),
-        )
-    })
-}
-
-pub(super) fn tokens_at(row: &Row<'_>, first: usize) -> rusqlite::Result<TokenCounts> {
-    Ok(TokenCounts {
-        input_tokens: to_u64(row.get(first)?),
-        output_tokens: to_u64(row.get(first + 1)?),
-        thinking_tokens: to_u64(row.get(first + 2)?),
-        cache_read_tokens: to_u64(row.get(first + 3)?),
-        cache_write_5m_tokens: to_u64(row.get(first + 4)?),
-        cache_write_1h_tokens: to_u64(row.get(first + 5)?),
-    })
-}
+CREATE TABLE integration_inventory (
+    machine_id TEXT NOT NULL REFERENCES machines (machine_id),
+    integration_id TEXT NOT NULL,
+    metadata TEXT NOT NULL,
+    advertised BOOLEAN NOT NULL,
+    PRIMARY KEY (machine_id, integration_id)
+);

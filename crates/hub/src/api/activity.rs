@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::response::Response;
 use jiff::{Timestamp, tz::TimeZone};
 use tokonomi_core::{billing::reporting_time_zone, config::TokonomiConfig, model::Tool};
-use tokonomi_hub_store::{HubUsageEvent, UsageQueryFilter};
+use tokonomi_store::hub::{HubUsageEvent, UsageQueryFilter};
 
 use super::{DAY_US, bad_request, parse_range};
 use crate::{HubState, error_response, store_err};

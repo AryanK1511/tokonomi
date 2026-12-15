@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use tokonomi_hub_store::{DeletionReport, HubStore, IndexReport, TraceDeletion};
+use tokonomi_store::hub::{DeletionReport, HubStore, IndexReport, TraceDeletion};
 
 use crate::api::format_ts_us;
 use crate::sse::{EventBroadcaster, HubStreamEvent};

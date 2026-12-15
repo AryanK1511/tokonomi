@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use tokonomi_core::config::default_tokonomi_config_json;
 use tokonomi_core::pricing::PriceCatalog;
-use tokonomi_hub_store::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
-use tokonomi_store::TokonomiStore;
+use tokonomi_store::hub::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
 
 use crate::HubStreamEvent;
 use crate::api::format_ts_us;
@@ -17,7 +16,6 @@ use crate::{AuditWriter, Clock, HubError, store_err};
 #[derive(Clone)]
 pub struct HubState {
     pub(crate) store: Arc<HubStore>,
-    pub(crate) local: Arc<Mutex<TokonomiStore>>,
     pub(crate) blobs: Arc<dyn ChunkBlobStore>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(super) audit: AuditWriter,
@@ -44,15 +42,13 @@ impl HubState {
         audit: AuditWriter,
     ) -> Result<Self, HubError> {
         let store = HubStore::open(db_path).map_err(store_err)?;
-        let local = TokonomiStore::open(db_path).map_err(store_err)?;
-        let local_machine_id = local.local_machine_id().map_err(store_err)?;
+        let local_machine_id = store.local_machine_id().map_err(store_err)?;
         let data_dir = db_path.parent().unwrap_or(Path::new("."));
         let (active, active_value) =
             parse_config(&default_tokonomi_config_json()).map_err(store_err)?;
         let data_version = store.data_version().map_err(store_err)?;
         Ok(Self {
             store: Arc::new(store),
-            local: Arc::new(Mutex::new(local)),
             blobs: Arc::new(LocalFsBlobStore::new(data_dir)),
             clock,
             audit,
@@ -128,10 +124,6 @@ impl HubState {
     pub(crate) fn configured_prices(&self) -> tokonomi_core::pricing::ConfiguredPrices {
         let catalog = self.price_catalog();
         self.with_document(|config| config.configured_prices(catalog))
-    }
-
-    pub(crate) fn local_store(&self) -> std::sync::MutexGuard<'_, TokonomiStore> {
-        self.local.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn with_sse_ping_interval(mut self, interval: Duration) -> Self {
