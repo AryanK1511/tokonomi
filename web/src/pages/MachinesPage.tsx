@@ -12,6 +12,7 @@ import { Button, Modal, StatusPill } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatRelativeTime } from "@/lib/format";
 import { formatTimestamp } from "@/lib/time";
+import "@/components/activity/activity-tables.css";
 
 export function MachinesPage() {
   const { filters, zone } = useActivity();
@@ -26,7 +27,7 @@ export function MachinesPage() {
         <p className="text-sm text-[var(--text-secondary)]">
           Activity follows your filters. Status and last contact are current.
         </p>
-        <Button variant="default" onClick={() => join.mutate(undefined)}>
+        <Button variant="default" className="max-sm:min-h-11" onClick={() => join.mutate(undefined)}>
           <Plus className="size-4" /> Add machine
         </Button>
       </div>
@@ -39,8 +40,8 @@ export function MachinesPage() {
       ) : !data.length ? (
         <p>No machines enrolled.</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table aria-label="Machines" className="w-full min-w-[52rem] text-left text-[13px]">
+        <div className="activity-table">
+          <table aria-label="Machines" className="activity-machines w-full text-left text-[13px]">
             <thead className="text-[var(--text-secondary)]">
               <tr className="[&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
                 <th>Machine</th>
@@ -65,13 +66,13 @@ export function MachinesPage() {
                         .join(" · ")}
                     </div>
                   </th>
-                  <td>
+                  <td data-label="Sync status">
                     <StatusPill status={m.status} />
                     <div className="mt-1 text-xs text-[var(--text-secondary)]">
                       <ScanStatus machine={m} zone={zone} />
                     </div>
                   </td>
-                  <td className="font-mono">
+                  <td data-label="Last contact" className="font-mono">
                     {m.last_seen_at ? (
                       <time dateTime={m.last_seen_at} title={formatTimestamp(m.last_seen_at, zone)}>
                         {formatRelativeTime(m.last_seen_at)}
@@ -80,13 +81,13 @@ export function MachinesPage() {
                       "Never"
                     )}
                   </td>
-                  <td className="text-right font-mono">
+                  <td data-label="Tokens" className="text-right font-mono">
                     {formatInteger(m.total_tokens)}
                     <div className="text-xs text-[var(--text-secondary)]">
                       {formatInteger(m.event_count)} {m.event_count === 1 ? "event" : "events"}
                     </div>
                   </td>
-                  <td className="max-w-52 text-right">
+                  <td data-label="API-equivalent value" className="max-w-52 text-right">
                     <span className="font-mono">
                       {formatApiValue(m.cost_nanodollars, m.unpriced_events, m.event_count)}
                     </span>
@@ -94,7 +95,7 @@ export function MachinesPage() {
                       {m.active_tools.map((tool) => meta(tool, m.machine_id).label).join(" · ")}
                     </div>
                   </td>
-                  <td className="text-right">
+                  <td data-label="Access" className="text-right">
                     {m.is_local ? (
                       "Local"
                     ) : (
