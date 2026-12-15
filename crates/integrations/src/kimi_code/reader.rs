@@ -50,8 +50,7 @@ mod tests {
 
     // Covers: R-INT-7 R-INT-8
     #[test]
-    fn simultaneous_turns_keep_distinct_native_steps()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn simultaneous_turns_keep_distinct_native_steps() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("session/agents/main");
         fs::create_dir_all(&root)?;

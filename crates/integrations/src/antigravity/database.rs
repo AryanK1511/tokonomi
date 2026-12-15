@@ -42,8 +42,9 @@ fn trace_rows(
     } else {
         return Ok(Vec::new());
     };
+    // Keep one trace line per index even when a SQLite value is text or NULL.
     conn.prepare(&format!(
-        "SELECT idx, {column} FROM {table} WHERE idx > ?1 ORDER BY idx"
+        "SELECT idx, coalesce(CAST({column} AS BLOB), x'') FROM {table} WHERE idx > ?1 ORDER BY idx"
     ))?
     .query_map([after.unwrap_or(i64::MIN)], |r| Ok((r.get(0)?, r.get(1)?)))?
     .collect()
@@ -151,44 +152,32 @@ fn read_conversation(
         });
     }
 
-    let has_steps = table_exists(&conn, "steps")?;
-    let mut step_stmt = if has_steps {
-        Some(conn.prepare("SELECT metadata FROM steps WHERE idx = ?1")?)
-    } else {
-        None
-    };
+    let mut step_stmt =
+        if columns(&conn, "steps")?.contains("metadata") {
+            Some(conn.prepare(
+                "SELECT metadata FROM steps WHERE idx = ?1 AND typeof(metadata) = 'blob'",
+            )?)
+        } else {
+            None
+        };
 
-    let rows: Vec<(i64, Vec<u8>)> = match last_processed_idx {
-        Some(last_idx) => {
-            let mut stmt =
-                conn.prepare("SELECT idx, data FROM gen_metadata WHERE idx > ?1 ORDER BY idx ASC")?;
-            let mut collected = Vec::new();
-            let iter = stmt.query_map(params![last_idx], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            for row in iter {
-                collected.push(row?);
-            }
-            collected
-        }
-        None => {
-            let mut stmt = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC")?;
-            let mut collected = Vec::new();
-            let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            for row in iter {
-                collected.push(row?);
-            }
-            collected
-        }
-    };
-
+    let mut stmt =
+        conn.prepare("SELECT idx, data FROM gen_metadata WHERE idx > ?1 ORDER BY idx ASC")?;
+    let mut rows = stmt.query([highest_idx])?;
     let mut events = Vec::new();
     let mut warnings = Vec::new();
 
-    for (row_idx, blob) in rows {
-        if row_idx > highest_idx {
-            highest_idx = row_idx;
-        }
-
-        let step_indices = match extract_step_indices(&blob) {
+    while let Some(row) = rows.next()? {
+        let row_idx = row.get(0)?;
+        highest_idx = row_idx;
+        let Ok(blob) = row.get_ref(1)?.as_blob() else {
+            warnings.push(ParseWarning {
+                line: None,
+                message: format!("antigravity gen_metadata row {row_idx}: missing protobuf blob"),
+            });
+            continue;
+        };
+        let step_indices = match extract_step_indices(blob) {
             Ok(indices) => indices,
             Err(warning) => {
                 warnings.push(warning);
@@ -220,7 +209,7 @@ fn read_conversation(
             fallback_timestamp,
         };
 
-        match parse_gen_metadata_blob(&blob, resolved_timestamp, &ctx) {
+        match parse_gen_metadata_blob(blob, resolved_timestamp, &ctx) {
             Ok(Some(event)) => events.push(event),
             Ok(None) => {}
             Err(warning) => warnings.push(warning),
@@ -237,6 +226,52 @@ fn read_conversation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Covers: R-AG-3 R-STOR-14
+    #[test]
+    fn missing_or_null_step_metadata_falls_back_to_file_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        for column in ["data", "metadata"] {
+            let path = dir.path().join(format!("{column}.db"));
+            Connection::open(&path)?.execute_batch(&format!(
+                "CREATE TABLE steps(idx INTEGER PRIMARY KEY, {column} BLOB);
+                 INSERT INTO steps VALUES (1, NULL);
+                 CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+                 INSERT INTO gen_metadata VALUES (2, x'1201010A0422021001');"
+            ))?;
+            let time = Timestamp::try_from(path.metadata()?.modified()?)?;
+            let scan = read_antigravity_conversation_db(&path, None, None)?;
+            assert_eq!(scan.events.len(), 1);
+            assert_eq!(scan.events[0].timestamp, time);
+            let trace = read_antigravity_trace_db(&path, None, None)?;
+            assert_eq!(trace.last_row_idx, Some(1));
+            assert_eq!(trace.last_meta_idx, Some(2));
+        }
+        Ok(())
+    }
+
+    // Covers: R-AG-4 R-AG-5 R-STOR-14 R-STOR-15
+    #[test]
+    fn malformed_metadata_rows_do_not_block_usage_or_trace_cursors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("conversation.db");
+        Connection::open(&path)?.execute_batch(
+            "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+             INSERT INTO gen_metadata VALUES (1, NULL), (2, x'0A0422021001'), (3, 'invalid');",
+        )?;
+        let scan = read_antigravity_conversation_db(&path, None, None)?;
+        assert_eq!(scan.events.len(), 1);
+        assert_eq!(scan.warnings.len(), 2);
+        assert_eq!(scan.next_row_idx, 3);
+        let tail = read_antigravity_conversation_db(&path, None, Some(scan.next_row_idx))?;
+        assert!(tail.events.is_empty() && tail.warnings.is_empty());
+        let trace = read_antigravity_trace_db(&path, None, None)?;
+        assert_eq!(trace.last_meta_idx, Some(3));
+        assert_eq!(std::str::from_utf8(&trace.bytes)?.lines().count(), 3);
+        Ok(())
+    }
 
     #[test]
     fn parse_summary_timestamp_accepts_rfc3339_and_naive_utc() {
