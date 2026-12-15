@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hubFetchMock } from "./hub-fetch";
@@ -83,7 +83,7 @@ it("freezes the chart bounds for keyboard and click drill-down, and keeps filter
   vi.spyOn(hub, "getOverview").mockReturnValue(report);
   renderAppAt("/?range=7d&tool=codex&provider=openai");
   const points = await screen.findAllByRole("button", { name: /Show sessions for/ });
-  points[1].focus();
+  act(() => points[1].focus());
   await user.keyboard("{Enter}");
   expect(await screen.findByRole("heading", { name: "Contributing sessions" })).toBeVisible();
   await waitFor(() => expect(calls("sessions")).toHaveLength(1));

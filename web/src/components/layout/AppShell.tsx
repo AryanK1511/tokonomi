@@ -1,5 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Activity, BarChart3, Cpu, FolderGit2, Moon, PanelLeft, Settings2, SquareTerminal, Sun } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  Cpu,
+  FolderGit2,
+  Moon,
+  PanelLeft,
+  Settings2,
+  SquareTerminal,
+  Sun,
+} from "lucide-react";
 import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
 import type { HubStreamState } from "@/api/hub/stream";
 import { dimensions } from "@/api/hub/types";
@@ -34,8 +44,12 @@ function Navigation({ stream }: { stream: HubStreamState }) {
           <img width="40" height="40" src="/favicon.svg" alt="" />
           <span>Tokonomi</span>
         </Link>
-        <button type="button" className="rail-toggle" aria-label="Toggle sidebar"
-          onClick={() => document.documentElement.classList.toggle("narrow-rail")}>
+        <button
+          type="button"
+          className="rail-toggle"
+          aria-label="Toggle sidebar"
+          onClick={() => document.documentElement.classList.toggle("narrow-rail")}
+        >
           <PanelLeft size={15} />
         </button>
       </div>
@@ -52,9 +66,12 @@ function Navigation({ stream }: { stream: HubStreamState }) {
           <span className={"dot " + stream.status} aria-hidden />
           <span>{statusText[stream.status]}</span>
         </span>
-        <button type="button" onClick={toggleTheme}
+        <button
+          type="button"
+          onClick={toggleTheme}
           title={theme === "dark" ? "Light theme" : "Dark theme"}
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}>
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+        >
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </button>
       </div>
@@ -77,7 +94,9 @@ export function AppShell({ stream, children }: { stream: HubStreamState; childre
 
   return (
     <ActivityClock.Provider value={now}>
-      <a className="skip-link" href="#main">Skip to content</a>
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
       <Navigation stream={stream} />
       <main id="main">
         <div className="workspace">

@@ -179,6 +179,10 @@ export function LocalPrivacy({ config, update }: SettingsProps) {
               Enter at least one day or clear the field to keep traces indefinitely.
             </p>
           )}
+          <p className="text-xs text-[var(--text-secondary)] md:col-span-2">
+            Excluding a project stops transcript capture and all uploads for it. Local usage totals
+            remain available. To stop collecting usage too, disable the integration or narrow its source folders.
+          </p>
           <StringListEditor
             label="Exclude local projects"
             placeholder="github.com/org/private"

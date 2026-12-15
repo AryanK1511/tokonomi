@@ -123,7 +123,8 @@ export function resolveTime(params: URLSearchParams, zone: string, nowMs: number
     time_zone: browserTimeZone(),
   };
   const frozen = params.has("bucket_start_us") ? absoluteBounds(params, "frozen_") : undefined;
-  if (frozen) common.interval = intervals.find((i) => i === params.get("frozen_interval")) ?? common.interval;
+  if (frozen)
+    common.interval = intervals.find((i) => i === params.get("frozen_interval")) ?? common.interval;
   const fixed = frozen ?? absoluteBounds(params);
   if (fixed) return { ...common, ...fixed };
   const range = params.get("range") ?? "30d";

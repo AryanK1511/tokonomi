@@ -8,16 +8,18 @@ import { browserTimeZone, resolveTime } from "./time";
 export const ActivityClock = createContext(Date.now());
 
 export function clearBucket(params: URLSearchParams) {
-  for (const key of ["bucket_start_us", "frozen_since_us", "frozen_until_us", "frozen_interval"]) params.delete(key);
+  for (const key of ["bucket_start_us", "frozen_since_us", "frozen_until_us", "frozen_interval"])
+    params.delete(key);
   return params;
 }
 
 export function useActivity() {
   const [params, setParams] = useSearchParams();
   const config = useConfigQuery().data?.config;
-  const zone = typeof config?.reporting_time_zone === "string" && config.reporting_time_zone
-    ? config.reporting_time_zone
-    : browserTimeZone();
+  const zone =
+    typeof config?.reporting_time_zone === "string" && config.reporting_time_zone
+      ? config.reporting_time_zone
+      : browserTimeZone();
   const now = useContext(ActivityClock);
   const filters: ActivityFilters = resolveTime(params, zone, now);
   for (const key of dimensions) {
