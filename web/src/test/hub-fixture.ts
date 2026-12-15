@@ -40,40 +40,10 @@ import { plansForProvider, resolvePlanLabel, resolvePlanPriceNanodollars } from 
 const USD = (dollars: number): number => Math.round(dollars * NANODOLLARS_PER_USD);
 
 const INITIAL_CONFIG: TokonomiConfig = {
-  billing: {
-    accounts: [
-      {
-        id: "personal",
-        name: "Personal plan",
-        payer: "personal",
-        kind: "subscription",
-        provider: "openrouter",
-        scope_id: null,
-        prices: [{ month: "2026-01", months: 12, nanodollars: "120000000000" }],
-        charges: [
-          { id: "invoice", month: "2026-01", kind: "payment", nanodollars: "120000000000" },
-        ],
-      },
-      {
-        id: "work",
-        name: "Office account",
-        payer: "employer",
-        kind: "metered",
-        provider: null,
-        scope_id: null,
-        prices: [],
-        charges: [],
-      },
-    ],
-    assignments: [
-      { account: "personal", tool: "codex", provider: null, machine_id: null, session_id: null },
-    ],
-    reports: [],
-  },
   subscriptions: [
-    { provider: "anthropic", plan: "ultra" },
-    { provider: "openai", plan: "pro_200" },
-    { provider: "google", plan: "ai_pro" },
+    { id: "anthropic", provider: "anthropic", plan: "ultra" },
+    { id: "openai", provider: "openai", plan: "pro_200" },
+    { id: "google", provider: "google", plan: "ai_pro" },
   ],
   hub: {
     server: {
@@ -661,8 +631,6 @@ function makeIntegrations(): Integration[] {
     color: string,
     state: Integration["machines"][number]["status"],
     subscription_provider: string | null = null,
-    access: string | null = null,
-    scope_label: string | null = null,
   ): Integration {
     const built_in = id !== "studio";
     return {
@@ -670,12 +638,10 @@ function makeIntegrations(): Integration[] {
       name,
       color,
       icon: null,
-      capabilities: access ? ["account"] : subscription_provider ? ["usage", "traces"] : ["usage"],
+      capabilities: subscription_provider ? ["usage", "traces"] : ["usage"],
       built_in,
-      editable: !access && built_in,
+      editable: built_in,
       subscription_provider,
-      access,
-      scope_label,
       machines: [
         {
           machine_id: built_in ? LOCAL_ID : "mach-linux-02",
@@ -685,31 +651,20 @@ function makeIntegrations(): Integration[] {
           status: state,
           allowed: built_in && state !== "disabled",
           error: state === "error" ? "source_unavailable" : null,
-          last_success_us: state === "connected" ? Date.now() * 1000 : null,
+          last_success_us: state === "detected" ? Date.now() * 1000 : null,
         },
       ],
     };
   }
   return [
-    item("claude_code", "Claude Code", "#D97757", "connected", "anthropic"),
-    item("codex", "OpenAI Codex", "#10B981", "connected", "openai"),
-    item("antigravity", "Antigravity", "#818CF8", "connected", "google"),
-    item("studio", "Remote Studio", "#D946EF", "connected"),
+    item("claude_code", "Claude Code", "#D97757", "detected", "anthropic"),
+    item("codex", "OpenAI Codex", "#10B981", "detected", "openai"),
+    item("antigravity", "Antigravity", "#818CF8", "detected", "google"),
+    item("studio", "Remote Studio", "#D946EF", "detected"),
     item("muse_code", "Muse Code", "#3164EE", "detected"),
     item("opencode", "OpenCode", "#657490", "error"),
     item("pi", "Pi", "#399D62", "disabled"),
     item("gemini_cli", "Gemini CLI", "#3B85FD", "missing"),
-    item("openrouter", "OpenRouter", "#6566AD", "connected", null, "API key · limits and usage"),
-    item(
-      "github",
-      "GitHub Copilot",
-      "#455566",
-      "missing",
-      null,
-      "Personal access token · net AI credits",
-      "GitHub username",
-    ),
-    item("cursor", "Cursor", "#895577", "missing", null, "Team Admin API key · team token usage"),
   ];
 }
 
@@ -835,8 +790,6 @@ class HubFixture {
       editable: true,
       capabilities: existing?.capabilities ?? ["usage"],
       machines: [machine, ...others],
-      access: null,
-      scope_label: null,
       subscription_provider: existing?.subscription_provider ?? null,
     };
     this.integrations = [...this.integrations.filter((t) => t.id !== id), item];
