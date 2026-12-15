@@ -155,6 +155,8 @@ function makeBurnSeries() {
     const total = claude + codex + agy;
     return {
       bucket,
+      event_count: 3,
+      unpriced_events: 0,
       start_us: d.getTime() * 1000,
       end_us: (d.getTime() + 86_400_000) * 1000,
       by_tool_tokens: { claude_code: Math.round(claude * 340_000), codex: Math.round(codex * 340_000), antigravity: Math.round(agy * 340_000) },

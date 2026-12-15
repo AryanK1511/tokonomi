@@ -3,7 +3,7 @@ import type { EChartsOption } from "echarts";
 import type { BurnPoint, OverviewResponse } from "@/api/hub/overview";
 import { toolSeries } from "@/components/charts/tool-series";
 import { useCatalog } from "@/components/integrations/Catalog";
-import { formatInteger, formatUsdFromNanodollars } from "@/lib/format";
+import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { formatBucket } from "@/lib/time";
 
@@ -81,7 +81,7 @@ function chartOptions(
       type: "value",
       min: 0,
       max: span,
-      splitNumber: 8,
+      interval: span / 8,
       splitLine: { show: false },
       axisLabel: {
         ...axis,
@@ -92,6 +92,10 @@ function chartOptions(
         formatter: (us: number) => date.format((us + start) / 1000),
       },
     },
+    media: [
+      { query: { maxWidth: 720 }, option: { xAxis: { interval: span / 5 } } },
+      { query: { maxWidth: 480 }, option: { xAxis: { interval: span / 3 } } },
+    ],
     yAxis: {
       type: "value",
       min: 0,
@@ -155,9 +159,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
   const total = (point: BurnPoint) =>
     measure === "tokens"
       ? format(point.total_tokens)
-      : report.unpriced_events && point.total_nanodollars == 0
-        ? "No priced value"
-        : format(point.total_nanodollars);
+      : formatApiValue(point.total_nanodollars, point.unpriced_events, point.event_count);
   const active = hover === undefined ? undefined : points[hover];
 
   return (
@@ -187,7 +189,13 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
         <p className="caption">Select a bar for sessions · Drag to zoom</p>
       </div>
       {series.length === 0 && (
-        <p role="status">No {measure === "cost" ? "priced value" : "tokens"} in this range.</p>
+        <p role="status">
+          {measure === "tokens"
+            ? "No tokens in this range."
+            : report.by_tool.every((tool) => tool.unpriced_events === tool.event_count)
+              ? "No rates available for this range."
+              : "API-equivalent value is $0.00 at known rates."}
+        </p>
       )}
       <div className="plot" style={{ height }}>
         <Suspense

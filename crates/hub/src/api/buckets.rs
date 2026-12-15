@@ -20,6 +20,8 @@ pub(super) struct BurnPointDto {
     pub start_us: i64,
     #[ts(type = "number")]
     pub end_us: i64,
+    event_count: usize,
+    unpriced_events: u64,
     by_tool_nanodollars: ByToolNanodollars,
     #[ts(type = "Record<string, number | bigint>")]
     by_tool_tokens: BTreeMap<Tool, u64>,
@@ -108,6 +110,7 @@ impl Activity {
         );
         let mut points = Vec::with_capacity(groups.len());
         for (((start_us, end_us), events), cost) in groups.into_iter().zip(prices.into_values()) {
+            let event_count = events.len();
             let mut by_tool_tokens = BTreeMap::new();
             for event in events {
                 let sum = by_tool_tokens.entry(event.tool).or_insert(0u64);
@@ -129,6 +132,8 @@ impl Activity {
                 start_us,
                 end_us,
                 bucket,
+                event_count,
+                unpriced_events: cost.unpriced_events,
                 total_nanodollars: cost.total_nanodollars,
                 by_tool_nanodollars: ByToolNanodollars(cost.by_tool),
                 total_tokens: by_tool_tokens

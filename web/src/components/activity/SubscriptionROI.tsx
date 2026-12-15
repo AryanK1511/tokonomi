@@ -18,7 +18,7 @@ function shift(month: string, steps: number) {
 function Subscription({ item }: { item: SubscriptionSummary }) {
   const catalog = useCatalog();
   const plan = plansForProvider(catalog.plans, item.provider).find((p) => p.id === item.plan);
-  const provider = item.provider.replace(/^./, (c) => c.toUpperCase());
+  const provider = item.provider.replace(/^.|ai$/g, (c) => c.toUpperCase());
   return (
     <tr>
       <th scope="row">

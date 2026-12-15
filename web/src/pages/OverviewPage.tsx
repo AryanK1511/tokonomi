@@ -25,13 +25,17 @@ function Metrics({ data }: { data: OverviewResponse }) {
     [
       "API-equivalent value",
       api.replace(" (partial)", ""),
-      data.unpriced_events ? "Partial pricing" : "At model rates",
+      data.unpriced_events
+        ? data.unpriced_events === events
+          ? "Missing model rates"
+          : "Partial pricing"
+        : "At model rates",
     ],
     ["Actual spend", formatMoney(data.actual_spend_nanodollars), "Reported charges"],
     [
       "Estimated API spend",
       formatMoney(data.estimated_api_spend_nanodollars),
-      "API usage without charges",
+      data.unpriced_api_events ? "Some API rates are missing" : "Usage without reported charges",
     ],
   ];
   return (
@@ -53,8 +57,8 @@ function Metrics({ data }: { data: OverviewResponse }) {
       <div className="price-notes">
         {data.unpriced_events > 0 && (
           <p>
-            {formatInteger(data.unpriced_events)} events missing rates for{" "}
-            {data.unpriced_models.join(", ")}.
+            {formatInteger(data.unpriced_events)} {data.unpriced_events === 1 ? "event" : "events"}{" "}
+            missing rates for {data.unpriced_models.join(", ")}.
           </p>
         )}
         {Object.entries(data.auto_review_estimates).map(([model, count]) => (
@@ -90,8 +94,6 @@ function Contributors({
   });
   const stamp = (us: number) =>
     formatTimestamp(new Date(Math.floor(us / 1000)).toISOString(), zone);
-  const unpriced = data?.sessions.reduce((n, s) => n + s.unpriced_events, 0) ?? 0;
-  const events = data?.sessions.reduce((n, s) => n + s.event_count, 0) ?? 0;
   return (
     <section className="overview-group" aria-labelledby="contributors">
       <div className="page-line">
@@ -109,7 +111,7 @@ function Contributors({
             · {measure === "tokens" ? "Tokens" : "API-equivalent value"} ·{" "}
             {measure === "tokens"
               ? formatInteger(point.total_tokens)
-              : formatApiValue(point.total_nanodollars, unpriced, events)}
+              : formatApiValue(point.total_nanodollars, point.unpriced_events, point.event_count)}
           </>
         )}
       </p>
