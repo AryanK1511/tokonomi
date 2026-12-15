@@ -53,10 +53,16 @@ pub(crate) struct EventRow {
     billing_method: Option<String>,
     plan: Option<String>,
     actual_spend_nanodollars: Option<String>,
+    billing_observed_us: Option<String>,
 }
 
-fn event_to_row(machine_id: &str, e: &UsageEvent) -> EventRow {
-    EventRow {
+fn event_to_row(machine_id: &str, e: &UsageEvent) -> Result<EventRow, StoreError> {
+    Ok(EventRow {
+        billing_observed_us: e
+            .billing_observed_us
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?,
         machine_id: machine_id.to_owned(),
         provider: e.provider.clone(),
         billing_method: e.billing_method.map(|method| match method {
@@ -82,11 +88,16 @@ fn event_to_row(machine_id: &str, e: &UsageEvent) -> EventRow {
         cache_read_tokens: to_i64(e.tokens.cache_read_tokens),
         cache_write_5m_tokens: to_i64(e.tokens.cache_write_5m_tokens),
         cache_write_1h_tokens: to_i64(e.tokens.cache_write_1h_tokens),
-    }
+    })
 }
 
 pub(crate) fn row_to_event(r: EventRow) -> Result<UsageEvent, StoreError> {
     Ok(UsageEvent {
+        billing_observed_us: r
+            .billing_observed_us
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?,
         provider: r.provider,
         billing_method: match r.billing_method.as_deref() {
             None => None,
@@ -137,7 +148,7 @@ pub(crate) fn upsert_events(
         let next = match prior {
             Some(row) => {
                 let old = row_to_event(row.clone())?;
-                let merged = event_to_row(machine, &merge_events(&old, event));
+                let merged = event_to_row(machine, &merge_events(&old, event))?;
                 if row == merged {
                     continue;
                 }
@@ -146,7 +157,7 @@ pub(crate) fn upsert_events(
             }
             None => {
                 inserted += 1;
-                event_to_row(machine, event)
+                event_to_row(machine, event)?
             }
         };
         touched.insert((next.tool.clone(), next.session_id.clone()));
@@ -298,9 +309,8 @@ impl TokonomiStore {
                     .select(EventRow::as_select())
                     .first(conn)
                     .optional()?;
-                if current
-                    .as_ref()
-                    .is_some_and(|row| *row == event_to_row(&self.local_machine_id, event))
+                if let Some(row) = current
+                    && row == event_to_row(&self.local_machine_id, event)?
                 {
                     diesel::update(pending)
                         .set(e::synced_at.eq(synced_at.as_second()))
@@ -369,6 +379,7 @@ mod tests {
         let mut store = TokonomiStore::open_in_memory()?;
         let sent = ["a", "b", "changed", "synced"].map(|id| UsageEvent {
             provider: None,
+            billing_observed_us: None,
             billing_method: None,
             plan: None,
             actual_spend_nanodollars: None,

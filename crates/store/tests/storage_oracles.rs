@@ -12,6 +12,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn make_event(native_key: &str, input: u64) -> Result<UsageEvent, Box<dyn std::error::Error>> {
     Ok(UsageEvent {
         provider: None,
+        billing_observed_us: None,
         billing_method: None,
         plan: None,
         actual_spend_nanodollars: None,
@@ -272,5 +273,81 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
             [(id.to_string(), free.clone())]
         );
     }
+    Ok(())
+}
+
+// Covers: R-STOR-26 R-STOR-38
+#[test]
+fn sparse_billing_replay_uses_independent_field_times_across_restart_and_sync() -> TestResult {
+    use tokonomi_core::model::{BillingMethod, merge_events};
+    use tokonomi_store::hub::HubStore;
+
+    let mut original = make_event("sparse", 10)?;
+    original.provider = Some("anthropic".into());
+    original.plan = Some("pro".into());
+    original.billing_method = Some(BillingMethod::Subscription);
+    original.actual_spend_nanodollars = Some(10);
+    let correction = UsageEvent {
+        timestamp: Timestamp::from_second(original.timestamp.as_second() + 1)?,
+        provider: Some("openai".into()),
+        plan: Some("team".into()),
+        billing_method: Some(BillingMethod::Api),
+        actual_spend_nanodollars: Some(20),
+        ..original.clone()
+    };
+    let sparse = UsageEvent {
+        timestamp: Timestamp::from_second(original.timestamp.as_second() + 2)?,
+        ..make_event("sparse", 7)?
+    };
+    let check = |event: &UsageEvent| {
+        assert_eq!(event.timestamp, sparse.timestamp);
+        assert_eq!(event.tokens.input_tokens, 10);
+        assert_eq!(event.actual_spend_nanodollars, Some(20));
+        assert_eq!(event.billing_method, Some(BillingMethod::Api));
+        assert_eq!(event.provider.as_deref(), Some("openai"));
+        assert_eq!(event.plan.as_deref(), Some("team"));
+    };
+    let events = [&original, &correction, &sparse];
+    for [a, b, c] in [
+        [0, 2, 1],
+        [0, 1, 2],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("tokonomi.sqlite");
+        let cursor = SourceCursor::default();
+        {
+            let mut store = TokonomiStore::open(&db)?;
+            store.create_remote_machine("remote", "worker", &[1; 32], 0)?;
+            store.commit_local_scan_batch(&cursor, &[events[a].clone(), events[b].clone()])?;
+        }
+        let mut store = TokonomiStore::open(&db)?;
+        let hub = HubStore::from_store(store.clone());
+        let pending = store.list_local_unsynced_events(1)?;
+        let synced: Vec<UsageEvent> = serde_json::from_slice(&serde_json::to_vec(&pending)?)?;
+        hub.ingest_events("remote", &synced)?;
+        let last = std::slice::from_ref(events[c]);
+        store.commit_local_scan_batch(&cursor, last)?;
+        hub.ingest_events("remote", last)?;
+        check(&store.list_local_unsynced_events(1)?[0]);
+        check(&hub.list_usage_events("remote")?[0]);
+        check(&merge_events(
+            &merge_events(events[a], events[b]),
+            events[c],
+        ));
+        assert_eq!(store.list_usage_events(None)?.len(), 2);
+    }
+
+    let mut partial = sparse.clone();
+    partial.provider = Some("custom".into());
+    partial.actual_spend_nanodollars = Some(0);
+    let mixed = merge_events(&merge_events(&original, &partial), &correction);
+    assert_eq!(mixed.provider.as_deref(), Some("custom"));
+    assert_eq!(mixed.actual_spend_nanodollars, Some(0));
+    assert_eq!(mixed.plan.as_deref(), Some("team"));
+    assert_eq!(mixed.billing_method, Some(BillingMethod::Api));
     Ok(())
 }

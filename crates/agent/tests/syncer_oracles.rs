@@ -23,6 +23,7 @@ impl JitterRng for FixedRng {
 fn event(tool: Tool, seq: u64) -> UsageEvent {
     UsageEvent {
         provider: None,
+        billing_observed_us: None,
         billing_method: None,
         plan: None,
         actual_spend_nanodollars: None,

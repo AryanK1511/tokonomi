@@ -181,6 +181,7 @@ mod tests {
     fn event_with_model(model: &str) -> UsageEvent {
         UsageEvent {
             provider: None,
+            billing_observed_us: None,
             billing_method: None,
             plan: None,
             actual_spend_nanodollars: None,

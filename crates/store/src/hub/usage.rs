@@ -87,6 +87,7 @@ mod tests {
         let hub = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
         let event = |id: &str, tool, session: &str| UsageEvent {
             provider: None,
+            billing_observed_us: None,
             billing_method: None,
             plan: None,
             actual_spend_nanodollars: None,

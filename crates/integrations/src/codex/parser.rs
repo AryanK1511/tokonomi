@@ -256,6 +256,7 @@ pub fn parse_codex_bytes(
                 ));
                 let event = UsageEvent {
                     provider: checkpoint.provider.clone(),
+                    billing_observed_us: None,
                     billing_method: billing_method(&payload["billing_method"])
                         .or_else(|| plan.map(|_| BillingMethod::Subscription)),
                     plan: plan.map(str::to_owned),
