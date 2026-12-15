@@ -193,6 +193,9 @@ function makeInitialSessions(): SessionSummary[] {
       event_count: 42,
       subagent_count: 3,
       has_traces: true,
+      contributions: [],
+      matches: [],
+      share_bps: 0,
     },
     {
       machine_id: "mach-linux-02",
@@ -219,6 +222,9 @@ function makeInitialSessions(): SessionSummary[] {
       event_count: 31,
       subagent_count: 2,
       has_traces: true,
+      contributions: [],
+      matches: [],
+      share_bps: 0,
     },
     {
       machine_id: "mach-mbp-01",
@@ -245,6 +251,9 @@ function makeInitialSessions(): SessionSummary[] {
       event_count: 27,
       subagent_count: 2,
       has_traces: true,
+      contributions: [],
+      matches: [],
+      share_bps: 0,
     },
     {
       machine_id: "mach-hetzner-03",
@@ -271,6 +280,9 @@ function makeInitialSessions(): SessionSummary[] {
       event_count: 19,
       subagent_count: 1,
       has_traces: false,
+      contributions: [],
+      matches: [],
+      share_bps: 0,
     },
     {
       machine_id: "mach-linux-02",
@@ -297,6 +309,9 @@ function makeInitialSessions(): SessionSummary[] {
       event_count: 15,
       subagent_count: 0,
       has_traces: true,
+      contributions: [],
+      matches: [],
+      share_bps: 0,
     },
   ];
 }
@@ -469,7 +484,10 @@ function makeSessionDetail(session: SessionSummary): SessionDetailResponse {
       subagent_id: spec.subagentId,
       label: spec.label,
       provider: session.tool === "codex" && idx === 0 ? "gateway" : null,
-      billing_account: session.tool === "codex" ? "personal" : null,
+      billing_method: session.tool === "codex" ? "api" : null,
+      subscription_id: null,
+      plan: null,
+      actual_spend_nanodollars: session.tool === "codex" && idx === 0 ? "0" : null,
       priced: session.unpriced_events === 0 || idx >= session.unpriced_events,
       estimated_using: null,
       tokens: {
@@ -785,6 +803,8 @@ class HubFixture {
   machines: MachineSummary[] = makeInitialMachines();
   sessions: SessionSummary[] = makeInitialSessions();
   transcripts: Record<string, TraceTurn[]> = makeTraceTranscripts();
+  skippedChunks = 0;
+  matchesTruncated = false;
   config: TokonomiConfig = structuredClone(INITIAL_CONFIG);
   rawJson: string = JSON.stringify(INITIAL_CONFIG, null, 2);
   configVersion = 1;
@@ -797,6 +817,8 @@ class HubFixture {
     this.machines = makeInitialMachines();
     this.sessions = makeInitialSessions();
     this.transcripts = makeTraceTranscripts();
+    this.skippedChunks = 0;
+    this.matchesTruncated = false;
     this.config = structuredClone(INITIAL_CONFIG);
     this.rawJson = JSON.stringify(INITIAL_CONFIG, null, 2);
     this.configVersion = 1;
@@ -1222,22 +1244,32 @@ class HubFixture {
     };
   }
 
-  getSessions(filters?: { tool?: string; machine_id?: string; q?: string }): SessionSummary[] {
-    return this.sessions.filter((s) => {
-      if (filters?.tool && filters.tool !== "all" && s.tool !== filters.tool) return false;
-      if (
-        filters?.machine_id &&
-        filters.machine_id !== "all" &&
-        s.machine_id !== filters.machine_id
-      )
-        return false;
-      if (filters?.q) {
-        const q = filters.q.toLowerCase();
-        const hay =
-          `${s.session_id} ${s.model} ${s.project ?? ""} ${s.machine_hostname}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+  getSessions(params: URLSearchParams): SessionSummary[] {
+    const query = (params.get("q") ?? "").trim().toLowerCase();
+    const allows = (key: string, value: string | null) =>
+      !params.has(key) || params.getAll(key).includes(value ?? "");
+    return this.sessions.flatMap((root) => {
+      if (root.parent_session_id || !allows("tool", root.tool) ||
+          !allows("machine_id", root.machine_id) || !allows("project", root.project) ||
+          !allows("model", root.model)) return [];
+      if (!query) return [root];
+      const members = this.sessions.filter((s) =>
+        s.machine_id === root.machine_id && s.tool === root.tool &&
+        (s.session_id === root.session_id || s.parent_session_id === root.session_id),
+      );
+      const matches = members.flatMap((s) => {
+        const turns = this.transcripts[`${s.machine_id}::${s.tool}::${s.session_id}`] ?? [];
+        return turns.filter((t) => t.content.toLowerCase().includes(query)).map((t) => ({
+          session_id: s.session_id,
+          turn_index: t.turn_index,
+          role: t.role,
+          snippet: buildHighlightedSnippet(t.content, query),
+        }));
+      });
+      const metadata = members.some((s) =>
+        [s.session_id, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
+      );
+      return metadata || matches.length ? [{ ...root, matches }] : [];
     });
   }
 
@@ -1324,7 +1356,7 @@ class HubFixture {
       project: session.project,
       started_at: session.started_at,
       turn_count: turns.length,
-      skipped_chunks: 0,
+      skipped_chunks: this.skippedChunks,
       turns,
     };
   }
@@ -1335,7 +1367,8 @@ class HubFixture {
     for (const s of this.sessions) {
       if (!s.has_traces) continue;
       if (req.machine_id && s.machine_id !== req.machine_id) continue;
-      if (req.session_id && s.session_id !== req.session_id) continue;
+      if (req.session_id && s.session_id !== req.session_id && s.parent_session_id !== req.session_id) continue;
+      if (req.project && s.project !== req.project) continue;
       if (req.tool && s.tool !== req.tool) continue;
       const key = `${s.machine_id}::${s.tool}::${s.session_id}`;
       deletedChunks += this.transcripts[key]?.length ?? 1;

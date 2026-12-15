@@ -1,25 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
-import { getMetrics, withFilters } from "./client";
+import { filteredPath, getMetrics } from "./client";
+import type { ActivityFilters } from "./types";
 import type { SessionDetailResponse } from "./generated/SessionDetailResponse";
 import type { SessionsResponse } from "./generated/SessionsResponse";
 import { hubKeys } from "./keys";
 
 export type { SessionDetailResponse } from "./generated/SessionDetailResponse";
+export type { SessionContribution } from "./generated/SessionContribution";
+export type { TranscriptMatch } from "./generated/TranscriptMatch";
 export type { SessionStep } from "./generated/SessionStep";
 export type { SessionSummary } from "./generated/SessionSummary";
 export type { SessionsResponse } from "./generated/SessionsResponse";
 export type { SessionTreeNode } from "./generated/SessionTreeNode";
 
-export interface SessionFilters {
-  tool?: string;
-  machine_id?: string;
+export interface SessionFilters extends ActivityFilters {
   q?: string;
+  measure?: "tokens" | "cost";
+  bucket_start_us?: number;
 }
 
 export function getSessions(filters: SessionFilters = {}): Promise<SessionsResponse> {
-  const qs = withFilters(new URLSearchParams(), { ...filters });
-  const suffix = qs.size ? `?${qs}` : "";
-  return getMetrics(`/sessions${suffix}`);
+  return getMetrics(filteredPath("/sessions", { ...filters }));
 }
 
 export function getSessionDetail(
@@ -32,10 +33,11 @@ export function getSessionDetail(
   );
 }
 
-export function useSessionsQuery(filters: SessionFilters) {
+export function useSessionsQuery(filters: SessionFilters, enabled = true) {
   return useQuery({
     queryKey: hubKeys.sessions(filters),
     queryFn: () => getSessions(filters),
+    enabled,
   });
 }
 
