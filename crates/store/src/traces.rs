@@ -160,10 +160,7 @@ pub(crate) fn load_chunks(
     Ok(query.load(conn)?)
 }
 
-pub(crate) fn delete_chunk_docs(
-    conn: &mut SqliteConnection,
-    c: &ChunkRow,
-) -> Result<(), StoreError> {
+fn delete_chunk_docs(conn: &mut SqliteConnection, c: &ChunkRow) -> Result<(), StoreError> {
     diesel::sql_query(
         "DELETE FROM trace_fts WHERE machine_id = ?1 AND tool = ?2 AND source_hash = ?3 AND seq = ?4",
     )

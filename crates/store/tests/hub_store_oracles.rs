@@ -57,7 +57,11 @@ impl ChunkBlobStore for MemBlobs {
 
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BlobError> {
         let bytes = self.raw()?.get(key).cloned();
-        let hook = self.after_read.lock().unwrap().take();
+        let hook = self
+            .after_read
+            .lock()
+            .map_err(|_| std::io::Error::other("poisoned"))?
+            .take();
         match hook {
             Some(AfterRead::Remove(other, replacement)) => {
                 other
@@ -67,13 +71,21 @@ impl ChunkBlobStore for MemBlobs {
                             machine_id: M_A.into(),
                         },
                     )
-                    .unwrap();
+                    .map_err(std::io::Error::other)?;
                 if let Some(upload) = replacement {
-                    other.put_trace_chunk(self, &upload).unwrap();
+                    other
+                        .put_trace_chunk(self, &upload)
+                        .map_err(std::io::Error::other)?;
                 }
             }
             Some(AfterRead::Index(other)) => {
-                assert_eq!(other.index_pending(self, 20).unwrap().indexed, 1);
+                assert_eq!(
+                    other
+                        .index_pending(self, 20)
+                        .map_err(std::io::Error::other)?
+                        .indexed,
+                    1
+                );
             }
             None => {}
         }
