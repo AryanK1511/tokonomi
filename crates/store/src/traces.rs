@@ -2,7 +2,6 @@ use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Text};
 use diesel::sqlite::Sqlite;
 use tokonomi_core::blob::{BlobError, ChunkBlobStore};
-use tokonomi_core::config::RedactionPolicy;
 use tokonomi_core::model::Tool;
 use tokonomi_core::num::{to_i64, to_u64};
 
@@ -40,8 +39,6 @@ pub struct LocalTraceChunkRecord {
     pub project: Option<String>,
     pub synced_at_us: Option<i64>,
     pub indexed_at_us: Option<i64>,
-    /// NULL for disabled or unknown redaction, empty for built-ins alone.
-    pub capture_pattern_hashes: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -73,7 +70,6 @@ pub(crate) struct ChunkRow {
     pub(crate) project: Option<String>,
     pub(crate) synced_at_us: Option<i64>,
     pub(crate) indexed_at_us: Option<i64>,
-    pub(crate) capture_pattern_hashes: Option<String>,
 }
 
 fn row_to_chunk(row: ChunkRow) -> Result<LocalTraceChunkRecord, StoreError> {
@@ -91,7 +87,6 @@ fn row_to_chunk(row: ChunkRow) -> Result<LocalTraceChunkRecord, StoreError> {
         project: row.project,
         synced_at_us: row.synced_at_us,
         indexed_at_us: row.indexed_at_us,
-        capture_pattern_hashes: row.capture_pattern_hashes,
     })
 }
 
@@ -99,7 +94,6 @@ fn insert_chunk(
     conn: &mut SqliteConnection,
     machine_id: &str,
     chunk: &NewLocalTraceChunk,
-    hashes: Option<&str>,
 ) -> QueryResult<usize> {
     diesel::insert_into(trace_chunks::table)
         .values(&ChunkRow {
@@ -116,7 +110,6 @@ fn insert_chunk(
             project: chunk.project.clone(),
             synced_at_us: None,
             indexed_at_us: None,
-            capture_pattern_hashes: hashes.map(str::to_owned),
         })
         .on_conflict_do_nothing()
         .execute(conn)
@@ -198,10 +191,40 @@ impl TokonomiStore {
         cursor: &TraceCursor,
         next: &TraceCursor,
         blobs: &dyn ChunkBlobStore,
-        policy: &RedactionPolicy,
         chunks: &[(NewLocalTraceChunk, Vec<u8>)],
     ) -> Result<(), StoreError> {
-        let hashes = policy.capture_pattern_hashes();
+        self.commit_trace_capture_if(saved, cursor, next, blobs, chunks, || true)
+            .map(|_| ())
+    }
+
+    pub fn commit_trace_capture_if(
+        &self,
+        saved: Option<&TraceCursor>,
+        cursor: &TraceCursor,
+        next: &TraceCursor,
+        blobs: &dyn ChunkBlobStore,
+        chunks: &[(NewLocalTraceChunk, Vec<u8>)],
+        allowed: impl Fn() -> bool,
+    ) -> Result<bool, StoreError> {
+        // Serialize competing archive writers without holding SQLite during compression or disk I/O.
+        let _writer = self
+            .capture_writer
+            .lock()
+            .map_err(|_| StoreError::Other("capture writer poisoned".into()))?;
+        let _file = if let Some(path) = &self.capture_lock {
+            let file = std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)?;
+            file.lock()?;
+            Some(file)
+        } else {
+            None
+        };
+        if !allowed() {
+            return Ok(false);
+        }
         let mut conn = self.conn()?;
         if saved != Some(cursor) {
             // Keep the source hash even if the first blob write fails.
@@ -211,43 +234,62 @@ impl TokonomiStore {
                 Ok(())
             })?;
         }
-        conn.immediate_transaction(|conn| {
-            check_trace_cursor(conn, &cursor.source_path, Some(cursor))?;
-            for (seq, (chunk, bytes)) in (cursor.next_seq..).zip(chunks) {
-                let key = tokonomi_core::trace::blob_key(
-                    &self.local_machine_id,
-                    chunk.tool,
-                    &cursor.source_hash,
-                    seq,
-                );
-                if chunk.blob_key != key
-                    || chunk.source_hash != cursor.source_hash
-                    || chunk.seq != seq
-                {
-                    return Err(BlobError::InvalidKey(chunk.blob_key.clone()).into());
+        check_trace_cursor(&mut conn, &cursor.source_path, Some(cursor))?;
+        drop(conn);
+        for (index, (seq, (chunk, bytes))) in (cursor.next_seq..).zip(chunks).enumerate() {
+            if !allowed() {
+                for (written, _) in &chunks[..index] {
+                    blobs.delete(&written.blob_key)?;
                 }
-                let existing = trace_chunks::table.find((
-                    &self.local_machine_id,
-                    chunk.tool.as_str(),
-                    &chunk.source_hash,
-                    to_i64(seq),
-                ));
-                if diesel::select(diesel::dsl::exists(existing)).get_result(conn)? {
-                    return Err(BlobError::AlreadyExists(chunk.blob_key.clone()).into());
-                }
-                // Only this writer can own an uncommitted local key under BEGIN IMMEDIATE.
-                match blobs.put(&key, bytes) {
-                    Err(BlobError::AlreadyExists(_)) => {
-                        blobs.delete(&key)?;
-                        blobs.put(&key, bytes)?;
-                    }
-                    result => result?,
-                }
-                insert_chunk(conn, &self.local_machine_id, chunk, hashes.as_deref())?;
+                return Ok(false);
             }
-            write_trace_cursor(conn, next)?;
-            Ok(())
-        })
+            let key = tokonomi_core::trace::blob_key(
+                &self.local_machine_id,
+                chunk.tool,
+                &cursor.source_hash,
+                seq,
+            );
+            if chunk.blob_key != key || chunk.source_hash != cursor.source_hash || chunk.seq != seq
+            {
+                return Err(BlobError::InvalidKey(chunk.blob_key.clone()).into());
+            }
+            let existing = trace_chunks::table.find((
+                &self.local_machine_id,
+                chunk.tool.as_str(),
+                &chunk.source_hash,
+                to_i64(seq),
+            ));
+            if diesel::select(diesel::dsl::exists(existing)).get_result(&mut *self.conn()?)? {
+                return Err(BlobError::AlreadyExists(chunk.blob_key.clone()).into());
+            }
+
+            match blobs.put(&key, bytes) {
+                Err(BlobError::AlreadyExists(_)) => {
+                    blobs.delete(&key)?;
+                    blobs.put(&key, bytes)?;
+                }
+                result => result?,
+            }
+        }
+        let committed = self
+            .conn()?
+            .immediate_transaction::<_, StoreError, _>(|conn| {
+                check_trace_cursor(conn, &cursor.source_path, Some(cursor))?;
+                if !allowed() {
+                    return Ok(false);
+                }
+                for (chunk, _) in chunks {
+                    insert_chunk(conn, &self.local_machine_id, chunk)?;
+                }
+                write_trace_cursor(conn, next)?;
+                Ok(true)
+            })?;
+        if !committed {
+            for (chunk, _) in chunks {
+                blobs.delete(&chunk.blob_key)?;
+            }
+        }
+        Ok(committed)
     }
 
     pub fn commit_local_trace_batch(
@@ -257,7 +299,7 @@ impl TokonomiStore {
     ) -> Result<(), StoreError> {
         self.conn()?.immediate_transaction(|conn| {
             for chunk in chunks {
-                insert_chunk(conn, &self.local_machine_id, chunk, None)?;
+                insert_chunk(conn, &self.local_machine_id, chunk)?;
             }
             write_trace_cursor(conn, cursor)?;
             Ok(())
@@ -269,7 +311,7 @@ impl TokonomiStore {
         machine_id: &str,
         chunk: &NewLocalTraceChunk,
     ) -> Result<(), StoreError> {
-        insert_chunk(&mut *self.conn()?, machine_id, chunk, None)?;
+        insert_chunk(&mut *self.conn()?, machine_id, chunk)?;
         Ok(())
     }
 
@@ -413,7 +455,6 @@ mod tests {
             captured_at_us: 1,
             project: None,
         };
-        let policy = RedactionPolicy::default();
         let invalid = [
             NewLocalTraceChunk {
                 blob_key: blob_key(&store.local_machine_id()?, tool, &cursor.source_hash, 1),
@@ -436,7 +477,6 @@ mod tests {
                     &cursor,
                     &next,
                     &blobs,
-                    &policy,
                     &[(bad, b"data".to_vec())]
                 ),
                 Err(StoreError::Blob(BlobError::InvalidKey(_)))
@@ -450,26 +490,24 @@ mod tests {
             &cursor,
             &next,
             &blobs,
-            &policy,
             &[(chunk.clone(), b"data".to_vec())],
         )?;
         let rows = store.list_trace_chunks(None)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].blob_key, key);
         assert_eq!(rows[0].sha256, chunk.sha256);
-        assert_eq!(rows[0].capture_pattern_hashes.as_deref(), Some(""));
         assert_eq!(store.get_trace_cursor("log")?, Some(next.clone()));
 
         let conflict = [(chunk, b"oops".to_vec())];
         assert!(matches!(
-            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &policy, &conflict),
+            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &conflict),
             Err(StoreError::Other(_))
         ));
         assert_eq!(store.get_trace_cursor("log")?, Some(next.clone()));
         // A lagging cursor cannot authorize replacing an existing row.
         store.put_trace_cursor(&cursor)?;
         assert!(matches!(
-            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &policy, &conflict),
+            store.commit_trace_capture(Some(&cursor), &cursor, &next, &blobs, &conflict),
             Err(StoreError::Blob(BlobError::AlreadyExists(_)))
         ));
         assert_eq!(store.list_trace_chunks(None)?, rows);

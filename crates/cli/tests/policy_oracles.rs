@@ -64,8 +64,7 @@ fn policy_body(traces: bool) -> String {
             "traces": traces,
             "tools": ["claude_code", "codex", "antigravity"],
             "exclude_projects": [],
-            "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] }
+            "exclude_trace_projects": []
         }
     })
     .to_string()
@@ -183,8 +182,7 @@ fn agent_scans_policy_excluded_tools_locally_but_never_uploads_them() -> TestRes
             "traces": true,
             "tools": ["claude_code"],
             "exclude_projects": [],
-            "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] }
+            "exclude_trace_projects": []
         }
     })
     .to_string();
@@ -206,7 +204,15 @@ fn agent_scans_policy_excluded_tools_locally_but_never_uploads_them() -> TestRes
         out.starts_with("Scanned 2 events; synced 1 events"),
         "{out}"
     );
-    assert_eq!(transport.paths(), [HEARTBEAT, INGEST]);
+    let paths = transport.paths();
+    assert_eq!(paths.first().map(String::as_str), Some(HEARTBEAT));
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| p.as_str() != HEARTBEAT)
+            .collect::<Vec<_>>(),
+        [INGEST]
+    );
 
     let store = TokonomiStore::open(&db)?;
     let local = store.local_machine_id()?;

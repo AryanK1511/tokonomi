@@ -375,8 +375,7 @@ async fn ingest_enforces_exclude_projects_exact_prefix_and_glob_case_insensitive
             "traces": true,
             "tools": ["claude_code", "codex", "antigravity"],
             "exclude_projects": ["/Users/Dev/Private", "github.com/secret-org/*"],
-            "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] }
+            "exclude_trace_projects": []
         }
     })))?;
     let (machine_id, secret) = hub.enroll_with_meta("mbp", None, None, None).await?;
@@ -490,8 +489,7 @@ proptest! {
                 "traces": true,
                 "tools": ["claude_code", "codex", "antigravity"],
                 "exclude_projects": [format!("/work/{base}")],
-                "exclude_trace_projects": [],
-                "redaction": { "enabled": true, "extra_patterns": [] }
+                "exclude_trace_projects": []
             }
         })))
         .map_err(|e| TestCaseError::fail(e.to_string()))?;
@@ -1777,3 +1775,46 @@ mod integrations;
 
 #[path = "contracts/activity.rs"]
 mod activity;
+
+#[path = "contracts/progress.rs"]
+mod progress;
+
+// Covers: R-STOR-18, R-STOR-30, R-LFT-17, R-HUB-3
+#[tokio::test]
+async fn hub_archives_the_exact_uploaded_trace_even_on_replay() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (id, secret) = hub.enroll_with_meta("laptop", None, None, None).await?;
+    let raw = b"{\"type\":\"user\",\"message\":{\"content\":\"tks_fixture API_KEY=example\"}}\r\n";
+    for _ in 0..2 {
+        assert_eq!(
+            hub.upload_trace(&secret, Tool::ClaudeCode, "s", 0, raw)
+                .await?,
+            StatusCode::OK
+        );
+    }
+    let chunks = hub.state.store().list_trace_chunks(Some(&id))?;
+    assert_eq!(chunks.len(), 1);
+    let bytes = std::fs::read(hub.dir.path().join(&chunks[0].blob_key))?;
+    assert_eq!(bytes, encode_chunk(raw)?.compressed);
+    assert_eq!(tokonomi_core::trace::decode_chunk(&bytes)?, raw);
+    Ok(())
+}
+
+// Covers: R-CFG-42
+#[tokio::test]
+async fn heartbeat_omits_obsolete_redaction_policy() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (_, secret) = hub.enroll_with_meta("laptop", None, None, None).await?;
+    let (status, _, body) = hub
+        .json_req(
+            "POST",
+            "/api/v1/agent/heartbeat",
+            &[("authorization", format!("Bearer {secret}"))],
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["collection_policy"]["traces"], true);
+    assert!(body["collection_policy"].get("redaction").is_none());
+    Ok(())
+}

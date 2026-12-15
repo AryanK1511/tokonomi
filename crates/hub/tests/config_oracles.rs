@@ -314,15 +314,15 @@ async fn put_config_with_invalid_body_returns_400_and_changes_nothing() -> TestR
     let mut bad_plan = default_config();
     bad_plan["subscriptions"] =
         json!([{ "id": "anthropic", "provider": "anthropic", "plan": "mega" }]);
-    let mut bad_regex = default_config();
-    bad_regex["hub"]["logging"]["redaction"]["extra_patterns"] = json!(["(unclosed"]);
+    let mut obsolete = default_config();
+    obsolete["hub"]["logging"]["redaction"] = json!({"enabled":true});
     let mut unknown_key = default_config();
     unknown_key["hub"]["logging"]["trace"] = json!(false);
     for body in [
         "{not json".to_owned(),
         bad_url.to_string(),
         bad_plan.to_string(),
-        bad_regex.to_string(),
+        obsolete.to_string(),
         unknown_key.to_string(),
     ] {
         let reply = hub.put_config(Some(&rev), body.clone()).await?;

@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use tokonomi_core::config::{CollectionPolicy, RedactionPolicy};
+use tokonomi_core::config::CollectionPolicy;
 use tokonomi_core::model::Tool;
 
 fn policy_with(exclude_projects: &[&str], exclude_trace_projects: &[&str]) -> CollectionPolicy {
@@ -11,7 +11,6 @@ fn policy_with(exclude_projects: &[&str], exclude_trace_projects: &[&str]) -> Co
             .iter()
             .map(|s| (*s).to_owned())
             .collect(),
-        redaction: RedactionPolicy::default(),
     }
 }
 
@@ -119,7 +118,6 @@ proptest! {
             tools: vec![Tool::ClaudeCode],
             exclude_projects: excl,
             exclude_trace_projects: trace_excl,
-            redaction: RedactionPolicy::default(),
         };
 
         prop_assert!(policy.allows_project(None));

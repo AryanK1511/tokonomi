@@ -2,16 +2,16 @@
 
 > Scope: the long-running **Agent** in `tokonomi-agent` (`crates/agent`) and its `tokonomi agent run|status|resync|install-service` wiring in `tokonomi-cli`: live OS filesystem watcher, **Project** attribution, offline-capable local trace capture, local trace retention, the event and trace sync loops to a remote **Hub**, **Agent** telemetry, signal shutdown, and the background service.
 >
-> Enrollment, `credentials.json`, the transport guard, and `401` handling are in `spec/hub.md`; **Capture Policy**, **Sync Policy**, **Collection Policy**, and redaction are in `spec/config.md`; the **Tokonomi Store**, **Trace Cursors**, and the pure trace pipeline are in `spec/store.md`. Out of scope: calibration, and external notifications.
+> Enrollment, `credentials.json`, the transport guard, and `401` handling are in `spec/hub.md`; **Capture Policy**, **Sync Policy** and **Collection Policy** are in `spec/config.md`; the **Tokonomi Store**, **Trace Cursors**, and the pure trace pipeline are in `spec/store.md`. Out of scope: calibration, and external notifications.
 
 ## Crate Boundaries
 
-- `crates/agent` owns local scans, live source reload, the filesystem watcher, **Project** resolution, capture, retention, enrollment, the **Hub** client, sync and service installation. The CLI and the embedded collector use the same synchronous scan and capture logic.
+- `crates/agent` owns local scans, live source reload, the filesystem watcher, **Project** resolution, capture, retention, enrollment, the **Hub** client, sync and service installation. The CLI and the embedded collector use the same independent usage and **Trace** passes.
 - **`crates/cli` (`tokonomi-cli`, binary `tokonomi`)**: argument parsing and wiring for `tokonomi agent run`, `status`, `resync`, and `install-service`, including OS signal wiring.
 
 ## Requests
 
-- **Heartbeat** uses `POST /api/v1/agent/heartbeat` with `os`, `arch`, `agent_version` and optional `integrations`. The response carries `collection_policy`.
+- **Heartbeat** uses `POST /api/v1/agent/heartbeat` with `os`, `arch`, `agent_version`, `progress` and optional `integrations`. The response carries `collection_policy`.
 - **Event Ingest**: `POST /api/v1/agent/ingest` with JSON `{"events":[<UsageEvent>...]}`.
 - **Trace Chunk Upload**: `POST /api/v1/agent/traces/chunks` with `Content-Type: application/zstd`, the compressed **Trace Chunk** bytes, and headers `X-Tokonomi-Tool` (Tool ID), `X-Tokonomi-Session-Id`, `X-Tokonomi-Source-Hash`, `X-Tokonomi-Seq` (decimal), and `X-Tokonomi-Sha256` (lowercase hex of the body).
 
@@ -24,6 +24,14 @@ All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R
 - `R-DISC-1` [golden, negative]: When starting or periodically rescanning, the **Agent** shall discover enabled local **Tools** at registered or configured roots only, scan available history under existing cursor and **Capture Policy** rules and respect explicit disables across upgrades.
 - `R-DISC-2` [negative]: If a source fails to open or decode as a supported format, then the **Agent** shall retain its last committed **Source Cursor**, record a redacted error for that **Integration** and continue scanning other sources.
 - `R-DISC-3` [golden]: When a scan succeeds, the **Agent** shall update that **Integration**’s last success time and clear its previous error.
+
+### Concurrent collection
+
+- `R-PASS-1` [golden, negative]: When startup, a rescan or a file change triggers collection, the standalone **Agent** and the **Hub**’s embedded collector shall run usage ingestion and eligible **Trace** capture concurrently. Each pass shall continue while the other is blocked or has no pending input.
+- `R-PASS-2` [golden, negative]: When a usage batch commits, the **Tokonomi Store** shall expose its **Usage Events** and updated **Session** totals to readers and eligible events to sync immediately. Slow, blocked or failed **Trace** capture or upload shall not delay subsequent usage commits or the enrolled **Agent**’s delivery of eligible events under the existing authentication and retry rules.
+- `R-PASS-3` [differential, negative]: When collection resumes after interruption, each collector shall resume usage from the **Source Cursor** and capture from the **Trace Cursor** independently, even if the source has not changed. For unchanged input the resulting events, totals and **Trace Chunks** shall match one uninterrupted run without duplicates. Neither collector shall stage transcript copies between passes.
+- `R-PASS-4` [golden, negative]: If a source disappears, is truncated or is replaced before capture can read the original content, then the collector shall issue a diagnostic identifying the affected **Tool** and reporting the missing **Trace** as unavailable, preserve committed usage and existing chunks, and continue with other sources. Replacement content shall follow `R-ST-3` and `R-STOR-9` without filling the gap with bytes from another generation.
+- `R-PASS-7` [golden, negative]: If capture encounters a retryable error for one source, then the collector shall report the failure, continue capturing other sources and retry from the last committed **Trace Cursor** on the next eligible pass without requiring new **Usage Events**.
 
 ### Fleet discovery
 
@@ -47,6 +55,7 @@ The authenticated heartbeat accepts an optional `integrations` array. Each entry
 - `R-LFT-3` [golden]: When the **Agent** completes a local scan or periodic tick, the **Agent** shall update `last_seen_at_us`, `hostname`, `os`, `arch`, and `agent_version` on the **Local Machine** row in the **Tokonomi Store**, and `GET /api/v1/machines` shall include the **Local Machine** with `is_local = true` and status `"online"` when `last_seen_at_us` is within `10 minutes` (`600_000_000` microseconds) and `"offline"` otherwise.
 - `R-POL-7` [golden]: When the **Agent** sends a `POST /api/v1/agent/enroll` request, the **Agent** shall include `"os"`, `"arch"`, and `"agent_version"` fields matching the target OS, target CPU architecture, and crate version alongside `join_token` and `hostname`.
 - `R-POL-8` [golden]: When `EventSyncer` sends a `POST /api/v1/agent/heartbeat` request, `EventSyncer` shall include `"os"`, `"arch"`, and `"agent_version"` fields matching the target OS, target CPU architecture, and crate version in the JSON payload.
+- `R-PROG-1` [golden, negative]: While enrolled, the **Agent** shall report current per-**Tool** collection counts and sync statuses in authenticated heartbeats, during collection and on reconnect, even when no uploads are pending or **Trace** capture is blocked. Progress shall contain only **Tool** IDs, counts and statuses.
 
 ## Project Attribution Resolver (`AGNT`)
 
@@ -58,7 +67,7 @@ The authenticated heartbeat accepts an optional `integrations` array. Each entry
 
 ## Local Trace Capture & Retention (`LFT`)
 
-- `R-LFT-11` [golden]: When `TraceCapturer` scans a trace-capable source allowed by the **Capture Policy** (`capture.traces = true`, `sources.<tool>.enabled = true`, resolved **Project** allowed by `exclude_projects` and `exclude_trace_projects`), `TraceCapturer` shall read from `trace_cursors` even when `credentials.json` is absent or the remote **Hub** is unreachable, split chunks with `split_jsonl_chunks` or `export_antigravity_rows` and `should_flush_tail`, redact with `capture.redaction`, compress with zstd level 3, write each blob atomically under `traces/<local_machine_id>/<tool>/<source_hash>/<seq:08>.zst`, and commit the `trace_chunks` rows (`synced_at = NULL`, `indexed_at_us = NULL`, `captured_at_us = now`, `project`) and updated `trace_cursors` in one SQLite transaction.
+- `R-LFT-11` [golden]: When `TraceCapturer` scans a trace-capable source allowed by the **Capture Policy** (`capture.traces = true`, `sources.<tool>.enabled = true`, resolved **Project** allowed by `exclude_projects` and `exclude_trace_projects`), `TraceCapturer` shall read from `trace_cursors` even when `credentials.json` is absent or the remote **Hub** is unreachable, split chunks with `split_jsonl_chunks` or `export_antigravity_rows` and `should_flush_tail`, encode the unchanged chunk bytes under `R-STOR-18`, write each blob atomically under `traces/<local_machine_id>/<tool>/<source_hash>/<seq:08>.zst`, and commit the `trace_chunks` rows (`synced_at = NULL`, `indexed_at_us = NULL`, `captured_at_us = now`, `project`) and updated `trace_cursors` in one SQLite transaction.
 - `R-LFT-12` [golden, negative]: If `TraceCapturer` fails while writing a blob or committing the SQLite transaction, then `TraceCapturer` shall leave `trace_cursors` at its pre-pass offset and `next_seq` while preserving the persisted **Source Hash**, so the next pass writes the same `(source_hash, seq)` idempotently without losing or duplicating **Trace Chunks**.
 - `R-LFT-13` [golden, negative]: Where `capture.traces = false`, `sources.<tool>.enabled = false`, or a source's resolved **Project** is excluded by `capture.exclude_projects` or `capture.exclude_trace_projects`, `TraceCapturer` shall write no **Trace Chunk** and shall leave that source's **Trace Cursor** unchanged.
 - `R-LFT-14` [golden]: When a previously captured coding-tool log file is deleted from disk, the **Agent** shall leave all stored `usage_events`, `sessions`, `trace_chunks`, and **Trace Archive** `.zst` blobs intact so transcripts remain readable locally and uploadable on subsequent remote **Hub** sync.
@@ -75,12 +84,12 @@ The authenticated heartbeat accepts an optional `integrations` array. Each entry
 ## Trace Syncer (`LFT`)
 
 - `R-LFT-16` [golden]: When `TraceSyncer` drains **Unsynced Chunks** to a remote **Hub**, `TraceSyncer` shall select only `trace_chunks` where `machine_id` equals the **Local Machine** ID and `synced_at IS NULL` allowed by `R-LFT-9` ordered by `(captured_at_us ASC, source_hash ASC, seq ASC)`, read each chunk's `.zst` bytes from the **Trace Archive** without reading raw coding-tool logs, apply backfill throttling (`throttle_delay_us`), upload to `POST /api/v1/agent/traces/chunks`, and set `synced_at` only after HTTP `200`.
-- `R-LFT-17` [golden]: Where a remote **Hub**'s `CollectionPolicy.redaction` is no stricter than local `capture.redaction` (not enabling redaction when local disabled it, and adding no `extra_patterns` absent from local config), `TraceSyncer` shall upload the stored `.zst` bytes and `sha256` without decompressing; where the remote **Hub** requires stricter redaction, `TraceSyncer` shall decompress in memory, apply the remote **Hub**'s redaction policy, re-compress with zstd level 3 and fresh `sha256`, and upload the re-redacted bytes while leaving the local `.zst` blob and `trace_chunks` row unchanged.
+- `R-LFT-17` [golden]: When uploading an eligible **Trace Chunk**, the **Agent** shall send the exact archived zstd bytes and stored SHA-256 on every attempt, without decompression, redaction or recompression.
 - `R-LFT-18` [golden, negative]: If a local **Unsynced Chunk**'s `.zst` blob is missing from the **Trace Archive** or fails its stored SHA-256 check during sync, then `TraceSyncer` shall record a warning and skip that chunk without failing or stalling subsequent **Unsynced Chunks**.
 
 ## Lifecycle CLI (`AGNT`, `POL`)
 
-- `R-AGNT-24` [golden]: When invoked as `tokonomi agent run --once`, the CLI shall scan every configured source whose Tool has `sources.<tool>.enabled = true` into the **Tokonomi Store** and capture its supported **Trace Chunks** locally under the **Capture Policy** regardless of any remote **Collection Policy**, and, if `credentials.json` exists, obtain a **Collection Policy** and upload only the **Unsynced Events** and **Unsynced Chunks** allowed by the effective sync filter (`R-LFT-9`); if `credentials.json` is absent, then the CLI shall send no Hub request.
+- `R-AGNT-24` [golden]: When invoked as `tokonomi agent run --once`, the CLI shall run one usage pass over enabled sources concurrently with one **Trace** pass under the **Capture Policy** and wait for both to finish before returning. With credentials it shall obtain the **Collection Policy** and attempt to sync eligible **Usage Events** and **Trace Chunks** under `R-LFT-9` and `R-PASS-2`. Without credentials it shall send no **Hub** request.
 - `R-AGNT-25` [golden]: When invoked as `tokonomi agent install-service`, the CLI shall install through the `ServiceInstaller` boundary a macOS `launchd` plist (`sh.tokonomi.agent`) with `RunAtLoad` and `KeepAlive`, or a Linux `systemd --user` unit (`tokonomi-agent.service`) with `Restart=on-failure`, each executing `tokonomi agent run` with the given `--config` and `--credentials` paths.
 - `R-AGNT-26` [golden]: When invoked as `tokonomi agent status`, the CLI shall report enrollment state (or the credentials error), the **Local Machine**'s **Tokonomi Store** queue counts (total, synced, unsynced), and watched versus missing source directories, as JSON when `--json` is passed.
 - `R-AGNT-27` [golden]: When invoked as `tokonomi agent resync`, the CLI shall reset sync state on the configured **Tokonomi Store** as specified in `R-LFT-20` and report the number of **Usage Event** rows reset.

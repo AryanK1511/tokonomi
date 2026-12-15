@@ -4,28 +4,11 @@ use crate::model::Tool;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct RedactionPolicy {
-    pub enabled: bool,
-    pub extra_patterns: Vec<String>,
-}
-
-impl Default for RedactionPolicy {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            extra_patterns: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
 pub struct CollectionPolicy {
     pub traces: bool,
     pub tools: Vec<Tool>,
     pub exclude_projects: Vec<String>,
     pub exclude_trace_projects: Vec<String>,
-    pub redaction: RedactionPolicy,
 }
 
 impl Default for CollectionPolicy {
@@ -35,16 +18,8 @@ impl Default for CollectionPolicy {
             tools: Vec::new(),
             exclude_projects: Vec::new(),
             exclude_trace_projects: Vec::new(),
-            redaction: RedactionPolicy::default(),
         }
     }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct RedactionOverride {
-    pub enabled: Option<bool>,
-    pub extra_patterns: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
@@ -54,7 +29,6 @@ pub struct LoggingOverride {
     pub tools: Option<Vec<Tool>>,
     pub exclude_projects: Option<Vec<String>>,
     pub exclude_trace_projects: Option<Vec<String>>,
-    pub redaction: RedactionOverride,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]

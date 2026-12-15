@@ -87,7 +87,6 @@ diesel::table! {
         project -> Nullable<Text>,
         synced_at_us -> Nullable<BigInt>,
         indexed_at_us -> Nullable<BigInt>,
-        capture_pattern_hashes -> Nullable<Text>,
     }
 }
 

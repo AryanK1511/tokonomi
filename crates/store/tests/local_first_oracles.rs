@@ -541,3 +541,24 @@ fn history_and_checkpoint_survive_reopen_without_an_installed_parser() -> TestRe
     }
     Ok(())
 }
+
+// Covers: R-STOR-39
+#[test]
+fn trace_metadata_has_no_redaction_policy_or_pattern_fingerprints() -> TestResult {
+    let dir = TempDir::new()?;
+    let db = dir.path().join("tokonomi.sqlite");
+    drop(TokonomiStore::open(&db)?);
+    let conn = rusqlite::Connection::open(db)?;
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('trace_chunks')")?;
+    let columns = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(columns.iter().any(|name| name == "sha256"));
+    assert!(
+        columns
+            .iter()
+            .all(|name| !name.contains("redact") && !name.contains("pattern")),
+        "{columns:?}"
+    );
+    Ok(())
+}

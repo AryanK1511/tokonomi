@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, merge_events};
 use tokonomi_core::trace::{
     TraceDoc, TraceDocKind, blob_key, compute_source_hash, decode_chunk, encode_chunk,
-    export_antigravity_rows, extract_trace_docs, redact_trace_secrets, should_flush_tail,
-    split_jsonl_chunks, throttle_delay_us,
+    export_antigravity_rows, extract_trace_docs, should_flush_tail, split_jsonl_chunks,
+    throttle_delay_us,
 };
 use tokonomi_integrations::parsers::antigravity::{AntigravityRowContext, parse_gen_metadata_blob};
 use tokonomi_integrations::parsers::claude::{ClaudeParseContext, parse_claude_bytes};
@@ -496,44 +496,10 @@ const SECRETS_IN: &str = concat!(
     "\n",
 );
 
-const SECRETS_OUT: &str = concat!(
-    r#"{"text":"key [REDACTED] and [REDACTED] ok"}"#,
-    "\n",
-    r#"{"text":"openai [REDACTED] and [REDACTED]"}"#,
-    "\n",
-    r#"{"text":"google [REDACTED]"}"#,
-    "\n",
-    r#"{"text":"gh [REDACTED] pat [REDACTED]"}"#,
-    "\n",
-    r#"{"text":"slack [REDACTED] stripe [REDACTED] [REDACTED]"}"#,
-    "\n",
-    r#"{"text":"aws [REDACTED] [REDACTED]"}"#,
-    "\n",
-    r#"{"cmd":"curl -H 'Authorization: Bearer [REDACTED]' https://x"}"#,
-    "\n",
-    r#"{"out":"[REDACTED]"}"#,
-    "\n",
-    r#"{"cmd":"export OPENAI_API_KEY=[REDACTED] DB_PASSWORD='[REDACTED]' GH_TOKEN=[REDACTED] client_secret=[REDACTED]"}"#,
-    "\n",
-    r#"{"text":"task-runner-abcdefghijklmnopqrstuvwxyz sha 0123456789abcdef plain text"}"#,
-    "\n",
-);
-
-// Covers: R-STOR-16
-#[test]
-fn trace_redactor_replaces_every_listed_secret_form_and_nothing_else() -> TestResult {
-    let out = redact_trace_secrets(SECRETS_IN.as_bytes());
-    assert_eq!(String::from_utf8(out)?, SECRETS_OUT);
-
-    let clean = "fn main() { println!(\"monkeys and tokens are words\"); }\n";
-    assert_eq!(redact_trace_secrets(clean.as_bytes()), clean.as_bytes());
-    Ok(())
-}
-
 fn trace_input() -> impl Strategy<Value = Vec<u8>> {
     let piece = prop_oneof![
         proptest::collection::vec(any::<u8>(), 0..32),
-        Just(b"\n".to_vec()),
+        Just(b"\r\n\xff".to_vec()),
         Just(b"tks_AbCd0123".to_vec()),
         Just(b"sk-ant-api03-AbCdEf0123456789".to_vec()),
         Just(b"AKIAIOSFODNN7EXAMPLE".to_vec()),
@@ -545,21 +511,9 @@ fn trace_input() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(piece, 0..24).prop_map(|v| v.concat())
 }
 
-// Covers: R-STOR-17
-proptest! {
-    #[test]
-    fn trace_redactor_is_idempotent_and_keeps_newline_count(input in trace_input()) {
-        let once = redact_trace_secrets(&input);
-        let twice = redact_trace_secrets(&once);
-        prop_assert_eq!(&once, &twice);
-        let newlines = |b: &[u8]| b.iter().filter(|c| **c == b'\n').count();
-        prop_assert_eq!(newlines(&once), newlines(&input));
-    }
-}
-
 // Covers: R-STOR-18
 #[test]
-fn chunk_encoder_redacts_before_zstd_and_hashes_compressed_bytes() -> TestResult {
+fn chunk_encoder_preserves_original_input_and_hashes_compressed_bytes() -> TestResult {
     let encoded = encode_chunk(SECRETS_IN.as_bytes())?;
     assert_eq!(
         encoded.compressed.get(..4),
@@ -567,8 +521,8 @@ fn chunk_encoder_redacts_before_zstd_and_hashes_compressed_bytes() -> TestResult
     );
     assert_eq!(encoded.sha256, sha256_hex(&encoded.compressed));
     let plain = zstd::decode_all(&encoded.compressed[..])?;
-    assert_eq!(String::from_utf8(plain)?, SECRETS_OUT);
-    assert_eq!(decode_chunk(&encoded.compressed)?, SECRETS_OUT.as_bytes());
+    assert_eq!(String::from_utf8(plain)?, SECRETS_IN);
+    assert_eq!(decode_chunk(&encoded.compressed)?, SECRETS_IN.as_bytes());
     Ok(())
 }
 
@@ -576,11 +530,11 @@ fn chunk_encoder_redacts_before_zstd_and_hashes_compressed_bytes() -> TestResult
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
-    fn chunk_encode_decode_round_trips_to_redacted_bytes(input in trace_input()) {
+    fn chunk_encode_decode_round_trips_arbitrary_bytes(input in trace_input()) {
         let encoded = encode_chunk(&input).map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert_eq!(&encoded.sha256, &sha256_hex(&encoded.compressed));
         let decoded = decode_chunk(&encoded.compressed).map_err(|e| TestCaseError::fail(e.to_string()))?;
-        prop_assert_eq!(decoded, redact_trace_secrets(&input));
+        prop_assert_eq!(decoded, input);
     }
 }
 

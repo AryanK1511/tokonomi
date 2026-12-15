@@ -219,7 +219,6 @@ fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_
             "traces": true,
             "exclude_projects": [],
             "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] },
             "trace_retention_days": null
         },
         "sync": { "usage": true, "traces": true },
@@ -229,8 +228,7 @@ fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_
             "logging": {
                 "traces": true,
                 "exclude_projects": [],
-                "exclude_trace_projects": [],
-                "redaction": { "enabled": true, "extra_patterns": [] }
+                "exclude_trace_projects": []
             },
             "machines": {}
         }

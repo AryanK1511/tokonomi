@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use tokonomi_agent::auth::{Credentials, HubClient, HubResponse, HubTransport};
 
-pub const POLICY_ALL: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":["FOO_[0-9]+"]}}}"#;
-pub const POLICY_NO_TRACES: &str = r#"{"collection_policy":{"traces":false,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
-pub const POLICY_CLAUDE_ONLY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
+pub const POLICY_ALL: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[]}}"#;
+pub const POLICY_NO_TRACES: &str = r#"{"collection_policy":{"traces":false,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[]}}"#;
+pub const POLICY_CLAUDE_ONLY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[]}}"#;
 
 #[derive(Clone, Debug, Default)]
 pub struct Request {

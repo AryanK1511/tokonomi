@@ -145,7 +145,6 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
         "traces": true,
         "exclude_projects": ["github.com/local/keep-me"],
         "exclude_trace_projects": [],
-        "redaction": { "enabled": true, "extra_patterns": [] },
         "trace_retention_days": 120
       },
       "sync": { "usage": true, "traces": false },
@@ -155,8 +154,7 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
           "traces": true,
           "tools": ["claude_code", "codex", "antigravity"],
           "exclude_projects": [],
-          "exclude_trace_projects": [],
-          "redaction": { "enabled": true, "extra_patterns": [] }
+          "exclude_trace_projects": []
         },
         "machines": {}
       }
@@ -268,7 +266,6 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
         "traces": false,
         "exclude_projects": ["github.com/org/private"],
         "exclude_trace_projects": ["github.com/org/no-traces"],
-        "redaction": { "enabled": true, "extra_patterns": ["SECRET_[0-9]+"] },
         "trace_retention_days": 45
     });
     updated["sync"] = json!({ "usage": false, "traces": false });

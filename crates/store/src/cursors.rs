@@ -171,6 +171,12 @@ pub(crate) fn read_trace_cursor(
 }
 
 impl TokonomiStore {
+    pub fn source_paths(&self) -> Result<Vec<String>, StoreError> {
+        Ok(source_cursors::table
+            .select(source_cursors::source_path)
+            .load(&mut *self.conn()?)?)
+    }
+
     pub fn get_source_cursor(&self, source_path: &str) -> Result<Option<SourceCursor>, StoreError> {
         let row = source_cursors::table
             .find(source_path)

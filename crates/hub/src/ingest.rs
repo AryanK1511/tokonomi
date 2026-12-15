@@ -29,6 +29,7 @@ fn policy_response(policy: &CollectionPolicy) -> Response {
 
 #[derive(Default, Deserialize)]
 struct HeartbeatRequest {
+    progress: Option<tokonomi_core::progress::CollectionProgress>,
     integrations: Option<Vec<tokonomi_core::inventory::InventoryItem>>,
     os: Option<String>,
     arch: Option<String>,
@@ -58,6 +59,16 @@ pub(super) async fn heartbeat_route(
             }
         }
     };
+    if req.progress.as_ref().is_some_and(|p| {
+        p.tools.values().any(|t| {
+            t.usage.processed > t.usage.total
+                || t.capture.processed > t.capture.total
+                || t.usage_sync.is_none()
+                || t.trace_sync.is_none()
+        })
+    }) {
+        return (StatusCode::BAD_REQUEST, "invalid progress").into_response();
+    }
     if let Some(mut items) = req.integrations {
         if let Err(err) = tokonomi_integrations::registry::validate_inventory(&mut items) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error":err}))).into_response();
@@ -75,6 +86,9 @@ pub(super) async fn heartbeat_route(
         req.agent_version.as_deref(),
     ) {
         return error_response(&store_err(err));
+    }
+    if let Some(progress) = req.progress {
+        state.record_progress(&machine_id, progress);
     }
     state.events.send(HubStreamEvent::machine_heartbeat(
         format_ts_us(now),

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use serde::Serialize;
 use thiserror::Error;
-use tokonomi_core::config::{CapturePolicy, SyncPolicy, resolve_effective_sync_filter};
+use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::inventory::InventoryItem;
 use tokonomi_core::model::UsageEvent;
 
@@ -48,6 +48,8 @@ pub struct EventSyncer {
     last_contact: Option<Instant>,
     last_heartbeat: Option<Instant>,
     advertised: Vec<InventoryItem>,
+    progress: Option<tokonomi_core::progress::CollectionProgress>,
+    progress_only: bool,
 }
 
 fn portable_project(project: &str) -> bool {
@@ -65,6 +67,14 @@ fn portable_project(project: &str) -> bool {
 }
 
 impl EventSyncer {
+    pub fn report_progress(
+        &mut self,
+        report: tokonomi_core::progress::CollectionProgress,
+        only: bool,
+    ) {
+        self.progress_only = only;
+        self.progress = Some(report);
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -128,14 +138,15 @@ impl EventSyncer {
             });
         }
 
+        let only = std::mem::take(&mut self.progress_only);
         let inventory = store.local_inventory()?;
         // Leave a minute of margin before the next five-minute rescan.
         let due = |last| now_mono.saturating_duration_since(last) >= Duration::from_secs(240);
-        if self.last_contact.is_some_and(due)
+        if self.progress.is_some() || self.last_contact.is_some_and(due)
             || (!inventory.is_empty() && self.last_heartbeat.is_some_and(due))
             || self.inventory_changed(&inventory)
             // A trace-only pass gets no ingest response. Refresh before sending any
-            // queued content so stricter project or redaction rules take effect.
+            // queued content so stricter project rules take effect.
             || (sync.traces && client.policy().is_some() && !store.list_local_unsynced_chunks(1)?.is_empty())
         {
             client.expire_policy();
@@ -144,9 +155,9 @@ impl EventSyncer {
         let mut events_synced = 0u64;
         let mut cursor: Option<(Timestamp, String)> = None;
         loop {
-            let policy = client.policy().cloned();
+            let policy = client.policy();
             let (endpoint, body, mut batch) = if let Some(remote) = &policy {
-                let filter = resolve_effective_sync_filter(capture, sync, remote);
+                let filter = client.filter(capture, sync, remote);
                 if !filter.sync_usage {
                     break;
                 }
@@ -190,9 +201,21 @@ impl EventSyncer {
                     }
                 }
                 let body = serde_json::to_string(&Ingest { events: &wire })?;
+                // The live settings or the other transport's policy may have changed
+                // while this page was being assembled. Rebuild from unsynced rows.
+                if client
+                    .policy()
+                    .is_none_or(|p| client.filter(capture, sync, &p) != filter)
+                {
+                    cursor = None;
+                    continue;
+                }
                 (AgentEndpoint::Ingest, body, batch)
             } else {
                 let mut payload: serde_json::Value = serde_json::from_str(&heartbeat_payload())?;
+                if let Some(report) = self.progress.take() {
+                    payload["progress"] = serde_json::to_value(report)?;
+                }
                 if !inventory.is_empty() || !self.advertised.is_empty() {
                     payload["integrations"] = serde_json::to_value(&inventory)?;
                 }
@@ -219,7 +242,7 @@ impl EventSyncer {
                         let acknowledged = store.acknowledge_local_events(&batch, now_wall)?;
                         events_synced += acknowledged;
                         // Restart only on progress so alternating policies cannot loop forever.
-                        if acknowledged > 0 && Some(remote) != policy.as_ref() {
+                        if acknowledged > 0 && Some(remote) != policy {
                             cursor = None;
                         }
                     }
@@ -238,6 +261,9 @@ impl EventSyncer {
                 }
             }
             self.record_contact(now_mono);
+            if only {
+                break;
+            }
         }
 
         if batches_sent == 0 {
@@ -351,7 +377,7 @@ mod tests {
         }
     }
 
-    const POLICY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
+    const POLICY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[]}}"#;
 
     fn client(replies: &[(u16, &str)]) -> Result<(HubClient, Seen), Box<dyn std::error::Error>> {
         scripted_client(replies, None)

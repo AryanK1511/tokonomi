@@ -229,11 +229,26 @@ impl TokonomiStore {
         cursor: &SourceCursor,
         events: &[UsageEvent],
     ) -> Result<u64, StoreError> {
-        self.conn()?.immediate_transaction(|conn| {
+        self.commit_local_scan_batch_if(cursor, events, || true)
+    }
+
+    pub fn commit_local_scan_batch_if(
+        &mut self,
+        cursor: &SourceCursor,
+        events: &[UsageEvent],
+        allowed: impl Fn() -> bool,
+    ) -> Result<u64, StoreError> {
+        let mut discarded = false;
+        let result = self.conn()?.immediate_transaction(|conn| {
             let inserted = upsert_events(conn, &self.local_machine_id, events)?;
             write_source_cursor(conn, cursor)?;
+            if !allowed() {
+                discarded = true;
+                return Err(StoreError::from(diesel::result::Error::RollbackTransaction));
+            }
             Ok(inserted)
-        })
+        });
+        if discarded { Ok(0) } else { result }
     }
 
     pub fn ingest_remote_events(
@@ -487,6 +502,25 @@ mod tests {
         );
         store.reconcile_local_projects(resolve)?;
         assert!(store.list_local_unsynced_events(3)?.is_empty());
+        Ok(())
+    }
+
+    // Covers: R-PASS-5
+    #[test]
+    fn deselected_usage_rolls_back_events_totals_and_checkpoint() -> Result<(), StoreError> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let cursor = SourceCursor {
+            source_path: "removed".into(),
+            byte_offset: 99,
+            ..Default::default()
+        };
+        assert_eq!(
+            store.commit_local_scan_batch_if(&cursor, &[event("excluded")], || false)?,
+            0
+        );
+        assert!(store.get_source_cursor("removed")?.is_none());
+        assert!(store.list_sessions(None)?.is_empty());
+        assert!(store.list_usage_events(None)?.is_empty());
         Ok(())
     }
 

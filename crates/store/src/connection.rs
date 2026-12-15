@@ -19,6 +19,8 @@ const BUSY_TIMEOUT: &str = "PRAGMA busy_timeout = 5000;";
 pub struct TokonomiStore {
     conn: Arc<Mutex<SqliteConnection>>,
     pub(crate) local_machine_id: String,
+    pub(crate) capture_lock: Option<std::path::PathBuf>,
+    pub(crate) capture_writer: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for TokonomiStore {
@@ -155,6 +157,8 @@ impl TokonomiStore {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             local_machine_id,
+            capture_lock: None,
+            capture_writer: Default::default(),
         })
     }
 
@@ -164,7 +168,11 @@ impl TokonomiStore {
         {
             std::fs::create_dir_all(parent)?;
         }
-        Self::init(SqliteConnection::establish(database_name(path)?)?)
+        let mut store = Self::init(SqliteConnection::establish(database_name(path)?)?)?;
+        let mut lock = path.as_os_str().to_owned();
+        lock.push(".capture.lock");
+        store.capture_lock = Some(lock.into());
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
@@ -227,8 +235,7 @@ mod tests {
 
     // Covers: R-LFT-1, R-LFT-17, R-DB-2
     #[test]
-    fn reopening_keeps_chunks_without_assuming_redaction() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn reopening_preserves_archived_chunks() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("v1.db");
         let id = TokonomiStore::open(&path)?.local_machine_id()?;
@@ -243,8 +250,7 @@ mod tests {
             let chunks = store.list_local_unsynced_chunks(1)?;
             assert_eq!(chunks.len(), 1);
             assert_eq!(chunks[0].machine_id, id);
-            assert_eq!(chunks[0].capture_pattern_hashes, None);
-            assert!(tokonomi_core::config::RedactionPolicy::default().requires_redaction(None));
+            assert_eq!(chunks[0].sha256, "hash");
         }
         Ok(())
     }

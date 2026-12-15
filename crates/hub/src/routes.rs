@@ -15,6 +15,7 @@ const TRACE_BODY_LIMIT: usize = MAX_LINE_BYTES + 1 + 1024 * 1024;
 pub fn router(state: HubState) -> Router {
     Router::new()
         .route("/api/v1/join-tokens", post(create_join_token_route))
+        .route("/api/v1/progress", get(api::progress::progress_route))
         .route("/api/v1/machines", get(api::machines_route))
         .route(
             "/api/v1/machines/{machine_id}",
@@ -66,7 +67,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
-    use tokonomi_core::trace::compress_redacted_chunk;
+    use tokonomi_core::trace::encode_chunk;
     use tower::ServiceExt;
 
     // Covers: R-HUB-3, R-STOR-12, R-STOR-30
@@ -103,7 +104,7 @@ mod tests {
             raw.push(b'A' + (seed >> 27) as u8);
         }
         raw.extend_from_slice(b"\"}}\n");
-        let encoded = compress_redacted_chunk(&raw)?;
+        let encoded = encode_chunk(&raw)?;
         assert!(encoded.compressed.len() > 2 * 1024 * 1024);
         let request = |path, body| {
             Request::post(path)

@@ -2,11 +2,17 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
-use tokonomi_core::config::CollectionPolicy;
+use tokonomi_core::config::{
+    CapturePolicy, CollectionPolicy, EffectiveSyncFilter, SyncPolicy, resolve_effective_sync_filter,
+};
 
 use crate::config::home_dir;
 
@@ -19,7 +25,7 @@ pub struct HubResponse {
     pub body: String,
 }
 
-pub trait HubTransport {
+pub trait HubTransport: Send {
     fn post(&self, url: &str, bearer: Option<&str>, json_body: &str)
     -> Result<HubResponse, String>;
 
@@ -254,11 +260,14 @@ pub fn load_credentials(path: &Path) -> Result<Credentials, AgentAuthError> {
     serde_json::from_str(&contents).map_err(|e| AgentAuthError::Parse(e.to_string()))
 }
 
+type LiveFilter = Arc<dyn Fn(&CollectionPolicy) -> EffectiveSyncFilter + Send + Sync>;
+
 pub struct HubClient {
+    live_filter: Option<LiveFilter>,
     credentials: Credentials,
     transport: Box<dyn HubTransport>,
-    stopped: bool,
-    policy: Option<CollectionPolicy>,
+    stopped: Arc<AtomicBool>,
+    policy: Arc<Mutex<Option<CollectionPolicy>>>,
 }
 
 impl fmt::Debug for HubClient {
@@ -280,28 +289,60 @@ impl HubClient {
         Ok(Self {
             credentials,
             transport,
-            stopped: false,
-            policy: None,
+            live_filter: None,
+            stopped: Default::default(),
+            policy: Default::default(),
         })
     }
 
-    pub fn policy(&self) -> Option<&CollectionPolicy> {
-        self.policy.as_ref()
+    /// Separate transports share enrollment revocation and the most recent Hub policy.
+    pub fn fork(&self, transport: Box<dyn HubTransport>) -> Self {
+        Self {
+            credentials: self.credentials.clone(),
+            transport,
+            live_filter: self.live_filter.clone(),
+            stopped: self.stopped.clone(),
+            policy: self.policy.clone(),
+        }
+    }
+    pub fn follow_settings(
+        &mut self,
+        filter: impl Fn(&CollectionPolicy) -> EffectiveSyncFilter + Send + Sync + 'static,
+    ) {
+        self.live_filter = Some(Arc::new(filter));
+    }
+
+    pub(crate) fn filter(
+        &self,
+        capture: &CapturePolicy,
+        sync: &SyncPolicy,
+        remote: &CollectionPolicy,
+    ) -> EffectiveSyncFilter {
+        self.live_filter.as_ref().map_or_else(
+            || resolve_effective_sync_filter(capture, sync, remote),
+            |live| live(remote),
+        )
+    }
+
+    pub fn policy(&self) -> Option<CollectionPolicy> {
+        self.policy.lock().ok()?.clone()
     }
 
     pub(crate) fn expire_policy(&mut self) {
-        self.policy = None;
+        if let Ok(mut current) = self.policy.lock() {
+            *current = None;
+        }
     }
 
     pub fn is_stopped(&self) -> bool {
-        self.stopped
+        self.stopped.load(Ordering::Acquire)
     }
 
     fn check_allowed(&self, endpoint: AgentEndpoint) -> Result<(), AgentAuthError> {
-        if self.stopped {
+        if self.is_stopped() {
             return Err(AgentAuthError::ReEnrollRequired);
         }
-        match (endpoint, &self.policy) {
+        match (endpoint, self.policy()) {
             (AgentEndpoint::Heartbeat, _) => Ok(()),
             (_, None) => Err(AgentAuthError::PolicyMissing),
             (AgentEndpoint::TraceChunks, Some(p)) if !p.traces => {
@@ -348,18 +389,22 @@ impl HubClient {
 
     fn observe(&mut self, response: HubResponse) -> Result<HubResponse, AgentAuthError> {
         if response.status == 401 {
-            self.stopped = true;
+            self.stopped.store(true, Ordering::Release);
             return Err(AgentAuthError::ReEnrollRequired);
         }
         if let Ok(PolicyEnvelope {
             collection_policy: Some(policy),
         }) = serde_json::from_str(&response.body)
-            && let Ok(mut decoded) = serde_json::from_value::<CollectionPolicy>(policy.clone())
+            && let Ok(mut current) = self.policy.lock()
         {
+            let Ok(mut decoded) = serde_json::from_value::<CollectionPolicy>(policy.clone()) else {
+                *current = None;
+                return Ok(response);
+            };
             if policy.get("tools").is_none() {
                 decoded.tools = tokonomi_integrations::registry::Registry::builtin().tools();
             }
-            self.policy = Some(decoded);
+            *current = Some(decoded);
         }
         Ok(response)
     }
@@ -530,7 +575,7 @@ mod tests {
 
     fn policy_json(traces: bool) -> String {
         format!(
-            r#"{{"collection_policy":{{"traces":{traces},"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{{"enabled":true,"extra_patterns":[]}}}}}}"#
+            r#"{{"collection_policy":{{"traces":{traces},"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[]}}}}"#
         )
     }
 

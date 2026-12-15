@@ -239,3 +239,57 @@ fn revoked_machine_stops_all_requests_and_keeps_events() -> Result<(), Box<dyn s
     assert_eq!(store.list_local_unsynced_events(10)?.len(), 2);
     Ok(())
 }
+
+// Covers: R-CFG-42, R-CFG-30
+#[test]
+fn legacy_hub_redaction_policy_cannot_authorize_ingest() -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = store_with(&[event(Tool::ClaudeCode, 1)])?;
+    let recorder = Recorder::new(vec![Ok((
+        200,
+        r#"{"collection_policy":{"tools":["claude_code"],"traces":true,"redaction":{"enabled":false}}}"#,
+    ))]);
+    let mut hub = client(&recorder)?;
+    let outcome = drain(
+        &mut EventSyncer::new(),
+        &mut store,
+        &mut hub,
+        Instant::now(),
+        Timestamp::UNIX_EPOCH,
+    )?;
+    assert!(matches!(outcome, SyncOutcome::RetryScheduled { .. }));
+    assert!(hub.policy().is_none());
+    assert_eq!(recorder.requests().len(), 1);
+    assert_eq!(store.list_local_unsynced_events(2)?.len(), 1);
+    Ok(())
+}
+
+// Covers: R-PASS-6, R-AGNT-15
+#[test]
+fn policy_change_between_batches_leaves_excluded_events_pending_and_drains_allowed_ones()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut events: Vec<_> = (0..500).map(|i| event(Tool::ClaudeCode, i)).collect();
+    let excluded = event(Tool::Codex, 500);
+    let allowed = event(Tool::ClaudeCode, 501);
+    events.extend([excluded.clone(), allowed.clone()]);
+    let mut store = store_with(&events)?;
+    let recorder = Recorder::new(vec![
+        Ok((200, POLICY_ALL)),
+        Ok((200, POLICY_CLAUDE_ONLY)),
+        Ok((200, POLICY_CLAUDE_ONLY)),
+    ]);
+    drain(
+        &mut EventSyncer::new(),
+        &mut store,
+        &mut client(&recorder)?,
+        Instant::now(),
+        Timestamp::UNIX_EPOCH,
+    )?;
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(ingested(&requests[1].body)?.len(), 500);
+    let last = ingested(&requests[2].body)?;
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["event_id"], allowed.event_id);
+    assert_eq!(store.list_local_unsynced_events(2)?, vec![excluded]);
+    Ok(())
+}

@@ -15,7 +15,7 @@ A single Hub watches its host by default. Standalone Agents on enrolled remote m
 
 The source of truth for usage is the supported log on each machine. API-billed work counts when a coding tool records it. Managed cloud imports, provider sign-in, standalone API monitoring, proxying and payment history are outside v1.
 
-**Traces are sensitive.** Capture, redaction and both sync toggles default to on. Only an enrolled standalone Agent uploads, including eligible history. Usage records hold counters and metadata. Conversation content can appear in the compressed Trace Archive and the Hub's SQLite full-text index. Redaction reduces exposure but can miss secrets. [Setup and privacy controls](../README.md#control-local-data-and-sync) explain how to narrow collection before scanning or enrolling.
+**Traces are sensitive.** Usage collection, Trace capture and both sync options are on by default. Only an enrolled standalone Agent uploads data, including eligible history. Usage records hold counters and metadata. Tokonomi preserves Trace content without redaction. Secrets in a transcript can reach the compressed Trace Archive and the Hub's SQLite full-text index. [Setup and privacy controls](../README.md#control-local-data-and-sync) explain how to narrow collection before scanning or enrolling.
 
 ## Where a change belongs
 

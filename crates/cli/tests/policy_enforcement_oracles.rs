@@ -227,8 +227,7 @@ fn agent_run_once_enforces_exclude_projects_and_exclude_trace_projects()
             "traces": true,
             "tools": ["claude_code", "codex", "antigravity"],
             "exclude_projects": ["github.com/acme/secret"],
-            "exclude_trace_projects": ["github.com/acme/no-traces"],
-            "redaction": { "enabled": true, "extra_patterns": [] }
+            "exclude_trace_projects": ["github.com/acme/no-traces"]
         }
     })
     .to_string();
@@ -259,17 +258,18 @@ fn agent_run_once_enforces_exclude_projects_and_exclude_trace_projects()
         .iter()
         .filter(|c| c.url.ends_with("/api/v1/agent/ingest"))
         .collect();
-    assert_eq!(ingests.len(), 1);
-    let ingest_json: Value = serde_json::from_str(&ingests[0].body)?;
-    let synced_projects: Vec<&str> = ingest_json["events"]
-        .as_array()
-        .ok_or("events array")?
-        .iter()
-        .filter_map(|e| e["project"].as_str())
-        .collect();
-    assert!(synced_projects.contains(&"github.com/acme/public"));
-    assert!(synced_projects.contains(&"github.com/acme/no-traces"));
-    assert!(!synced_projects.contains(&"github.com/acme/secret"));
+    let mut synced_projects = Vec::new();
+    for ingest in ingests {
+        let payload: Value = serde_json::from_str(&ingest.body)?;
+        for event in payload["events"].as_array().ok_or("events array")? {
+            synced_projects.push(event["project"].as_str().ok_or("project")?.to_owned());
+        }
+    }
+    synced_projects.sort();
+    assert_eq!(
+        synced_projects,
+        ["github.com/acme/no-traces", "github.com/acme/public"]
+    );
 
     let chunks: Vec<&RecordedCall> = calls
         .iter()

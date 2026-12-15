@@ -89,12 +89,29 @@ impl HubStore {
         blobs: &dyn ChunkBlobStore,
         now_us: i64,
     ) -> Result<IndexReport, HubStoreError> {
+        self.index_pending_with(blobs, now_us, |_, _, _| {})
+    }
+
+    pub fn index_pending_with(
+        &self,
+        blobs: &dyn ChunkBlobStore,
+        now_us: i64,
+        mut report_status: impl FnMut(
+            &str,
+            tokonomi_core::model::Tool,
+            tokonomi_core::progress::StageStatus,
+        ),
+    ) -> Result<IndexReport, HubStoreError> {
+        use tokonomi_core::progress::StageStatus;
         let pending = load_chunks(&mut *self.conn()?, None, true)?;
         let mut report = IndexReport::default();
         for chunk in pending {
+            let tool = parse_tool(&chunk.tool)?;
+            report_status(&chunk.machine_id, tool, StageStatus::Running);
             let raw = match load_chunk_text(blobs, &chunk) {
                 Ok(raw) => raw,
                 Err(reason) => {
+                    report_status(&chunk.machine_id, tool, StageStatus::Error);
                     report.skipped += 1;
                     report
                         .warnings
@@ -102,8 +119,18 @@ impl HubStore {
                     continue;
                 }
             };
-            let docs = extract_trace_docs(parse_tool(&chunk.tool)?, &raw);
-            if self.index_chunk(&chunk, &docs, now_us)? {
+            let docs = extract_trace_docs(tool, &raw);
+            let result = self.index_chunk(&chunk, &docs, now_us);
+            report_status(
+                &chunk.machine_id,
+                tool,
+                if result.is_err() {
+                    StageStatus::Error
+                } else {
+                    StageStatus::Idle
+                },
+            );
+            if result? {
                 report.indexed += 1;
             } else {
                 report.skipped += 1;

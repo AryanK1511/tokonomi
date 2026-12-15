@@ -12,9 +12,6 @@ pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
 struct ScannedFile<'a> {
     collector: &'a mut Collector,
-    pub store: &'a mut TokonomiStore,
-    pub tool: Tool,
-    pub path: &'a Path,
     pub events: &'a mut [UsageEvent],
 }
 
@@ -22,6 +19,7 @@ struct Scanner<'a> {
     collector: &'a mut Collector,
     store: &'a mut TokonomiStore,
     hook: &'a mut dyn FnMut(ScannedFile<'_>),
+    allowed: &'a dyn Fn(Tool, &Path) -> bool,
     deferred: Vec<(Tool, PathBuf, Batch)>,
 }
 
@@ -62,23 +60,11 @@ impl Scanner<'_> {
         let mut batch = match registry.read(tool, path, saved.as_ref()) {
             Ok(Some(batch)) => batch,
             Ok(None) => {
-                // Trace cursors can lag behind the usage cursor until a tail is ready.
-                (self.hook)(ScannedFile {
-                    collector: self.collector,
-                    store: self.store,
-                    tool,
-                    path,
-                    events: &mut [],
-                });
-                if let Some(scan) = &self.collector.initial_scan {
-                    scan.checked(Some(0));
-                }
+                self.collector.checked(Some(0));
                 return Ok(Some(ScanStats::default()));
             }
             Err(_) => {
-                if let Some(scan) = &self.collector.initial_scan {
-                    scan.checked(None);
-                }
+                self.collector.checked(None);
                 return Ok(None);
             }
         };
@@ -103,8 +89,7 @@ impl Scanner<'_> {
         };
         let changed = !batch.events.is_empty() || saved.as_ref() != Some(&batch.cursor);
         batch.cursor.source_path = key;
-        // Delay only children that need an inherited project. Their usage and trace
-        // must see the parent before either cursor advances.
+        // Defer children until their parent projects are known.
         if batch
             .events
             .iter()
@@ -125,33 +110,47 @@ impl Scanner<'_> {
         mut batch: Batch,
         changed: bool,
     ) -> Result<(), StoreError> {
+        if !(self.allowed)(tool, path) {
+            self.collector.checked(None);
+            return Ok(());
+        }
         (self.hook)(ScannedFile {
             collector: self.collector,
-            store: self.store,
-            tool,
-            path,
             events: &mut batch.events,
         });
         let inserted = if changed {
             self.store
-                .commit_local_scan_batch(&batch.cursor, &batch.events)?
+                .commit_local_scan_batch_if(&batch.cursor, &batch.events, || {
+                    (self.allowed)(tool, path)
+                })?
         } else {
             0
         };
-        if let Some(scan) = &self.collector.initial_scan {
-            scan.checked(Some(inserted));
-        }
+        self.collector.checked(Some(inserted));
         Ok(())
     }
 }
 
-#[derive(Default)]
-struct Discovery {
+#[derive(Debug, Default, Clone)]
+pub struct ScanPlan {
+    partial: bool,
     files: Vec<(Tool, PathBuf)>,
     failed: BTreeSet<Tool>,
 }
 
-impl Discovery {
+impl ScanPlan {
+    /// Keep at most one pending pass. A complete rescan supersedes earlier paths.
+    pub fn merge(&mut self, newer: Self) {
+        if !newer.partial {
+            *self = newer;
+            return;
+        }
+        self.failed.extend(newer.failed);
+        self.files.extend(newer.files);
+        self.files.sort_unstable();
+        self.files.dedup();
+    }
+
     fn visit(&mut self, registry: &Registry, id: Tool, root: &Path, start: &Path) {
         let Ok(relative) = start.strip_prefix(root) else {
             return;
@@ -200,8 +199,11 @@ impl Discovery {
         }
     }
 
-    fn collect(sources: &SourcesConfig, changed: Option<&[PathBuf]>) -> Self {
-        let mut found = Self::default();
+    pub fn collect(sources: &SourcesConfig, changed: Option<&[PathBuf]>) -> Self {
+        let mut found = Self {
+            partial: changed.is_some(),
+            ..Self::default()
+        };
         for (tool, root) in sources.roots() {
             if let Some(paths) = changed {
                 for path in paths {
@@ -295,85 +297,121 @@ fn scan_files(
     changed: Option<&[PathBuf]>,
     hook: &mut dyn FnMut(ScannedFile<'_>),
 ) -> Result<ScanStats, StoreError> {
-    let Discovery { files, mut failed } = Discovery::collect(sources, changed);
-    if let Some(scan) = &collector.initial_scan {
-        scan.discovered(files.len());
-    }
-    collector.prepare_projects(store, &files)?;
-    let mut sc = Scanner {
+    ScanPlan::collect(sources, changed).scan(
         collector,
         store,
+        sources,
         hook,
-        deferred: Vec::new(),
-    };
-    let mut totals = ScanStats::default();
-    let mut visited = BTreeSet::new();
-    for (tool, path) in files {
-        if let Some(stats) = sc.scan_file(&sources.registry, tool, &path)? {
-            totals.merge(stats);
-            visited.insert(tool);
-        } else {
-            failed.insert(tool);
-        }
-    }
+        &|_, _| true,
+        &mut |_| {},
+    )
+}
 
-    for (tool, path, batch) in std::mem::take(&mut sc.deferred) {
-        sc.commit(tool, &path, batch, true)?;
-    }
-    let previous: BTreeMap<_, _> = store
-        .local_inventory()?
-        .into_iter()
-        .map(|item| (item.id, item))
-        .collect();
-    let mut inventory = Vec::new();
-    let now = jiff::Timestamp::now().as_microsecond();
-    for id in sources.registry.tools() {
-        if changed.is_some()
-            && !visited.contains(&id)
-            && !failed.contains(&id)
-            && let Some(last) = previous.get(&id)
-        {
-            inventory.push(last.clone());
-            continue;
+impl ScanPlan {
+    fn scan(
+        self,
+        collector: &mut Collector,
+        store: &mut TokonomiStore,
+        sources: &SourcesConfig,
+        hook: &mut dyn FnMut(ScannedFile<'_>),
+        allowed: &dyn Fn(Tool, &Path) -> bool,
+        finished: &mut dyn FnMut(Tool),
+    ) -> Result<ScanStats, StoreError> {
+        let Self {
+            files,
+            mut failed,
+            partial,
+        } = self;
+        if let Some(scan) = &collector.initial_scan {
+            scan.discovered(files.len());
         }
-        let Some(mut item) = sources.registry.inventory(id, false) else {
-            continue;
+        collector.prepare_projects(store, &files, allowed, true)?;
+        let mut sc = Scanner {
+            collector,
+            store,
+            hook,
+            allowed,
+            deferred: Vec::new(),
         };
-        item.last_success_us = previous.get(&id).and_then(|v| v.last_success_us);
-        if sources.disabled(id) {
-            item.status = IntegrationStatus::Disabled;
-        } else if failed.contains(&id) {
-            item.status = IntegrationStatus::Error;
-            item.error = Some(IntegrationError::SourceUnavailable);
+        let mut totals = ScanStats::default();
+        let mut visited = BTreeSet::new();
+        for (tool, path) in files {
+            if !allowed(tool, &path) {
+                sc.collector.checked(None);
+                finished(tool);
+                continue;
+            }
+            let pending = sc.deferred.len();
+            if let Some(stats) = sc.scan_file(&sources.registry, tool, &path)? {
+                totals.merge(stats);
+                visited.insert(tool);
+            } else {
+                failed.insert(tool);
+            }
+            if pending == sc.deferred.len() {
+                finished(tool);
+            }
+        }
+
+        for (tool, path, batch) in std::mem::take(&mut sc.deferred) {
+            sc.commit(tool, &path, batch, true)?;
+            finished(tool);
+        }
+        let previous: BTreeMap<_, _> = store
+            .local_inventory()?
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect();
+        let mut inventory = Vec::new();
+        let now = jiff::Timestamp::now().as_microsecond();
+        for id in sources.registry.tools() {
+            if partial
+                && !visited.contains(&id)
+                && !failed.contains(&id)
+                && let Some(last) = previous.get(&id)
+            {
+                inventory.push(last.clone());
+                continue;
+            }
+            let Some(mut item) = sources.registry.inventory(id, false) else {
+                continue;
+            };
+            item.last_success_us = previous.get(&id).and_then(|v| v.last_success_us);
+            if sources.disabled(id) {
+                item.status = IntegrationStatus::Disabled;
+            } else if failed.contains(&id) {
+                item.status = IntegrationStatus::Error;
+                item.error = Some(IntegrationError::SourceUnavailable);
+                totals.warnings.push(ParseWarning {
+                    line: None,
+                    message: format!("{}: source unavailable", id.as_str()),
+                });
+            } else if visited.contains(&id) {
+                item.status = IntegrationStatus::Detected;
+                item.last_success_us = Some(now);
+            } else if sources.dirs(id).iter().any(|dir| dir.is_dir()) {
+                item.status = IntegrationStatus::Detected;
+            }
+            inventory.push(item);
+        }
+        for rejected in sources.registry.rejected() {
+            let message = format!("{rejected}: invalid integration definition");
+            if !partial {
+                eprintln!("warning: {message}");
+            }
             totals.warnings.push(ParseWarning {
                 line: None,
-                message: format!("{}: source unavailable", id.as_str()),
+                message,
             });
-        } else if visited.contains(&id) {
-            item.status = IntegrationStatus::Detected;
-            item.last_success_us = Some(now);
-        } else if sources.dirs(id).iter().any(|dir| dir.is_dir()) {
-            item.status = IntegrationStatus::Detected;
         }
-        inventory.push(item);
+        store.set_inventory(&store.local_machine_id()?, &inventory)?;
+        Ok(totals)
     }
-    for rejected in sources.registry.rejected() {
-        let message = format!("{rejected}: invalid integration definition");
-        if changed.is_none() {
-            eprintln!("warning: {message}");
-        }
-        totals.warnings.push(ParseWarning {
-            line: None,
-            message,
-        });
-    }
-    store.set_inventory(&store.local_machine_id()?, &inventory)?;
-    Ok(totals)
 }
 
 #[cfg(test)]
 fn source_files(sources: &SourcesConfig, changed: Option<&[PathBuf]>) -> Vec<(Tool, PathBuf)> {
-    Discovery::collect(sources, changed).files
+    ScanPlan::collect(sources, changed).files
 }
 
 #[cfg(test)]

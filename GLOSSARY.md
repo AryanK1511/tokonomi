@@ -1,6 +1,6 @@
 # Tokonomi
 
-Tokonomi tracks AI coding activity from tool logs on one or more machines. It connects usage and costs to sessions, projects and optional redacted traces.
+Tokonomi tracks AI coding activity from tool logs on one or more machines. It connects usage and costs to sessions, projects and optional traces.
 
 ## Language
 
@@ -65,7 +65,7 @@ One deduplicated record of tokens consumed by a single model response, identifie
 _Avoid_: Log line, request
 
 **Source Cursor**:
-The saved read position (byte offset, row index, and parser checkpoint) for one tool log file or database.
+The saved position for reading **Usage Events** from one **Tool** log file or database, including the parser checkpoint.
 _Avoid_: Offset, bookmark
 
 **Tokonomi Store**:
@@ -101,7 +101,7 @@ The opaque ID of one continuous byte stream of one traced source; it changes whe
 _Avoid_: File hash, source ID
 
 **Trace Chunk**:
-One immutable, redacted, zstd-compressed piece of a tool's raw session log, made of whole lines and identified by `(machine_id, tool, source_hash, seq)`.
+One immutable, zstd-compressed sequence of whole lines from a **Tool** log or database export, identified by `(machine_id, tool, source_hash, seq)`.
 _Avoid_: Trace blob, log segment
 
 **Trace Archive**:
@@ -165,7 +165,7 @@ The compiled-in collection of provider subscription plans and their monthly pric
 _Avoid_: Plan table, subscription list
 
 **Capture Policy**:
-The local logging rules in **Tokonomi Config** (`capture`) that govern what the **Agent** saves into the local **Tokonomi Store** and **Trace Archive** while offline or unenrolled: traces toggle, **Project** exclusions, redaction settings, and optional trace retention window. Which Tools are captured at all is set per Tool in `sources`.
+The local logging rules in **Tokonomi Config** (`capture`) that govern what the **Agent** saves into the local **Tokonomi Store** and **Trace Archive** while offline or unenrolled: traces toggle, **Project** exclusions and an optional trace retention window. Which Tools are captured at all is set per Tool in `sources`.
 _Avoid_: Local logging config, offline filter
 
 **Sync Policy**:
@@ -173,9 +173,9 @@ The local upload toggles in **Tokonomi Config** (`sync.usage`, `sync.traces`) th
 _Avoid_: Upload toggle, push flags
 
 **Collection Policy**:
-The logging rules resolved by a **Hub** from `hub.logging` defaults and a remote **Machine**'s overrides: traces toggle, enabled tools, **Project** exclusions, and redaction settings.
+The logging rules resolved by a **Hub** from `hub.logging` defaults and a remote **Machine**'s overrides: traces toggle, enabled **Tools** and **Project** exclusions.
 _Avoid_: Sync config, agent filter
 
 **Trace**:
-Redacted session transcript content (prompts, replies, tool calls and outputs) captured locally into the **Trace Archive** and optionally synced to a remote **Hub**.
+Original **Session** transcript content (prompts, replies, tool calls and outputs) captured locally into the **Trace Archive** and optionally synced to a remote **Hub**.
 _Avoid_: Transcript upload, raw log, conversation

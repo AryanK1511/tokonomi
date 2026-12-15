@@ -8,7 +8,7 @@
 
 - `crates/hub` serves the API, embedded dashboard, SSE and audit log. It runs the trace indexer and refreshes the **Price Catalog**. It opens the **Tokonomi Store** through `crates/store`.
 - `crates/agent` handles enrollment, credentials, upload and local collection. `crates/cli` starts the requested services and coordinates shutdown.
-- **`crates/core` (`tokonomi-core`)**: the `tkj_` / `tks_` secret redactor.
+- **`crates/core` (`tokonomi-core`)**: credential filtering for diagnostics.
 - **`web/`**: React SPA consuming the exact Hub JSON and SSE contracts in this spec and `spec/config.md`.
 
 ## Formats
@@ -26,7 +26,7 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 ## Join Tokens (`AUTH`)
 
 - `R-AUTH-1` [golden, proptest]: When a **Join Token** is created via `POST /api/v1/join-tokens` or `tokonomi hub token create`, the **Hub** shall return a fresh **Join Token** in the `tkj_` format with `expires_at_us` equal to the creation time plus `900_000_000` microseconds (15 minutes).
-- `R-AUTH-2` [negative]: The **Hub** shall persist only the SHA-256 digest of each **Join Token** and **Machine Secret** in `TokonomiStore` and shall never write their plaintext to `TokonomiStore` files.
+- `R-AUTH-2` [negative]: The **Hub** shall persist only SHA-256 digests of **Join Tokens** and **Machine Secrets** used for enrollment and authentication. It shall never copy plaintext credentials from these operations into the **Tokonomi Store**.
 - `R-AUTH-3` [golden, negative]: Where a **Join Token** creation request names a `machine_id`, if no **Machine** has that ID, then the **Hub** shall respond `404` without creating a **Join Token**; a revoked **Machine** shall remain a valid target.
 
 ## Enrollment (`AUTH`, `LFT`)
@@ -66,9 +66,9 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 - `R-AUTH-23` [golden]: When the **Agent** sends an ingest, trace chunk, or heartbeat request, the **Agent** shall send `Authorization: Bearer <machine_secret>` from the loaded credentials.
 - `R-AUTH-24` [golden]: When the **Hub** responds `401` to a **Machine Secret** request, the **Agent** shall issue no further Hub requests for the rest of the process and shall return an error instructing the user to re-run `tokonomi agent enroll`.
 
-## Secret Redactor (`AUTH`)
+## Diagnostic credential protection (`AUTH`)
 
-- `R-AUTH-25` [golden, proptest]: The secret redactor shall replace every `tkj_` or `tks_` prefix followed by one or more base64url characters with `[REDACTED]` and leave all other text unchanged.
+- `R-AUTH-25` [golden, proptest]: When filtering diagnostic text, the credential filter shall replace every `tkj_` or `tks_` prefix followed by one or more base64url characters with `[REDACTED]` and leave all other text unchanged. This filter shall never transform **Trace** content.
 
 ## Trace Chunk Route (`HUB`)
 
@@ -78,7 +78,7 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 
 ## Trace Indexer & Live Updates (`HUB`, `LFT`)
 
-- `R-HUB-4` [golden]: While `tokonomi hub serve` is running, the **Hub** shall call `TokonomiStore::index_pending` on a background thread once every `5` seconds, so a stored **Trace Chunk** becomes searchable without a request.
+- `R-HUB-4` [golden]: While `tokonomi hub serve` is running, the **Hub** shall call `TokonomiStore::index_pending` on a background thread every `5` seconds independently of usage ingestion and **Trace** capture, so a stored **Trace Chunk** becomes searchable without a request.
 - `R-LFT-21` [golden]: While `tokonomi hub serve` is running, the **Hub** shall run `index_pending` on startup and every `5` seconds across both **Local Machine** and remote **Machine** `trace_chunks`, and shall check SQLite `PRAGMA data_version` on the same loop, broadcasting an SSE `usage_updated` event whenever another SQLite connection or external process commits new data.
 
 ## Machine telemetry and store queries (`API`)
@@ -144,6 +144,15 @@ For example, a parent uses 100 tokens before the selected hour. During the hour 
 - `R-API-16` [golden, negative]: When `DELETE /api/v1/traces` receives a valid deletion target (`machine_id`, `project`, `(machine_id, session_id)` with optional `tool`, or `older_than_days >= 1`), the **Hub** shall delete only the matching `trace_chunks`, blobs, and FTS5 entries, preserve all `usage_events` and **Sessions** rows, and respond `200` with `deleted_chunks`, `deleted_sessions`, and `usage_events_preserved = true`; if the request specifies no target, an incompatible combination of targets, `session_id` without `machine_id`, or `older_than_days = 0`, then the **Hub** shall respond `400` and delete nothing.
 - `R-API-17` [golden]: When `GET /api/v1/machines` is requested, the **Hub** shall respond `200` with every **Machine** carrying status `"revoked"` when `revoked_at_us` is set, `"online"` when not revoked and `last_seen_at_us` is within `10 minutes` (`600_000_000` microseconds) of the current clock, and `"offline"` otherwise, together with telemetry, last contact, active tools, event count, tokens and API-equivalent value for the selected activity window. Current enrollment and online status remain independent of historical filters.
 
+## Collection progress
+
+- `R-PROG-2` [golden, negative]: When serving `GET /api/v1/progress`, the **Hub** shall return the **Local Machine** and each enrolled **Remote Machine** with `machine_id`, connection status under `R-API-17`, the last progress update time in UTC microseconds (`updated_at_us`), and a breakdown by **Tool**. Before the first report the timestamp shall be null and the breakdown empty.
+- `R-PROG-3` [golden, proptest]: The **Hub** shall report separate `processed` and `total` counts per **Machine** and per **Tool** for usage ingestion and **Trace** capture. Each pass shall count each selected file or database once toward its total and once as processed when its attempt finishes, including unchanged, unavailable or failed sources. Each **Machine** total and processed count shall equal the sum of its **Tool** counts. Counts shall reset independently on the next pass and remain zero for disabled or unsupported work.
+- `R-PROG-4` [golden, negative]: The **Hub** shall report search indexing status for each **Tool** from its own indexer and include usage sync and **Trace** sync statuses only for **Remote Machines**. Each stage shall report `disabled` when turned off or unsupported, `running` during work, `error` after a failed attempt until retry and `idle` otherwise. Progress shall omit speeds, time estimates and upload counts.
+- `R-PROG-5` [golden, negative]: When the embedded collector advances, the **Hub** shall publish counts and their update time as each source finishes without waiting for pass completion or enrollment.
+- `R-PROG-6` [golden, negative]: While a **Remote Machine** is offline, the **Hub** shall retain its last reported counts, sync statuses and update time alongside `offline`. The first progress report after reconnect shall replace the previous report and refresh the timestamp.
+- `R-PROG-7` [golden, negative]: When an authenticated heartbeat supplies progress, the **Hub** shall update only the authenticated **Machine** and stamp the report with the **Hub** receipt time. A heartbeat without progress shall leave the prior report and timestamp unchanged.
+
 ## SSE Stream, Embedded SPA Fallback & Graceful Shutdown (`API`)
 
 - `R-API-18` [golden]: While a client is connected to `GET /api/v1/stream`, the **Hub** shall stream `text/event-stream` Server-Sent Events emitting `usage_updated` when ingest stores events and with `event_count = 0` for the **Local Machine** when active **Rate Cards** change, `machine_heartbeat` when a **Machine** heartbeats, `config_changed` when `PUT /api/v1/config` or a background **Tokonomi Config** reload activates a new **Revision**, and periodic `ping` events.
@@ -157,7 +166,7 @@ For example, a parent uses 100 tokens before the selected hour. During the hour 
 - `R-HUB-6` [golden]: When invoked as `tokonomi hub traces reindex`, the CLI shall run `TokonomiStore::reindex` against the configured database and report the indexed and skipped chunk counts and each warning.
 - `R-HUB-7` [golden, negative]: When invoked as `tokonomi hub traces delete` with exactly one of `--machine <id>`, `--project <project>`, or `--session <machine_id> <tool> <session_id>`, the CLI shall run `TokonomiStore::delete_traces` for that target and report the number of chunks deleted, and if no valid target is given, then the CLI shall return a usage error and delete nothing.
 - `R-HUB-8` [golden, negative]: When invoked as `tokonomi dashboard`, the CLI shall reject it as an unknown subcommand with a non-zero exit status, and `tokonomi --help` shall omit `dashboard`.
-- `R-HUB-9` [golden]: While `tokonomi hub serve` is running without `--no-scan` and where `hub.local_collection` is `true` (or omitted), the **Hub** process shall start local collection after binding its HTTP listener, watching configured `sources` against the active `--db` path and sibling **Trace Archive** under the host **Capture Policy** (reloading valid **Tokonomi Config** changes live under `R-LFT-7`), capturing **Usage Events** and **Trace Chunks**, pruning local trace retention (`R-LFT-19`), and updating **Local Machine** telemetry (`R-LFT-3`), without reading `credentials.json` or sending outbound requests to any remote **Hub**.
+- `R-HUB-9` [golden]: While `tokonomi hub serve` is running without `--no-scan` and where `hub.local_collection` is `true` (or omitted), the **Hub** process shall start local collection after binding its HTTP listener, watching configured `sources` against the active `--db` path and sibling **Trace Archive** under the host **Capture Policy** (reloading valid **Tokonomi Config** changes live under `R-LFT-7`), running concurrent usage ingestion and **Trace** capture in the same **Hub** process under `R-PASS-1` through `R-PASS-4`, pruning local trace retention (`R-LFT-19`), and updating **Local Machine** telemetry (`R-LFT-3`), without reading `credentials.json` or sending outbound requests to any remote **Hub**.
 - `R-HUB-10` [golden]: Where `--no-scan` is passed to `tokonomi hub serve` or `hub.local_collection` is `false` in **Tokonomi Config** at startup, the **Hub** process shall serve HTTP without starting local collection, without scanning local sources, and without updating **Local Machine** `last_seen_at_us`.
 - `R-HUB-11` [golden, negative]: If the **Hub** fails to bind its HTTP listener on startup, then `tokonomi hub serve` shall return an error without starting local collection; while running with local collection active, when `SIGINT` or `SIGTERM` arrives, the **Hub** process shall stop both the HTTP server and local collection and return `Ok(())`.
 - `R-HUB-12` [golden, negative]: If the embedded local collector encounters a startup or runtime watcher failure while `tokonomi hub serve` is running, then the **Hub** process shall write the error to `stderr` and continue serving HTTP requests without terminating.

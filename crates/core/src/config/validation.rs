@@ -1,7 +1,3 @@
-use regex::Regex;
-
-use super::error::ConfigError;
-
 const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 
 pub(super) struct ServerUrl<'a> {
@@ -55,13 +51,4 @@ pub(super) fn parse_server_url(url: &str) -> Result<ServerUrl<'_>, String> {
         ));
     }
     Ok(ServerUrl { https, host, port })
-}
-
-pub(super) fn check_patterns(patterns: &[String]) -> Result<(), ConfigError> {
-    for pattern in patterns {
-        Regex::new(pattern).map_err(|e| {
-            ConfigError::invalid(format!("invalid redaction pattern `{pattern}`: {e}"))
-        })?;
-    }
-    Ok(())
 }

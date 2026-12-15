@@ -18,7 +18,7 @@ use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_store::SourceCursor;
 use tokonomi_store::TokonomiStore;
 
-const POLICY_EXCLUDE_SECRET: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":["github.com/acme/secret","github.com/blocked/*"],"exclude_trace_projects":["github.com/acme/no-traces"],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
+const POLICY_EXCLUDE_SECRET: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":["github.com/acme/secret","github.com/blocked/*"],"exclude_trace_projects":["github.com/acme/no-traces"]}}"#;
 
 struct FixedRng(u64);
 

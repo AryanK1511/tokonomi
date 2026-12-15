@@ -8,7 +8,7 @@ use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_integrations::registry::{TraceFormat, trace_format};
 use tokonomi_store::{StoreError, TokonomiStore};
 
-use super::{ScanStats, scan_files};
+use super::{ScanPlan, ScanStats, scan_files};
 use crate::config::{SourcesConfig, home_dir, resolve_sources};
 use crate::project::{ProjectResolver, SessionProjectTracker};
 use crate::trace_capturer::TraceCapturer;
@@ -23,7 +23,7 @@ pub fn agent_sources(config: &TokonomiConfig) -> SourcesConfig {
 
 /// Attributes each Usage Event and trace source to a Project at capture time, letting
 /// subagent sessions without a cwd inherit their parent session's Project.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Collector {
     resolver: ProjectResolver,
     pub(super) initial_scan: Option<tokonomi_core::scan::InitialScan>,
@@ -46,12 +46,17 @@ impl Collector {
         &mut self,
         store: &TokonomiStore,
         files: &[(Tool, PathBuf)],
+        allowed: &dyn Fn(Tool, &Path) -> bool,
+        reconcile: bool,
     ) -> Result<(), StoreError> {
         let Some(observed) = &mut self.observed else {
             return Ok(());
         };
         for source @ (tool, path) in files {
-            if !matches!(*tool, Tool::Codex | Tool::ClaudeCode) || observed.contains(source) {
+            if !matches!(*tool, Tool::Codex | Tool::ClaudeCode)
+                || observed.contains(source)
+                || !allowed(*tool, path)
+            {
                 continue;
             }
             let meta = extract_jsonl_source_metadata(*tool, path);
@@ -64,17 +69,30 @@ impl Collector {
             }
         }
         if let Some(local) = &self.initial_machine {
-            store.reconcile_local_projects(|path| self.resolver.stored_worktree_origin(path))?;
+            if reconcile {
+                store
+                    .reconcile_local_projects(|path| self.resolver.stored_worktree_origin(path))?;
+            }
             for session in store.list_sessions(Some(local))? {
                 let tracker = self.trackers.entry(session.tool).or_default();
                 tracker.record_parent(&session.session_id, session.parent_session_id.as_deref());
                 if let Some(project) = session.project {
+                    let project = self
+                        .resolver
+                        .stored_worktree_origin(&project)
+                        .unwrap_or(project);
                     tracker.record_session_project(&session.session_id, project);
                 }
             }
             self.initial_machine = None;
         }
         Ok(())
+    }
+
+    pub(super) fn checked(&self, inserted: Option<u64>) {
+        if let Some(scan) = &self.initial_scan {
+            scan.checked(inserted);
+        }
     }
 
     pub fn report_initial_scan(&mut self, scan: tokonomi_core::scan::InitialScan) {
@@ -89,37 +107,24 @@ impl Collector {
         blobs: &dyn ChunkBlobStore,
         policy: &CapturePolicy,
     ) -> Result<ScanStats, StoreError> {
-        let mut unresolved = Vec::new();
-        let stats = scan_files(self, store, sources, changed, &mut |file| {
-            file.collector.attribute_batch(file.events);
-            if !policy.traces || trace_format(file.tool).is_none() {
-                return;
-            }
-            // Children can sort before their parents. Resolve their projects before
-            // applying exclusions or advancing trace cursors.
-            let Some(project) = file.collector.trace_project(file.tool, file.path) else {
-                unresolved.push((file.tool, file.path.to_owned()));
-                return;
-            };
-            capture_trace(
-                file.store,
-                blobs,
-                policy,
-                Some(&project),
-                file.tool,
-                file.path,
-            );
-        });
-        if stats.is_ok() {
-            for (tool, path) in unresolved {
-                let project = self.trace_project(tool, &path);
-                capture_trace(store, blobs, policy, project.as_deref(), tool, &path);
-            }
-        }
-        if let Some(scan) = self.initial_scan.take() {
-            scan.finish(stats.is_ok());
-        }
-        stats
+        let plan = ScanPlan::collect(sources, changed);
+        plan.report_missing(store, sources, policy)?;
+        let traces = plan.clone();
+        let mut db = store.clone();
+        let mut collector = self.clone();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                traces.capture(
+                    &mut collector,
+                    &mut db,
+                    blobs,
+                    policy,
+                    &|_, _, _| true,
+                    &mut |_| {},
+                )
+            });
+            plan.ingest(self, store, sources, &|_, _| true, &mut |_| {})
+        })
     }
 
     pub(super) fn remember_ancestry(&mut self, events: &[UsageEvent]) {
@@ -166,6 +171,7 @@ impl Collector {
         }
         let meta = extract_jsonl_source_metadata(tool, path);
         let session_id = meta.session_id_for(tool, path);
+        tracker.record_parent(&session_id, meta.parent_session_id.as_deref());
         if let Some(project) = tracker.get(&session_id) {
             return Some(project.to_owned());
         }
@@ -189,6 +195,126 @@ pub fn scan_into_store(
     })
 }
 
+impl ScanPlan {
+    pub fn ingest(
+        self,
+        collector: &mut Collector,
+        store: &mut TokonomiStore,
+        sources: &SourcesConfig,
+        allowed: &dyn Fn(Tool, &Path) -> bool,
+        finished: &mut dyn FnMut(Tool),
+    ) -> Result<ScanStats, StoreError> {
+        let result = self.scan(
+            collector,
+            store,
+            sources,
+            &mut |file| file.collector.attribute_batch(file.events),
+            allowed,
+            finished,
+        );
+        if let Some(scan) = collector.initial_scan.take() {
+            scan.finish(result.is_ok());
+        }
+        result
+    }
+
+    pub fn tools(&self) -> impl Iterator<Item = Tool> + '_ {
+        self.files.iter().map(|(tool, _)| *tool)
+    }
+
+    pub fn report_missing(
+        &self,
+        store: &TokonomiStore,
+        sources: &SourcesConfig,
+        policy: &CapturePolicy,
+    ) -> Result<(), StoreError> {
+        if !policy.traces {
+            return Ok(());
+        }
+        // Compare generations before either pass can replace a checkpoint.
+        let paths = if self.partial {
+            self.files
+                .iter()
+                .map(|(_, p)| p.to_string_lossy().into_owned())
+                .collect()
+        } else {
+            store.source_paths()?
+        };
+        for key in paths {
+            let path = Path::new(&key);
+            let Some((tool, _)) = sources.roots().find(|(t, root)| {
+                path.starts_with(root)
+                    && trace_format(*t).is_some()
+                    && policy.tools.contains(t)
+                    && sources.registry.accepts(*t, path)
+            }) else {
+                continue;
+            };
+            let Some(previous) = store.get_source_cursor(&key)? else {
+                continue;
+            };
+            if std::fs::metadata(path).is_ok_and(|m| {
+                m.len() >= previous.byte_offset
+                    && tokonomi_core::fs::file_identity(&m) == previous.file_id
+            }) {
+                continue;
+            }
+            if store.get_trace_cursor(&key)?.is_none_or(|t| {
+                t.file_id != previous.file_id
+                    || t.byte_offset < previous.byte_offset
+                    || t.last_meta_idx < previous.last_row_idx
+            }) {
+                eprintln!("warning: {tool:?} Trace unavailable: source disappeared or rotated");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn capture(
+        self,
+        collector: &mut Collector,
+        store: &mut TokonomiStore,
+        blobs: &dyn ChunkBlobStore,
+        policy: &CapturePolicy,
+        allowed: &dyn Fn(Tool, &Path, Option<&str>) -> bool,
+        finished: &mut dyn FnMut(Tool),
+    ) {
+        let selected = |tool, path: &Path| {
+            policy.allows_trace_capture(tool, None) && allowed(tool, path, None)
+        };
+        if let Err(err) = collector.prepare_projects(store, &self.files, &selected, false) {
+            eprintln!("warning: cannot load projects for trace capture: {err}");
+        }
+        let mut unresolved = Vec::new();
+        // Resolve ancestry independently of usage, including child-first discovery.
+        let mut attempt = |tool, path: &Path, project: Option<String>| {
+            let check = || allowed(tool, path, project.as_deref());
+            if check() {
+                capture_trace(store, blobs, policy, project.as_deref(), tool, path, &check);
+            }
+            finished(tool);
+        };
+        for (tool, path) in self.files {
+            if trace_format(tool).is_none() || !policy.allows_trace_capture(tool, None) {
+                continue;
+            }
+            if !allowed(tool, &path, None) {
+                attempt(tool, &path, None);
+                continue;
+            }
+            let project = collector.trace_project(tool, &path);
+            if project.is_none() {
+                unresolved.push((tool, path));
+                continue;
+            }
+            attempt(tool, &path, project);
+        }
+        for (tool, path) in unresolved {
+            attempt(tool, &path, collector.trace_project(tool, &path));
+        }
+    }
+}
+
 fn capture_trace(
     store: &mut TokonomiStore,
     blobs: &dyn ChunkBlobStore,
@@ -196,11 +322,12 @@ fn capture_trace(
     project: Option<&str>,
     tool: Tool,
     path: &Path,
+    allowed: &dyn Fn() -> bool,
 ) {
     let Some(format) = trace_format(tool) else {
         return;
     };
-    let mut capturer = TraceCapturer::new();
+    let mut capturer = TraceCapturer::guarded(allowed);
     let now = Timestamp::now();
     let result = if format == TraceFormat::AntigravityDb {
         capturer.capture_antigravity_db(store, blobs, policy, path, project, now)
@@ -209,7 +336,7 @@ fn capture_trace(
     };
     if let Err(err) = result {
         eprintln!(
-            "warning: trace capture failed for {}: {err}",
+            "warning: {tool:?} Trace unavailable, capture failed for {}: {err}",
             path.display()
         );
     }

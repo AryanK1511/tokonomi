@@ -29,17 +29,11 @@ export interface UsageMapping {
   api?: true;
 }
 
-export interface HubRedactionOverride {
-  enabled?: boolean;
-  extra_patterns?: string[];
-}
-
 export interface HubLoggingOverride {
   traces?: boolean;
   tools?: ToolId[];
   exclude_projects?: string[];
   exclude_trace_projects?: string[];
-  redaction?: HubRedactionOverride;
 }
 
 export interface HubMachineConfigEntry {
@@ -67,10 +61,6 @@ export interface HubSettings {
     tools?: ToolId[];
     exclude_projects: string[];
     exclude_trace_projects: string[];
-    redaction: {
-      enabled: boolean;
-      extra_patterns: string[];
-    };
   };
   machines: Record<string, HubMachineConfigEntry>;
 }
@@ -119,17 +109,16 @@ function isObject(value: unknown) {
 
 function checkLogging(policy: HubLoggingOverride | undefined, field: string) {
   if (policy === undefined) return;
-  if (!isObject(policy) || (policy.redaction !== undefined && !isObject(policy.redaction)))
-    throw new SyntaxError("Expected an object for " + field + " and its redaction policy");
+  if (!isObject(policy) || "redaction" in policy)
+    throw new SyntaxError("Invalid logging policy for " + field);
   for (const list of [
     policy.tools,
     policy.exclude_projects,
     policy.exclude_trace_projects,
-    policy.redaction?.extra_patterns,
   ]) {
     if (list === undefined || (field !== "capture" && list === null)) continue;
     if (!Array.isArray(list) || list.some((v) => typeof v !== "string"))
-      throw new SyntaxError(field + " tools, exclusions and patterns must be lists of strings");
+      throw new SyntaxError(field + " tools and exclusions must be lists of strings");
   }
 }
 

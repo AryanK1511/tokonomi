@@ -1,6 +1,12 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod collection;
+mod workers;
+use collection::{Capture, Collection, Settings};
+use workers::watch;
 
 use jiff::Timestamp;
 use tokonomi_agent::auth::{
@@ -9,15 +15,14 @@ use tokonomi_agent::auth::{
 };
 use tokonomi_agent::lifecycle::collect_agent_status;
 use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
+use tokonomi_agent::scanner::ScanPlan;
 use tokonomi_agent::service::{ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_agent::syncer::{EventSyncer, SyncOutcome, SystemJitterRng};
-use tokonomi_agent::trace_capturer::TraceCapturer;
 use tokonomi_agent::trace_syncer::TraceSyncer;
-use tokonomi_agent::watcher::{
-    LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
-    WatcherRunReport,
-};
+use tokonomi_agent::watcher::{RescanReason, ShutdownSignal};
+use tokonomi_core::blob::ChunkBlobStore;
 use tokonomi_core::blob::LocalFsBlobStore;
+use tokonomi_core::progress::{CollectionProgress, StageStatus};
 use tokonomi_store::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
@@ -83,16 +88,17 @@ fn load_env(args: &AgentArgs) -> Result<AgentEnv, CliError> {
 
 struct AgentRunContext {
     store: TokonomiStore,
-    blobs: LocalFsBlobStore,
+    blobs: Arc<dyn ChunkBlobStore>,
     config: LiveConfigLoader,
     sources: SourcesConfig,
     client: Option<HubClient>,
     syncer: EventSyncer,
+    last_report: Option<CollectionProgress>,
     trace_syncer: TraceSyncer,
-    capturer: TraceCapturer,
+    collection: Collection,
     collector: Collector,
     hostname: String,
-    sleep: Box<dyn FnMut(Duration)>,
+    sleep: Box<dyn FnMut(Duration) + Send>,
     events_synced: u64,
     chunks_uploaded: u64,
 }
@@ -101,7 +107,7 @@ impl AgentRunContext {
     fn new(
         env: &AgentEnv,
         client: Option<HubClient>,
-        sleep: Box<dyn FnMut(Duration)>,
+        sleep: Box<dyn FnMut(Duration) + Send>,
     ) -> Result<Self, CliError> {
         Self::open(
             &env.db_path,
@@ -117,21 +123,27 @@ impl AgentRunContext {
         config_path: PathBuf,
         sources: Option<SourcesConfig>,
         client: Option<HubClient>,
-        sleep: Box<dyn FnMut(Duration)>,
+        sleep: Box<dyn FnMut(Duration) + Send>,
     ) -> Result<Self, CliError> {
         let store = TokonomiStore::open(db)?;
         let config = LiveConfigLoader::load_for_db(config_path, Some(db.to_owned()))
             .map_err(crate::config::ConfigError::from)?;
         let collector = Collector::new(&store)?;
+        let sources = sources.unwrap_or_else(|| agent_sources(config.active()));
         Ok(Self {
-            blobs: LocalFsBlobStore::new(db.parent().unwrap_or(Path::new("."))),
+            blobs: Arc::new(LocalFsBlobStore::new(db.parent().unwrap_or(Path::new(".")))),
             store,
-            sources: sources.unwrap_or_else(|| agent_sources(config.active())),
+            collection: Collection::new(Settings {
+                sources: sources.clone(),
+                capture: config.active().capture.clone(),
+                sync: config.active().sync,
+            }),
+            sources,
             config,
             client,
             syncer: EventSyncer::new(),
+            last_report: None,
             trace_syncer: TraceSyncer::new(Instant::now()),
-            capturer: TraceCapturer::new(),
             collector,
             hostname: system_hostname(),
             sleep,
@@ -158,6 +170,13 @@ impl AgentRunContext {
             ConfigReloadOutcome::Unchanged | ConfigReloadOutcome::Reloaded { .. } => {}
         }
         self.sources = agent_sources(self.config.active());
+        if let Ok(mut settings) = self.collection.active.write() {
+            *settings = Settings {
+                sources: self.sources.clone(),
+                capture: self.config.active().capture.clone(),
+                sync: self.config.active().sync,
+            };
+        }
         true
     }
 
@@ -170,10 +189,46 @@ impl AgentRunContext {
     }
 
     fn sync_events(&mut self) -> Result<bool, AgentAuthError> {
+        self.contact(false)
+    }
+
+    fn contact(&mut self, progress_only: bool) -> Result<bool, AgentAuthError> {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
             return Ok(false);
         };
-        let config = self.config.active();
+        let config = self.collection.settings();
+        if !progress_only {
+            let queued = self
+                .store
+                .list_local_unsynced_events(tokonomi_agent::syncer::MAX_INGEST_BATCH)
+                .unwrap_or_default();
+            self.collection.start_usage_sync(&queued);
+        }
+        let mut snapshot = self
+            .collection
+            .report
+            .lock()
+            .ok()
+            .map(|report| report.clone())
+            .unwrap_or_default();
+        if let Some(remote) = client.policy() {
+            for (&tool, stage) in &mut snapshot.tools {
+                if !remote.allows_tool(tool) {
+                    stage.usage_sync = Some(StageStatus::Disabled);
+                }
+                if !remote.traces || !remote.allows_tool(tool) {
+                    stage.trace_sync = Some(StageStatus::Disabled);
+                }
+            }
+        }
+        if progress_only
+            && (snapshot.tools.is_empty() || self.last_report.as_ref() == Some(&snapshot))
+        {
+            return Ok(false);
+        }
+        if !snapshot.tools.is_empty() {
+            self.syncer.report_progress(snapshot.clone(), progress_only);
+        }
         let outcome = self.syncer.drain_once(
             &mut self.store,
             client,
@@ -183,6 +238,17 @@ impl AgentRunContext {
             Timestamp::now(),
             &mut SystemJitterRng,
         );
+        let success = matches!(outcome, Ok(SyncOutcome::Synced { .. } | SyncOutcome::Idle));
+        if success {
+            self.last_report = Some(snapshot);
+        }
+        if !progress_only {
+            self.collection.finish_usage_sync(if success {
+                StageStatus::Idle
+            } else {
+                StageStatus::Error
+            });
+        }
         match outcome {
             Ok(SyncOutcome::Synced { events_synced, .. }) => {
                 self.events_synced += events_synced;
@@ -206,10 +272,12 @@ impl AgentRunContext {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
             return Ok(());
         };
-        let config = self.config.active();
+        let config = self.collection.settings();
+        self.trace_syncer
+            .track_progress(self.collection.report.clone());
         match self.trace_syncer.drain_once(
             &mut self.store,
-            &self.blobs,
+            self.blobs.as_ref(),
             client,
             &config.capture,
             &config.sync,
@@ -229,17 +297,20 @@ impl AgentRunContext {
                     return Err(AgentAuthError::ReEnrollRequired);
                 }
             }
-            Err(err) => eprintln!("warning: trace sync failed: {err}"),
+            Err(err) => {
+                eprintln!("warning: trace sync failed: {err}");
+            }
         }
         Ok(())
     }
 
+    #[cfg(test)]
     fn collect(&mut self, changed: Option<&[PathBuf]>) -> Result<ScanStats, CliError> {
         Ok(self.collector.scan_and_capture(
             &mut self.store,
             &self.sources,
             changed,
-            &self.blobs,
+            self.blobs.as_ref(),
             &self.config.active().capture,
         )?)
     }
@@ -257,17 +328,30 @@ impl AgentRunContext {
         }
     }
 
-    fn sweep_retention(&mut self) {
-        if let Err(err) = self.capturer.sweep_retention(
-            &mut self.store,
-            &self.blobs,
-            &self.config.active().capture,
-            Timestamp::now(),
-        ) {
-            eprintln!("warning: trace retention sweep failed: {err}");
-        }
+    fn plan(&self, reason: &RescanReason) -> Result<ScanPlan, CliError> {
+        let changed = match reason {
+            RescanReason::FsEvents(paths) => Some(paths.as_slice()),
+            _ => None,
+        };
+        let plan = ScanPlan::collect(&self.sources, changed);
+        plan.report_missing(&self.store, &self.sources, &self.config.active().capture)?;
+        Ok(plan)
     }
 
+    fn ingest(&mut self, plan: ScanPlan) -> Result<ScanStats, CliError> {
+        let active = &self.collection;
+        let stats = plan.ingest(
+            &mut self.collector,
+            &mut self.store,
+            &active.settings().sources,
+            &|tool, path| active.active.read().is_ok_and(|s| s.includes(tool, path)),
+            &mut |tool| active.finished(tool, false),
+        )?;
+        self.record_local_activity();
+        Ok(stats)
+    }
+
+    #[cfg(test)]
     fn handle_watch_event(&mut self, reason: RescanReason) -> bool {
         let refreshed = self.reload_config(&reason);
         let pass = if refreshed && matches!(reason, RescanReason::FsEvents(_)) {
@@ -282,14 +366,17 @@ impl AgentRunContext {
     }
 
     fn handle_reason(&mut self, reason: &RescanReason) -> Result<u64, CliError> {
-        let changed = match reason {
-            RescanReason::FsEvents(paths) => Some(paths.as_slice()),
-            _ => None,
-        };
-        let stats = self.collect(changed)?;
-        self.record_local_activity();
-        self.sweep_retention();
-        if self.sync_events()? {
+        let plan = self.plan(reason)?;
+        self.collection.begin(&plan, true);
+        self.collection.begin(&plan, false);
+        let mut capture = Capture::new(self);
+        let traces = plan.clone();
+        let (stats, ready) = std::thread::scope(|scope| -> Result<_, CliError> {
+            scope.spawn(move || capture.run(traces));
+            let stats = self.ingest(plan)?;
+            Ok((stats, self.sync_events()?))
+        })?;
+        if ready {
             self.sync_traces(matches!(reason, RescanReason::Startup))?;
         }
         Ok(stats.events_upserted)
@@ -297,6 +384,30 @@ impl AgentRunContext {
 }
 
 fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<String, CliError> {
+    run_collector(args, transport, None, None)
+}
+
+pub fn run_agent_with_archive(
+    args: &[String],
+    transport: TransportFactory<'_>,
+    shutdown: ShutdownSignal,
+    archive: Arc<dyn ChunkBlobStore>,
+) -> Result<String, CliError> {
+    let Some((command, rest)) = args.split_first() else {
+        return Err(CliError::Args("expected agent run".into()));
+    };
+    if command != "run" {
+        return Err(CliError::Args("expected agent run".into()));
+    }
+    run_collector(rest, transport, Some(shutdown), Some(archive))
+}
+
+fn run_collector(
+    args: &[String],
+    transport: TransportFactory<'_>,
+    shutdown: Option<ShutdownSignal>,
+    archive: Option<Arc<dyn ChunkBlobStore>>,
+) -> Result<String, CliError> {
     let a = parse_agent_args(
         "run",
         args,
@@ -320,9 +431,13 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
     let plan = plan_watch_directories(&env.sources);
     let mut ctx = AgentRunContext::new(&env, client, Box::new(std::thread::sleep))?;
 
+    if let Some(blobs) = archive {
+        ctx.blobs = blobs;
+    }
     if a.once {
         ctx.reload_config(&RescanReason::Startup);
         let scanned = ctx.handle_reason(&RescanReason::Startup)?;
+        ctx.contact(true)?;
         return Ok(format!(
             "Scanned {scanned} events; synced {} events; uploaded {} trace chunks; watching {} directories ({} missing)\n",
             ctx.events_synced,
@@ -332,11 +447,28 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
         ));
     }
 
-    let shutdown = ShutdownSignal::new();
-    shutdown
-        .register_os_signals()
-        .map_err(|e| CliError::Args(e.to_string()))?;
-    let report = watch(ctx, &shutdown)?;
+    let shutdown = if let Some(stop) = shutdown {
+        stop
+    } else {
+        let shutdown = ShutdownSignal::new();
+        shutdown
+            .register_os_signals()
+            .map_err(|e| CliError::Args(e.to_string()))?;
+        shutdown
+    };
+    if let Some(client) = &mut ctx.client {
+        let active = ctx.collection.active.clone();
+        client.follow_settings(move |remote| {
+            let current = active.read().unwrap_or_else(|e| e.into_inner());
+            tokonomi_core::config::resolve_effective_sync_filter(
+                &current.capture,
+                &current.sync,
+                remote,
+            )
+        });
+    }
+    let upload = ctx.client.as_ref().map(|client| client.fork(transport()));
+    let report = watch(ctx, &shutdown, upload)?;
     Ok(format!(
         "Agent stopped after {} startup, {} periodic, {} wake, {} fs scans\n",
         report.startup_scans,
@@ -347,37 +479,20 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
 }
 
 #[cfg(feature = "hub")]
-pub(super) fn collect_local(
+pub fn collect_local_with_archive(
     config: PathBuf,
     db: PathBuf,
     shutdown: ShutdownSignal,
-    scan: tokonomi_core::scan::InitialScan,
+    archive: Arc<dyn ChunkBlobStore>,
+    hub: tokonomi_hub::HubState,
 ) -> Result<(), CliError> {
     let mut ctx = AgentRunContext::open(&db, config, None, None, Box::new(std::thread::sleep))?;
-    ctx.collector.report_initial_scan(scan);
+    ctx.blobs = archive;
+    ctx.collector.report_initial_scan(hub.initial_scan.clone());
+    ctx.collection.hub = Some(hub);
     ctx.record_local_activity();
-    watch(ctx, &shutdown)?;
+    watch(ctx, &shutdown, None)?;
     Ok(())
-}
-
-fn watch(
-    mut ctx: AgentRunContext,
-    shutdown: &ShutdownSignal,
-) -> Result<WatcherRunReport, CliError> {
-    let backend = NotifyWatchBackend::new().map_err(|e| CliError::Args(e.to_string()))?;
-    let mut watcher = LiveWatcher::new(
-        backend,
-        SystemWatcherClock,
-        ctx.sources.clone(),
-        ctx.watcher_config(),
-        Duration::from_millis(50),
-    );
-    watcher
-        .run_with_reload(shutdown, |reason| {
-            let refreshed = ctx.handle_watch_event(reason);
-            refreshed.then(|| (ctx.sources.clone(), ctx.watcher_config()))
-        })
-        .map_err(|e| CliError::Args(e.to_string()))
 }
 
 fn run_agent_status(args: &[String]) -> Result<String, CliError> {
@@ -594,7 +709,7 @@ mod tests {
             }
             Ok(HubResponse {
                 status: 200,
-                body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#.to_owned(),
+                body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[]}}"#.to_owned(),
             })
         }
 
@@ -1019,7 +1134,7 @@ mod tests {
             fn post(&self, _u: &str, _b: Option<&str>, _j: &str) -> Result<HubResponse, String> {
                 Ok(HubResponse {
                     status: 200,
-                    body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":["/blocked/codex","/blocked/ag"],"redaction":{"enabled":true,"extra_patterns":[]}}}"#.to_owned(),
+                    body: r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":["/blocked/codex","/blocked/ag"]}}"#.to_owned(),
                 })
             }
             fn post_bytes(

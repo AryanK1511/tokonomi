@@ -44,6 +44,7 @@ impl HubState {
     pub fn spawn_trace_indexer(&self, interval: Duration) {
         let store: Weak<HubStore> = Arc::downgrade(&self.store);
         let blobs = Arc::clone(&self.blobs);
+        let progress = Arc::clone(&self.progress);
         let clock = Arc::clone(&self.clock);
         let events = self.events.clone();
         let data_version = Arc::clone(&self.data_version);
@@ -51,7 +52,11 @@ impl HubState {
         std::thread::spawn(move || {
             while let Some(store) = store.upgrade() {
                 let indexed = store
-                    .index_pending(blobs.as_ref(), clock.now_us())
+                    .index_pending_with(blobs.as_ref(), clock.now_us(), |id, tool, status| {
+                        if let Ok(mut p) = progress.lock() {
+                            p.indexing.insert((id.to_owned(), tool), status);
+                        }
+                    })
                     .is_ok_and(|report| report.indexed > 0);
                 // SQLite's data_version only changes for writes on other connections.
                 let external = poll_data_version(&store, &data_version).unwrap_or(false);
