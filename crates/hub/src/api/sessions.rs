@@ -122,6 +122,8 @@ struct TranscriptMatchDto {
 #[derive(Serialize, TS)]
 #[ts(rename = "SessionContribution")]
 struct SessionContributionDto {
+    event_count: u64,
+    unpriced_events: u64,
     session_id: String,
     parent_session_id: Option<String>,
     #[ts(type = "number | bigint")]
@@ -195,6 +197,8 @@ fn contributions(
         .into_iter()
         .zip(prices.into_values())
         .map(|((session_id, events), price)| SessionContributionDto {
+            event_count: u64::try_from(events.len()).unwrap_or(u64::MAX),
+            unpriced_events: price.unpriced_events,
             session_id: session_id.to_owned(),
             parent_session_id: events.iter().find_map(|e| e.parent_session_id.clone()),
             total_tokens: events
