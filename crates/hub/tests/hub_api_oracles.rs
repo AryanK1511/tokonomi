@@ -1327,7 +1327,7 @@ async fn attribution_keys_shares_day_order_and_all_machine_filter_are_exact() ->
     let hub = ApiHarness::new(None)?;
     hub.state
         .set_price_catalog(fixed_catalog("test-model", 10_000_000, 0));
-    let (_, s1) = hub.enroll_with_meta("host-a", None, None, None).await?;
+    let (machine, s1) = hub.enroll_with_meta("host-a", None, None, None).await?;
     let evs = json!([
         event_json(
             Tool::ClaudeCode,
@@ -1385,7 +1385,7 @@ async fn attribution_keys_shares_day_order_and_all_machine_filter_are_exact() ->
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["key"], json!("unattributed"));
     assert_eq!(rows[0]["share_bps"].as_u64(), Some(7_500));
-    assert_eq!(rows[1]["key"], json!("/work/alpha"));
+    assert_eq!(rows[1]["key"], json!(format!("local:{machine}:/work/alpha")));
     assert_eq!(rows[1]["label"], json!("work/alpha"));
     assert_eq!(rows[1]["share_bps"].as_u64(), Some(2_500));
 
