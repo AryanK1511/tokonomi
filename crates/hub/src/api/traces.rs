@@ -160,17 +160,18 @@ pub(crate) async fn delete_traces_route(
     State(state): State<HubState>,
     body: axum::body::Bytes,
 ) -> Response {
+    const TARGETS: &str = "Send a JSON body with exactly one target: machine_id, project, machine_id and session_id (optional tool), or older_than_days >= 1.";
     // A null selector must not be treated as an omitted, less restrictive selector.
     let fields = match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) {
         Ok(fields) if fields.values().any(serde_json::Value::is_null) => {
             return bad_request("null deletion selector");
         }
         Ok(fields) => fields,
-        Err(err) => return bad_request(err.to_string()),
+        Err(_) => return bad_request(TARGETS),
     };
     let req: DeleteTracesRequest = match serde_json::from_value(fields.into()) {
         Ok(r) => r,
-        Err(err) => return bad_request(err.to_string()),
+        Err(_) => return bad_request(TARGETS),
     };
 
     if [&req.machine_id, &req.session_id, &req.project, &req.tool]
@@ -211,11 +212,7 @@ pub(crate) async fn delete_traces_route(
                 before_us: state.clock.now_us().saturating_sub(age),
             }
         }
-        _ => {
-            return bad_request(
-                "specify a session and machine, machine alone, project, or positive older_than_days",
-            );
-        }
+        _ => return bad_request(TARGETS),
     };
 
     match state.delete_traces(&target) {

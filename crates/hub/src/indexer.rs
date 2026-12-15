@@ -176,6 +176,41 @@ mod tests {
         Ok(())
     }
 
+    // Covers: R-API-16
+    #[tokio::test]
+    async fn invalid_trace_deletion_explains_targets_and_keeps_chunks() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let state = pending_chunks(&dir.path().join("hub.sqlite"))?;
+        let chunks = state.store.list_trace_chunks(None)?;
+        for (query, body) in [
+            ("", ""),
+            ("?older_than_days=0", ""),
+            ("?machine_id=m_remote", ""),
+            ("", r#"{"older_than_days":0}"#),
+            ("", r#"{"older_than_days":"one"}"#),
+        ] {
+            let request =
+                Request::delete(format!("/api/v1/traces{query}")).body(Body::from(body))?;
+            let response = router(state.clone()).oneshot(request).await?;
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            let json: serde_json::Value =
+                serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+            let error = json["error"].as_str().ok_or("missing error")?;
+            for term in [
+                "JSON body",
+                "machine_id",
+                "project",
+                "session_id",
+                "optional tool",
+                "older_than_days >= 1",
+            ] {
+                assert!(error.contains(term), "{error}");
+            }
+            assert_eq!(state.store.list_trace_chunks(None)?, chunks);
+        }
+        Ok(())
+    }
+
     // Covers: R-API-16, R-API-18, R-VIEW-17
     #[tokio::test]
     async fn deleting_searchable_chunks_refreshes_other_clients_only_when_removed() -> TestResult {

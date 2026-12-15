@@ -235,6 +235,10 @@ pub fn render_hub_systemd_unit(spec: &HubServiceSpec) -> String {
 }
 
 pub trait ServiceInstaller: Send + Sync {
+    fn user_without_linger(&self) -> Option<String> {
+        None
+    }
+
     fn install(
         &self,
         platform: ServicePlatform,
@@ -331,7 +335,24 @@ impl OsServiceInstaller {
     }
 }
 
+fn user_without_linger(id: &str, loginctl: &str) -> Option<String> {
+    let identity = Command::new(id).arg("-un").output().ok()?;
+    let user = std::str::from_utf8(&identity.stdout).ok()?.trim();
+    if !identity.status.success() || user.is_empty() {
+        return None;
+    }
+    let result = Command::new(loginctl)
+        .args(["show-user", user, "-p", "Linger"])
+        .output()
+        .ok()?;
+    (result.status.success() && result.stdout.trim_ascii() == b"Linger=no").then(|| user.to_owned())
+}
+
 impl ServiceInstaller for OsServiceInstaller {
+    fn user_without_linger(&self) -> Option<String> {
+        user_without_linger(&self.id_bin, "loginctl")
+    }
+
     fn install(
         &self,
         platform: ServicePlatform,
@@ -426,6 +447,34 @@ mod tests {
             AgentOnlyInstaller.install_hub(ServicePlatform::MacOsLaunchd, &minimal_hub),
             Err(ServiceError::UnsupportedPlatform)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linger_check_only_reports_a_confirmed_no() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir()?;
+        let id = dir.path().join("id");
+        let loginctl = dir.path().join("loginctl");
+        fs::write(&id, "#!/bin/sh\n[ \"$1\" = -un ] && echo alice\n")?;
+        fs::set_permissions(&id, fs::Permissions::from_mode(0o755))?;
+        let check = || user_without_linger(&id.to_string_lossy(), &loginctl.to_string_lossy());
+        assert_eq!(check(), None);
+        for (output, expected) in [
+            ("echo Linger=no", Some("alice")),
+            ("echo Linger=yes", None),
+            ("echo Linger=no; exit 1", None),
+        ] {
+            fs::write(
+                &loginctl,
+                format!(
+                    "#!/bin/sh\n[ \"$*\" = 'show-user alice -p Linger' ] || exit 1\n{output}\n"
+                ),
+            )?;
+            fs::set_permissions(&loginctl, fs::Permissions::from_mode(0o755))?;
+            assert_eq!(check().as_deref(), expected);
+        }
+        Ok(())
     }
 
     #[cfg(unix)]
