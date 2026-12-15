@@ -44,10 +44,14 @@
 .plot-interaction button {
   position: absolute; top: 0; bottom: 0; min-width: 1px; border: 1px solid transparent;
 }
-.plot-interaction button:hover, .plot-interaction button[aria-pressed="true"] {
+.plot-interaction .chart-cursor { inset: 0; }
+.bar-marker, .zoom-band { position: absolute; inset-block: 0; pointer-events: none; min-width: 2px; }
+.bar-marker { background: var(--text-secondary); }
+.zoom-band { background: color-mix(in srgb, var(--accent) 14%, transparent); border-inline: 1px solid var(--accent); }
+.plot-interaction button:not(.chart-cursor):hover, .plot-interaction button:not(.chart-cursor)[aria-pressed="true"] {
   background: color-mix(in srgb, var(--text-primary) 7%, transparent);
 }
-.plot-interaction button[aria-pressed="true"] {
+.bar-marker.selected, .plot-interaction button:not(.chart-cursor)[aria-pressed="true"] {
   border-bottom: 3px solid var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }

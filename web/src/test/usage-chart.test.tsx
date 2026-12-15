@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { renderAppAt } from "./render-app";
@@ -82,4 +82,43 @@ it("uses the actual month interval after freezing an all-time report with a shor
     .find((url) => url.pathname === "/api/v1/sessions");
   expect(selected?.searchParams.get("interval")).toBe("month");
   expect(selected?.searchParams.get("since_us")).toBe(String(report.since_us));
+});
+
+// Covers: R-VIEW-9 R-TIME-6 R-DRILL-3
+it("navigates dense timelines by keyboard and selects the exact minute", async () => {
+  const report = hub.getOverview();
+  const start = report.burn_series[0].start_us;
+  const minute = 60_000_000;
+  const burn_series = Array.from({ length: 1000 }, (_, index) => ({
+    ...report.burn_series[0],
+    start_us: start + index * minute,
+    end_us: start + (index + 1) * minute,
+    total_tokens: index + 1,
+    by_tool_tokens: { codex: index + 1 },
+  }));
+  vi.spyOn(hub, "getOverview").mockReturnValue({
+    ...report,
+    burn_series,
+    since_us: start,
+    until_us: start + 1000 * minute,
+    interval: "minute",
+  });
+  const requests = vi.fn(hubFetchMock);
+  vi.stubGlobal("fetch", requests);
+  const user = userEvent.setup();
+  renderAppAt("/?interval=minute");
+  const controls = await screen.findAllByRole("button", { name: /Show sessions for/ });
+  expect(controls).toHaveLength(1);
+  const cursor = controls[0];
+  act(() => cursor.focus());
+  await user.keyboard("{End}");
+  expect(cursor).toHaveAccessibleName(/1,000 tokens/);
+  await user.keyboard("{Home}{ArrowRight}");
+  expect(cursor).toHaveAccessibleName(/2 tokens/);
+  await user.keyboard("{End}{ArrowLeft}{Enter}");
+  await screen.findByRole("table", { name: "Sessions" });
+  const request = requests.mock.calls
+    .map(([url]) => new URL(String(url), "http://hub.test"))
+    .find((url) => url.pathname === "/api/v1/sessions");
+  expect(request?.searchParams.get("bucket_start_us")).toBe(String(burn_series[998].start_us));
 });

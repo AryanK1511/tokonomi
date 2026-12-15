@@ -135,12 +135,25 @@ function chartOptions(
   };
 }
 
+// Buckets have unequal widths and there can be long gaps without activity.
+function nearestPoint(points: BurnPoint[], us: number) {
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (us < (points[mid].end_us + points[mid + 1].start_us) / 2) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }: Props) {
   const catalog = useCatalog();
   const dark = useTheme().theme === "dark";
   const [expanded, setExpanded] = useState(false);
   const [hover, setHover] = useState<number>();
-  const drag = useRef<number>(undefined);
+  const [drag, setDrag] = useState<number>();
+  const zoomed = useRef(false);
   const points = report.burn_series;
   const start = report.since_us ?? points[0].start_us;
   const percent = (us: number) => ((us - start) / (report.until_us - start)) * 100;
@@ -161,6 +174,18 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
       ? format(point.total_tokens)
       : formatApiValue(point.total_nanodollars, point.unpriced_events, point.event_count);
   const active = hover === undefined ? undefined : points[hover];
+  // Use one movable target for subpixel bars instead of thousands of tab stops.
+  const dense = points.length > 180;
+  const cursor = active && hover != null ? hover : selected ? points.indexOf(selected) : 0;
+  const targets = dense ? [cursor] : points.map((_, index) => index);
+  const spanStyle = (first: BurnPoint, last = first) => ({
+    left: percent(first.start_us) + "%",
+    width: percent(last.end_us) - percent(first.start_us) + "%",
+  });
+  const resetPointer = () => {
+    setDrag(undefined);
+    setHover(undefined);
+  };
 
   return (
     <>
@@ -186,7 +211,9 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
             </li>
           )}
         </ul>
-        <p className="caption">Select a bar for sessions · Drag to zoom</p>
+        <p className="caption">
+          Select a bar for sessions · Drag to zoom{dense && " · Arrow keys to step"}
+        </p>
       </div>
       {series.length === 0 && (
         <p role="status">
@@ -210,47 +237,89 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
         <div
           className="plot-interaction"
           style={grid}
-          onPointerLeave={() => {
-            drag.current = undefined;
-            setHover(undefined);
-          }}
-          onPointerCancel={() => {
-            drag.current = undefined;
-            setHover(undefined);
-          }}
+          onPointerLeave={resetPointer}
+          onPointerCancel={resetPointer}
         >
-          {points.map((point, i) => {
-            const left = percent(point.start_us);
-            const end = percent(point.end_us);
+          {dense && selected && (
+            <span className="bar-marker selected" style={spanStyle(selected)} />
+          )}
+          {dense && active && <span className="bar-marker" style={spanStyle(active)} />}
+          {drag != null && points[drag] && active && drag !== hover && (
+            <span
+              className="zoom-band"
+              style={spanStyle(points[Math.min(drag, cursor)], points[Math.max(drag, cursor)])}
+            />
+          )}
+          {targets.map((i) => {
+            const point = points[i];
+            function target(event: { currentTarget: HTMLButtonElement; clientX: number }) {
+              if (!dense) return i;
+              const { left, width } = event.currentTarget.getBoundingClientRect();
+              const perPixel = (report.until_us - start) / width;
+              const us = start + (event.clientX - left) * perPixel;
+              const index = nearestPoint(points, us);
+              const { start_us, end_us } = points[index];
+              if (us < start_us - perPixel || us > end_us + perPixel) return undefined;
+              return index;
+            }
             return (
               <button
                 type="button"
-                key={point.start_us}
-                style={{ left: left + "%", width: end - left + "%" }}
+                key={dense ? "cursor" : point.start_us}
+                className={dense ? "chart-cursor" : undefined}
+                style={dense ? undefined : spanStyle(point)}
                 aria-label={"Show sessions for " + title(point) + " · " + total(point)}
                 aria-pressed={point.start_us === selected?.start_us}
+                aria-description={
+                  dense ? "Use arrow keys, Home or End to move between bars." : undefined
+                }
+                onKeyDown={(event) => {
+                  if (!dense) return;
+                  switch (event.key) {
+                    case "Home":
+                      setHover(0);
+                      break;
+                    case "End":
+                      setHover(points.length - 1);
+                      break;
+                    case "ArrowLeft":
+                      setHover(Math.max(0, i - 1));
+                      break;
+                    case "ArrowRight":
+                      setHover(Math.min(points.length - 1, i + 1));
+                      break;
+                    default:
+                      return;
+                  }
+                  event.preventDefault();
+                }}
                 onFocus={() => setHover(i)}
                 onBlur={() => setHover(undefined)}
-                onPointerEnter={() => setHover(i)}
+                onPointerEnter={(event) => setHover(target(event))}
+                onPointerMove={dense ? (event) => setHover(target(event)) : undefined}
                 onPointerLeave={() => setHover(undefined)}
                 onPointerDown={(event) => {
-                  if (event.button === 0 || event.button == null) drag.current = i;
+                  zoomed.current = false;
+                  if (event.button === 0 || event.button == null) setDrag(target(event));
                   if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
                     event.currentTarget.releasePointerCapture(event.pointerId);
                   }
                 }}
-                onPointerUp={() => {
-                  const from = drag.current;
-                  drag.current = undefined;
-                  if (from != null && from !== i)
-                    onZoom({
-                      start_us: points[Math.min(from, i)].start_us,
-                      end_us: points[Math.max(from, i)].end_us,
-                    });
+                onPointerUp={(event) => {
+                  const end = target(event);
+                  setDrag(undefined);
+                  if (end == null || drag == null || !points[drag] || drag === end) return;
+                  zoomed.current = true;
+                  onZoom({
+                    start_us: points[Math.min(drag, end)].start_us,
+                    end_us: points[Math.max(drag, end)].end_us,
+                  });
                 }}
-                onClick={() => {
+                onClick={(event) => {
+                  if (event.detail && zoomed.current) return;
                   setHover(undefined);
-                  onSelect(point);
+                  const index = event.detail ? target(event) : i;
+                  if (index != null) onSelect(points[index]);
                 }}
               />
             );
