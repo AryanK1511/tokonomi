@@ -175,3 +175,79 @@ it("keeps the exact spike, measure, filters and contribution distinct from all-t
   await user.click(back);
   expect(screen.getByText("62.5%")).toBeInTheDocument();
 });
+
+// Covers: R-VIEW-5 R-VIEW-9 R-VIEW-14 R-STYLE-3
+it("keeps missing child prices distinct from the group and preserves large exact totals", async () => {
+  const child = withChild();
+  child.unpriced_events = child.event_count;
+  child.cost_nanodollars = 0;
+  const group = hubFixture.sessions[0];
+  group.cost_nanodollars = 18_446_744_073_705_000_000n;
+  group.unpriced_events = 1;
+  const user = open("/?measure=cost");
+  expect(screen.getByText("$18,446,744,073.71 (partial)")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /subagents/i }));
+  const contributions = screen.getByRole("list", { name: "Contributing sessions" });
+  expect(within(contributions).getByText("Unavailable")).toBeVisible();
+  expect(within(contributions).queryByText("$0.00")).toBeNull();
+  await user.click(within(contributions).getByRole("link", { name: child.session_id }));
+  const row = await screen.findByRole("row", { name: /selected range/i });
+  expect(row).toHaveTextContent("Missing rates");
+  expect(row).toHaveTextContent("Unavailable");
+});
+
+// Covers: R-VIEW-5 R-VIEW-14 R-NAV-4
+it("separates a reported zero from a missing charge and retries only the failed transcript", async () => {
+  const s = hubFixture.sessions[1];
+  let fail = true;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (fail && String(input).includes("/traces/sessions/")) {
+      fail = false;
+      return new Response(null, { status: 503 });
+    }
+    return hubFetchMock(input, init);
+  });
+  const user = open(`/sessions/${s.machine_id}/${s.session_id}?session_tool=${s.tool}`);
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  const timeline = screen.getByRole("region", { name: "Activity timeline" });
+  const [first, second] = within(timeline).getAllByRole("listitem");
+  await user.click(first.querySelector("summary")!);
+  expect(first).toHaveTextContent("Actual spend$0.00");
+  expect(first).not.toHaveTextContent("Estimated API spend");
+  await user.click(second.querySelector("summary")!);
+  expect(second).toHaveTextContent("Actual spendUnavailable");
+  expect(second).toHaveTextContent("Estimated API spend$");
+  await user.click(retry);
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/traces/sessions/"))).toHaveLength(2);
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/v1/sessions/"))).toHaveLength(1);
+});
+
+// Covers: R-VIEW-15 R-VIEW-16 R-NAV-3
+it("focuses the exact hit in long tool output and allows reading outside the initial window", async () => {
+  const child = withChild();
+  const key = `${child.machine_id}::${child.tool}::${child.session_id}`;
+  hubFixture.transcripts[key] = Array.from({ length: 80 }, (_, i) => ({
+    role: "tool_result",
+    turn_index: i,
+    timestamp: null,
+    content: i === 53 ? "tool output\n".repeat(200) + "needle" : `context ${i}`,
+  }));
+  const scrolled: Element[] = [];
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this); };
+  try {
+    const user = open(`/sessions/${child.machine_id}/${child.session_id}?session_tool=${child.tool}&q=needle&turn=53`);
+    const match = await screen.findByText("needle", { selector: "mark" });
+    expect(scrolled).toContain(match);
+    expect(match.closest("li")).toHaveFocus();
+    expect(screen.getByText("context 52")).toBeVisible();
+    expect(screen.queryByText("context 79")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show later turns" }));
+    expect(screen.getByText("context 79")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Show earlier turns" }));
+    expect(screen.getByText("context 20")).toBeVisible();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scroll;
+  }
+});
