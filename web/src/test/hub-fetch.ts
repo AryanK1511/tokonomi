@@ -65,12 +65,8 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
     "GET",
     /^\/api\/v1\/sessions$/,
     (_, q) => {
-      const sessions = f.getSessions({
-        tool: opt(q, "tool"),
-        machine_id: opt(q, "machine_id"),
-        q: opt(q, "q"),
-      });
-      return json({ sessions, total: sessions.length });
+      const sessions = f.getSessions(q);
+      return json({ sessions, total: sessions.length, matches_truncated: f.matchesTruncated });
     },
   ],
   [
