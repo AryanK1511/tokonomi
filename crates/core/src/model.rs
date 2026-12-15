@@ -84,14 +84,17 @@ impl Tool {
     }
 }
 
+pub(crate) fn valid_integration_id(s: &str) -> bool {
+    s.len() <= 64
+        && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 impl FromStr for Tool {
     type Err = ParseToolError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.len() <= 64
-            && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        {
+        if valid_integration_id(s) {
             Ok(Self::from_bytes(s.as_bytes()))
         } else {
             Err(ParseToolError(s.to_string()))

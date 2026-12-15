@@ -1,53 +1,107 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::model::Tool;
+use crate::model::{Tool, valid_integration_id};
 
 use super::catalog::catalog_price;
 use super::error::ConfigError;
 
 const NANOS_PER_USD: u64 = 1_000_000_000;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscriptionPeriod {
+    #[default]
+    Monthly,
+    Annual,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(try_from = "RawSubscription")]
+#[serde(deny_unknown_fields)]
 pub struct Subscription {
+    pub id: String,
     pub provider: String,
     pub plan: String,
-    pub custom_monthly_nanodollars: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawSubscription {
-    provider: String,
-    plan: String,
     #[serde(default)]
-    custom_monthly_usd: Option<Box<RawValue>>,
+    pub period: SubscriptionPeriod,
+    #[serde(default, rename = "price_usd", deserialize_with = "parse_price")]
+    pub price_nanodollars: Option<u64>,
+    #[serde(default = "included_by_default")]
+    pub include_in_roi: bool,
 }
 
-impl TryFrom<RawSubscription> for Subscription {
-    type Error = String;
+fn included_by_default() -> bool {
+    true
+}
 
-    fn try_from(raw: RawSubscription) -> Result<Self, String> {
-        let custom_monthly_nanodollars = raw
-            .custom_monthly_usd
-            .map(|v| parse_usd_nanodollars(v.get()).map_err(|e| e.message))
-            .transpose()?;
-        if custom_monthly_nanodollars.is_none() && catalog_price(&raw.provider, &raw.plan).is_none()
-        {
-            return Err(format!(
-                "unknown plan `{}/{}`; set custom_monthly_usd for plans outside the Plan Catalog",
-                raw.provider, raw.plan
-            ));
+fn parse_price<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u64>, D::Error> {
+    let raw = Box::<RawValue>::deserialize(de)?;
+    parse_usd_nanodollars(raw.get())
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageMapping {
+    pub tool: Option<Tool>,
+    pub provider: Option<String>,
+    pub machine_id: Option<String>,
+    pub subscription_id: Option<String>,
+    pub api: Option<bool>,
+}
+
+pub(super) fn validate_subscriptions(
+    plans: &[Subscription],
+    mappings: &[UsageMapping],
+) -> Result<(), ConfigError> {
+    let mut ids = BTreeSet::new();
+    for plan in plans {
+        if !valid_integration_id(&plan.id) || !ids.insert(plan.id.as_str()) {
+            return Err(ConfigError::invalid(format!(
+                "invalid or duplicate subscriptions id: {}",
+                plan.id
+            )));
         }
-        Ok(Self {
-            provider: raw.provider,
-            plan: raw.plan,
-            custom_monthly_nanodollars,
-        })
+        if plan.provider.trim().is_empty() || plan.plan.trim().is_empty() {
+            return Err(ConfigError::invalid(format!(
+                "subscription {} requires a provider and plan",
+                plan.id
+            )));
+        }
+        if plan.price_nanodollars.is_none()
+            && (plan.period == SubscriptionPeriod::Annual
+                || catalog_price(&plan.provider, &plan.plan).is_none())
+        {
+            return Err(ConfigError::invalid(format!(
+                "subscription {} ({}/{}) requires price_usd",
+                plan.id, plan.provider, plan.plan
+            )));
+        }
     }
+    for (i, rule) in mappings.iter().enumerate() {
+        let empty = |s: &String| s.trim().is_empty();
+        if (rule.tool.is_none() && rule.machine_id.is_none() && rule.provider.is_none())
+            || rule.machine_id.as_ref().is_some_and(empty)
+            || rule.provider.as_ref().is_some_and(empty)
+        {
+            return Err(ConfigError::invalid(format!(
+                "usage_mappings[{i}] requires nonblank selectors"
+            )));
+        }
+        match (rule.api, rule.subscription_id.as_deref()) {
+            (Some(true), None) => {}
+            (None, Some(id)) if ids.contains(id) => {}
+            _ => {
+                return Err(ConfigError::invalid(format!(
+                    "usage_mappings[{i}] requires either api: true or an existing subscription_id"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -59,7 +113,7 @@ pub struct PlanPrices {
 pub fn parse_usd_nanodollars(json_literal: &str) -> Result<u64, ConfigError> {
     let invalid = || {
         ConfigError::invalid(format!(
-            "invalid custom_monthly_usd `{json_literal}`: expected a non-negative number with at most 9 decimal places and no exponent"
+            "invalid price_usd `{json_literal}`: expected a non-negative number with at most 9 decimal places and no exponent"
         ))
     };
     let (whole, frac) = json_literal.split_once('.').unwrap_or((json_literal, ""));
@@ -76,7 +130,7 @@ pub fn parse_usd_nanodollars(json_literal: &str) -> Result<u64, ConfigError> {
 
 impl Subscription {
     pub fn price(&self) -> u64 {
-        self.custom_monthly_nanodollars
+        self.price_nanodollars
             .or_else(|| catalog_price(&self.provider, &self.plan))
             .unwrap_or_default()
     }

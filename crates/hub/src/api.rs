@@ -231,7 +231,10 @@ mod tests {
         Subscription {
             provider: provider.to_owned(),
             plan: plan.to_owned(),
-            custom_monthly_nanodollars: None,
+            id: format!("{provider}_{plan}"),
+            period: Default::default(),
+            price_nanodollars: None,
+            include_in_roi: true,
         }
     }
 

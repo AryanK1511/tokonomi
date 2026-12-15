@@ -10,7 +10,7 @@ use super::error::ConfigError;
 use super::hub::{HubConfig, HubSection, RawServer};
 use super::policy::{CollectionPolicy, MachineEntry};
 use super::sources::{SourcesSection, WatcherSection};
-use super::subscriptions::Subscription;
+use super::subscriptions::{Subscription, UsageMapping, validate_subscriptions};
 use super::sync::{CapturePolicy, SyncPolicy};
 use super::validation::{check_patterns, parse_server_url};
 
@@ -20,6 +20,8 @@ pub struct TokonomiConfig {
     pub sources: SourcesSection,
     pub watcher: WatcherSection,
     pub subscriptions: Vec<Subscription>,
+    pub usage_mappings: Vec<UsageMapping>,
+    pub reporting_time_zone: Option<String>,
     pub billing: Billing,
     pub model_aliases: BTreeMap<String, String>,
     pub pricing_overrides: BTreeMap<String, RateCard>,
@@ -47,39 +49,42 @@ impl TokonomiConfig {
     }
 }
 
-const DEFAULT_TOKONOMI_CONFIG_JSON: &str = r#"{
-  "db_path": null,
-  "sources": {},
-  "watcher": {
-    "debounce_ms": 300,
-    "rescan_interval_secs": 300,
-    "wake_jump_threshold_secs": 30
-  },
-  "subscriptions": [],
-  "capture": {
-    "traces": true,
-    "exclude_projects": [],
-    "exclude_trace_projects": [],
-    "redaction": { "enabled": true, "extra_patterns": [] },
-    "trace_retention_days": null
-  },
-  "sync": {
-    "usage": true,
-    "traces": true
-  },
-  "hub": {
-    "local_collection": true,
-    "server": { "url": "http://127.0.0.1:7742" },
-    "logging": {
-      "traces": true,
-      "exclude_projects": [],
-      "exclude_trace_projects": [],
-      "redaction": { "enabled": true, "extra_patterns": [] }
-    },
-    "machines": {}
-  }
+pub fn default_config_document() -> serde_json::Value {
+    serde_json::json!({
+      "db_path": null,
+      "sources": {},
+      "watcher": {
+        "debounce_ms": 300,
+        "rescan_interval_secs": 300,
+        "wake_jump_threshold_secs": 30
+      },
+      "subscriptions": [],
+      "usage_mappings": [],
+      "reporting_time_zone": null,
+      "capture": {
+        "traces": true,
+        "exclude_projects": [],
+        "exclude_trace_projects": [],
+        "redaction": { "enabled": true, "extra_patterns": [] },
+        "trace_retention_days": null
+      },
+      "sync": {
+        "usage": true,
+        "traces": true
+      },
+      "hub": {
+        "local_collection": true,
+        "server": { "url": "http://127.0.0.1:7742" },
+        "logging": {
+          "traces": true,
+          "exclude_projects": [],
+          "exclude_trace_projects": [],
+          "redaction": { "enabled": true, "extra_patterns": [] }
+        },
+        "machines": {}
+      }
+    })
 }
-"#;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +111,9 @@ struct RawTokonomiConfig {
     #[serde(default)]
     subscriptions: Vec<Subscription>,
     #[serde(default)]
-    billing: Billing,
+    usage_mappings: Vec<UsageMapping>,
+    #[serde(default)]
+    reporting_time_zone: Option<String>,
     #[serde(default)]
     model_aliases: BTreeMap<String, String>,
     #[serde(default)]
@@ -128,7 +135,7 @@ fn parse_local_collection<'de, D: serde::Deserializer<'de>>(
 }
 
 pub fn default_tokonomi_config_json() -> String {
-    DEFAULT_TOKONOMI_CONFIG_JSON.to_owned()
+    format!("{:#}\n", default_config_document())
 }
 
 pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, ConfigError> {
@@ -137,7 +144,11 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
     if document.pointer("/hub/logging/tools").is_none() {
         raw.hub.logging.tools = builtin.to_vec();
     }
-    raw.billing.validate()?;
+    validate_subscriptions(&raw.subscriptions, &raw.usage_mappings)?;
+    if let Some(zone) = &raw.reporting_time_zone {
+        jiff::tz::TimeZone::get(zone)
+            .map_err(|_| ConfigError::invalid(format!("invalid reporting_time_zone: {zone}")))?;
+    }
     for (alias, model) in &raw.model_aliases {
         if alias.trim().is_empty()
             || model.trim().is_empty()
@@ -170,7 +181,9 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
         sources: raw.sources,
         watcher: raw.watcher,
         subscriptions: raw.subscriptions,
-        billing: raw.billing,
+        usage_mappings: raw.usage_mappings,
+        reporting_time_zone: raw.reporting_time_zone,
+        billing: Billing::default(),
         model_aliases: raw.model_aliases,
         pricing_overrides: raw.pricing_overrides,
         capture: raw.capture,

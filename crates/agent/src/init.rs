@@ -1,11 +1,9 @@
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::json;
 use tokonomi_integrations::config::{
-    TokonomiConfig, default_tokonomi_config_json, parse_tokonomi_config,
+    TokonomiConfig, default_config_document, initial_subscriptions, parse_tokonomi_config,
 };
-
-use crate::config::default_source_dirs;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum CreateOutcome {
@@ -18,38 +16,17 @@ pub fn build_initial_config(home: &Path) -> TokonomiConfig {
 }
 
 pub fn initial_config_json(home: &Path) -> String {
-    let dirs = default_source_dirs(home);
-    let mut entries = serde_json::Map::new();
-    for id in dirs.registry.tools() {
-        if let Some(m) =
-            tokonomi_integrations::registry::builtin(id).filter(|m| m.include_in_initial_config())
-        {
-            entries.insert(
-                id.as_str().to_owned(),
-                serde_json::json!({"enabled":true, (m.setting):dirs.dirs(id)}),
-            );
-        }
-    }
-    let sources = Value::Object(entries);
-    let subscriptions: Vec<_> = tokonomi_integrations::config::initial_subscriptions(home)
-        .map(|(provider, plan)| serde_json::json!({ "provider": provider, "plan": plan }))
-        .collect();
+    let mut config = default_config_document();
     let db_path = home.join(".local/share/tokonomi/tokonomi.sqlite");
-    default_tokonomi_config_json()
-        .replacen(
-            "\"db_path\": null",
-            &format!(
-                "\"db_path\": {}",
-                serde_json::to_string(&db_path).unwrap_or_else(|_| "null".into())
-            ),
-            1,
-        )
-        .replacen("\"sources\": {}", &format!("\"sources\": {sources}"), 1)
-        .replacen(
-            "\"subscriptions\": []",
-            &format!("\"subscriptions\": {}", Value::Array(subscriptions)),
-            1,
-        )
+    config["db_path"] = json!(
+        std::path::absolute(&db_path)
+            .unwrap_or(db_path)
+            .to_string_lossy()
+    );
+    config["subscriptions"] = initial_subscriptions(home)
+        .map(|(provider, plan)| json!({"id": provider, "provider": provider, "plan": plan}))
+        .collect();
+    format!("{config:#}\n")
 }
 
 pub fn create_config_no_clobber(path: &Path, contents: &str) -> std::io::Result<CreateOutcome> {
