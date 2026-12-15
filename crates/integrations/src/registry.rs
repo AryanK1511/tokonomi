@@ -421,6 +421,14 @@ mod tests {
             assert_eq!(batch.events[0].provider, None, "{tool}");
             assert_eq!(batch.events[0].model, "m@v1");
             assert!(!format!("{batch:?}").contains("user@example.org"));
+
+            let provider = "gateway.example.org/team.v2";
+            let safe = records.replace("user@example.org", provider);
+            std::fs::write(&file, format!("{safe}\n"))?;
+            let batch = registry
+                .read(tool.parse()?, &file, None)?
+                .ok_or("empty batch")?;
+            assert_eq!(batch.events[0].provider.as_deref(), Some(provider));
         }
         Ok(())
     }

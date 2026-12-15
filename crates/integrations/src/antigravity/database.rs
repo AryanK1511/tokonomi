@@ -161,15 +161,18 @@ fn read_conversation(
             None
         };
 
-    let mut stmt =
-        conn.prepare("SELECT idx, data FROM gen_metadata WHERE idx > ?1 ORDER BY idx ASC")?;
-    let mut rows = stmt.query([highest_idx])?;
+    let mut stmt = conn.prepare(if last_processed_idx.is_some() {
+        "SELECT idx, data FROM gen_metadata WHERE idx > ?1 ORDER BY idx ASC"
+    } else {
+        "SELECT idx, data FROM gen_metadata ORDER BY idx ASC"
+    })?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(last_processed_idx))?;
     let mut events = Vec::new();
     let mut warnings = Vec::new();
 
     while let Some(row) = rows.next()? {
         let row_idx = row.get(0)?;
-        highest_idx = row_idx;
+        highest_idx = highest_idx.max(row_idx);
         let Ok(blob) = row.get_ref(1)?.as_blob() else {
             warnings.push(ParseWarning {
                 line: None,
