@@ -466,6 +466,59 @@ mod tests {
         }
     }
 
+    // Covers: R-DISC-3 R-DISC-4
+    #[test]
+    fn empty_roots_record_success_locally_and_in_heartbeat()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::config::SourcesConfig;
+        use crate::scanner::{scan_paths_with, scan_sources};
+        use tokonomi_core::inventory::IntegrationStatus;
+
+        let dir = TempDir::new()?;
+        let root = dir.path();
+        let warp = Tool::literal("warp");
+        let sources = SourcesConfig::from([
+            (warp, vec![root.to_owned()]),
+            (Tool::Antigravity, vec![root.to_owned()]),
+            (Tool::Codex, vec![root.join("missing")]),
+        ]);
+        let mut store = TokonomiStore::open_in_memory()?;
+        scan_paths_with(&mut store, &sources, &[root.to_owned()], &mut |_| {})?;
+        let partial = store.local_inventory()?;
+        assert!(partial.iter().all(|i| i.last_success_us.is_none()));
+
+        assert_eq!(scan_sources(&mut store, &sources)?.files_scanned, 0);
+        let inventory = store.local_inventory()?;
+        let lookup = |tool| {
+            inventory
+                .iter()
+                .find(|i| i.id == tool)
+                .ok_or("missing integration")
+        };
+        for tool in [warp, Tool::Antigravity] {
+            let item = lookup(tool)?;
+            assert_eq!(item.status, IntegrationStatus::Detected);
+            assert!(item.last_success_us.is_some());
+            assert_eq!(item.error, None);
+        }
+        assert_eq!(lookup(Tool::Codex)?.last_success_us, None);
+
+        let (mut hub, seen) = client(&[(200, POLICY)])?;
+        EventSyncer::new().drain_once(
+            &mut store,
+            &mut hub,
+            &tokonomi_integrations::config::default_capture(),
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::UNIX_EPOCH,
+            &mut ZeroRng,
+        )?;
+        let calls = seen.lock().map_err(|e| e.to_string())?;
+        let heartbeat: serde_json::Value = serde_json::from_str(&calls[0].1)?;
+        assert_eq!(heartbeat["integrations"], serde_json::to_value(inventory)?);
+        Ok(())
+    }
+
     // Covers: R-AGNT-15, R-ST-1, R-ST-5
     #[test]
     fn rescan_during_ingest_leaves_only_increased_event_for_next_drain()

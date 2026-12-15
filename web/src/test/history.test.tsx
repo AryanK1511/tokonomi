@@ -43,6 +43,46 @@ function overview(tokens: number) {
   return data;
 }
 
+// Covers: R-VIEW-13 R-API-18
+it("releases the Hub stream while hidden and catches up when Machines is visible again", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const setHidden = (value: boolean) => {
+    hidden.mockReturnValue(value);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  };
+  const streams = vi.fn(() => Object.assign(new EventTarget(), { close: vi.fn(), onopen: vi.fn() }));
+  vi.stubGlobal("EventSource", streams);
+  const { unmount } = renderAppAt("/machines");
+  const indicator = screen.getByTestId("sse-indicator");
+  await screen.findByText("mbp-m4-max.local");
+  expect(streams).not.toHaveBeenCalled();
+
+  setHidden(false);
+  expect(streams).toHaveBeenCalledWith("/api/v1/stream");
+  const first = streams.mock.results[0].value;
+  act(() => { first.onopen(); });
+  expect(indicator).toHaveTextContent("Hub connected");
+  setHidden(true);
+  expect(first.close).toHaveBeenCalledOnce();
+  hub.machines[0].hostname = "changed-while-hidden";
+  setHidden(false);
+  expect(indicator).toHaveTextContent("Connecting");
+  expect(streams).toHaveBeenCalledTimes(2);
+  const second = streams.mock.results[1].value;
+  act(() => { second.onopen(); });
+  expect(indicator).toHaveTextContent("Hub connected");
+  await screen.findByText("changed-while-hidden");
+
+  hub.machines[0].hostname = "changed-while-visible";
+  act(() => { second.dispatchEvent(new MessageEvent("machine_heartbeat", { data: "{}" })); });
+  await screen.findByText("changed-while-visible");
+  unmount();
+  expect(second.close).toHaveBeenCalledOnce();
+  setHidden(true);
+  setHidden(false);
+  expect(streams).toHaveBeenCalledTimes(2);
+});
+
 // Covers: R-VIEW-18
 it("updates partial totals, chart and tool cards and finishes usage before remote traces", async () => {
   const stream = Object.assign(new EventTarget(), { close: vi.fn() });
