@@ -21,6 +21,13 @@ const M_B: &str = "m_BBBBBBBBBBBBBBBBBBBBBB";
 #[derive(Debug, Default)]
 struct MemBlobs {
     objects: Mutex<BTreeMap<String, Vec<u8>>>,
+    after_read: Mutex<Option<AfterRead>>,
+}
+
+#[derive(Debug)]
+enum AfterRead {
+    Remove(HubStore, Option<ChunkUpload>),
+    Index(HubStore),
 }
 
 impl MemBlobs {
@@ -49,7 +56,28 @@ impl ChunkBlobStore for MemBlobs {
     }
 
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-        Ok(self.raw()?.get(key).cloned())
+        let bytes = self.raw()?.get(key).cloned();
+        let hook = self.after_read.lock().unwrap().take();
+        match hook {
+            Some(AfterRead::Remove(other, replacement)) => {
+                other
+                    .delete_traces(
+                        self,
+                        &TraceDeletion::Machine {
+                            machine_id: M_A.into(),
+                        },
+                    )
+                    .unwrap();
+                if let Some(upload) = replacement {
+                    other.put_trace_chunk(self, &upload).unwrap();
+                }
+            }
+            Some(AfterRead::Index(other)) => {
+                assert_eq!(other.index_pending(self, 20).unwrap().indexed, 1);
+            }
+            None => {}
+        }
+        Ok(bytes)
     }
 
     fn delete(&self, key: &str) -> Result<(), BlobError> {
@@ -878,6 +906,68 @@ fn search_filters_the_full_session_key_before_limiting_ranked_hits() -> TestResu
     assert!(
         hub.search_scoped_turns(&blobs, "flaky", &filter, 3, &other_tool)?
             .is_empty()
+    );
+    Ok(())
+}
+
+// Covers: R-STOR-31 R-STOR-35 R-STOR-36
+#[test]
+fn indexing_cannot_resurrect_text_removed_or_replaced_after_blob_read() -> TestResult {
+    for rebuild in [false, true] {
+        for replace in [false, true] {
+            let dir = TempDir::new()?;
+            let hub = open_hub(dir.path())?;
+            let other = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
+            let blobs = MemBlobs::default();
+            let chunk = |text| upload(M_A, Tool::Codex, "s1", 0, &codex_prompt(text, 100));
+            hub.put_trace_chunk(&blobs, &chunk("sensitive")?)?;
+            if rebuild {
+                hub.index_pending(&blobs, 1)?;
+            }
+            let replacement = if replace {
+                Some(chunk("replacement")?)
+            } else {
+                None
+            };
+            *blobs.after_read.lock().unwrap() = Some(AfterRead::Remove(other, replacement));
+            let report = if rebuild {
+                hub.reindex(&blobs, 10)?
+            } else {
+                hub.index_pending(&blobs, 10)?
+            };
+            let search = |term| hub.search_traces(term, &SearchFilter::default(), 10);
+            assert!(
+                search("sensitive")?.is_empty(),
+                "a removed chunk must leave no search hits"
+            );
+            assert_eq!(report.indexed, 0);
+            if replace {
+                assert_eq!(hub.index_pending(&blobs, 20)?.indexed, 1);
+                assert_eq!(search("replacement")?.len(), 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Covers: R-STOR-31
+#[test]
+fn competing_indexers_commit_a_chunk_exactly_once() -> TestResult {
+    let dir = TempDir::new()?;
+    let hub = open_hub(dir.path())?;
+    let other = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
+    let blobs = MemBlobs::default();
+    hub.put_trace_chunk(
+        &blobs,
+        &upload(M_A, Tool::Codex, "s1", 0, &codex_prompt("unique", 100))?,
+    )?;
+    *blobs.after_read.lock().unwrap() = Some(AfterRead::Index(other));
+    assert_eq!(hub.index_pending(&blobs, 10)?.indexed, 0);
+    assert_eq!(hub.list_trace_chunks(None)?[0].indexed_at_us, Some(20));
+    assert_eq!(
+        hub.search_traces("unique", &SearchFilter::default(), 10)?
+            .len(),
+        1
     );
     Ok(())
 }
