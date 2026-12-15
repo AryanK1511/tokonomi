@@ -4,12 +4,19 @@
 
 ## Storage boundaries and history
 
-`crates/core` owns trace chunking, export, compression and transcript extraction. `crates/store` owns database initialization, atomic capture, sync state, ingest, machine records, session queries, indexing, search and deletion. The on-disk **Trace Archive** stays next to the database.
+`crates/core` owns trace chunking, export, compression and transcript extraction. `crates/store` owns database initialization, atomic capture, sync state, ingest, account and machine records, session queries, indexing, search and deletion. The on-disk **Trace Archive** stays next to the database.
 
 - `R-DB-1` [lint, golden]: The **Agent**, CLI and **Hub** shall access Tokonomi’s SQLite database through `crates/store` using Diesel with a single set of embedded migrations, starting with one fresh v1 schema. **Integrations** may use rusqlite for read-only access to external tool databases.
 - `R-DB-2` [golden, negative]: When opening a v1 database, the **Tokonomi Store** shall apply pending migrations in order once, preserve existing data and identity on reopen and roll back a failed migration before returning an error.
 - `R-DB-3` [negative]: If an existing database has a pre-release, unknown or newer schema, then the **Tokonomi Store** shall refuse to open it without changing its contents. Resetting pre-release data is an explicit development operation outside startup.
 - `R-HIST-2` [golden]: Where an **Integration** is disabled, removed or absent on the **Hub**, the store shall retain its **Tool** ID and include its history in filtered and overall queries independently of installed parsers.
+
+## Hub Owner and Browser Sessions
+
+- `R-IDENTITY-1` [golden, negative]: When completing setup, the **Tokonomi Store** shall consume the **Setup Code** and create the sole **Hub Owner** in one transaction. Concurrent attempts with the same valid code shall yield exactly one owner and one successful sign-in. A failed transaction shall preserve the prior state.
+- `R-IDENTITY-2` [golden, negative]: The **Tokonomi Store** shall persist only salted Argon2id password hashes with a fresh random salt per password and SHA-256 digests of **Setup Codes** and **Browser Session** credentials. Session identifiers exposed for revocation shall not grant access.
+- `R-IDENTITY-3` [golden, negative]: When reopening the same v1 **Tokonomi Store** after restart or upgrade, the **Hub** shall retain the **Hub Owner**, **User ID**, credentials and original **Browser Session** expiry and revocation state without requiring setup again.
+- `R-IDENTITY-4` [golden, negative]: When updating the **Hub Owner** account, the **Tokonomi Store** shall preserve **User ID**, activity, settings and **Machine** enrollments including **Machine Secrets**. Password replacement and revocation of all **Browser Sessions** shall commit together or leave both unchanged.
 
 ## Formats
 

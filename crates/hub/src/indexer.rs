@@ -130,7 +130,10 @@ mod tests {
     }
 
     async fn subscribe(state: &HubState) -> TestResult<Body> {
-        let request = Request::get("/api/v1/stream").body(Body::empty())?;
+        let cookie = crate::routes::tests::owner_cookie(state).await?;
+        let request = Request::get("/api/v1/stream")
+            .header("cookie", cookie)
+            .body(Body::empty())?;
         let mut body = router(state.clone()).oneshot(request).await?.into_body();
         assert_eq!(next_event(&mut body).await?.event_type, "ping");
         Ok(body)
@@ -182,6 +185,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let state = pending_chunks(&dir.path().join("hub.sqlite"))?;
         let chunks = state.store.list_trace_chunks(None)?;
+        let cookie = crate::routes::tests::owner_cookie(&state).await?;
         for (query, body) in [
             ("", ""),
             ("?older_than_days=0", ""),
@@ -189,8 +193,10 @@ mod tests {
             ("", r#"{"older_than_days":0}"#),
             ("", r#"{"older_than_days":"one"}"#),
         ] {
-            let request =
-                Request::delete(format!("/api/v1/traces{query}")).body(Body::from(body))?;
+            let request = Request::delete(format!("/api/v1/traces{query}"))
+                .header("cookie", &cookie)
+                .header("x-tokonomi-request", "1")
+                .body(Body::from(body))?;
             let response = router(state.clone()).oneshot(request).await?;
             assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
             let json: serde_json::Value =

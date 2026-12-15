@@ -1,8 +1,8 @@
 # Tokonomi Specification — Hub: Enrollment, Auth, Ingest, Read API & Hub CLI
 
-> Scope: the self-hosted **Hub** in `tokonomi-hub` and its `tokonomi hub` commands: how a remote **Machine** joins and authenticates, how access is revoked, the audit log, the **Agent**-side enrollment and credentials, trace chunk ingest and background indexing, the read/query REST and SSE API, embedded SPA serving, embedded local log collection, signal shutdown, and the background service.
+> Scope: the self-hosted **Hub** in `tokonomi-hub` and its `tokonomi hub` commands: how the **Hub Owner** signs in, how a remote **Machine** joins and authenticates, how access is revoked, the audit log, the **Agent**-side enrollment and credentials, trace chunk ingest and background indexing, the read/query REST and SSE API, embedded SPA serving, embedded local log collection, signal shutdown, and the background service.
 >
-> `TokonomiStore` storage rules are in `spec/store.md`; **Tokonomi Config** and **Collection Policy** are in `spec/config.md`; the request formats the **Agent** sends are in `spec/agent.md`; the embedded asset resolver and SPA are in `spec/web.md`. Deferred: rate limiting.
+> `TokonomiStore` storage rules are in `spec/store.md`; **Tokonomi Config** and **Collection Policy** are in `spec/config.md`; the request formats the **Agent** sends are in `spec/agent.md`; the embedded asset resolver and SPA are in `spec/web.md`.
 
 ## Crate Boundaries
 
@@ -18,7 +18,42 @@
 
 ## Route Split
 
-Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose exactly that prefix. The web UI and admin routes (`POST /api/v1/join-tokens`, `DELETE /api/v1/machines/{id}`, `PUT /api/v1/config`, `PUT /api/v1/integrations/{id}`, `DELETE /api/v1/traces`) have no built-in login and must stay behind Tailscale or the proxy.
+The dashboard API comprises all Hub API routes outside `/api/v1/agent/`. The access checks below precede endpoint-specific validation and responses, including the [configuration API](config.md#config-file-lifecycle-on-the-hub-cfg).
+
+The **Hub** serves one personal account. Setup, login and recovery work offline without email delivery or an external identity provider. V1 has no registration after setup, account deletion, ownership transfer, SSO, MFA or human authentication audit log.
+
+- `R-ACCESS-1` [golden, negative]: The **Hub** shall serve the dashboard shell and static assets without sign-in. Among dashboard API routes only `GET /api/v1/auth/status`, `POST /api/v1/auth/setup` and `POST /api/v1/auth/login` shall accept anonymous requests. Status shall return only `setup_required`, `signed_out` or `signed_in` according to ownership and the caller’s **Browser Session**.
+- `R-ACCESS-2` [negative]: If a protected dashboard request lacks a valid **Browser Session**, then the **Hub** shall return `401` before reading protected data, changing state or opening the SSE stream, including before setup and on loopback. No setting, **Join Token** or **Machine Secret** shall bypass this check.
+- `R-ACCESS-3` [golden, negative]: The **Hub** shall keep `/api/v1/agent/` under the existing enrollment and **Machine Secret** rules. A **Browser Session** shall confer no **Agent** access. Local collection, enrolled **Agent** sync and host CLI commands shall operate independently of setup and sign-in.
+- `R-ACCESS-4` [negative]: If a dashboard write, including setup or login, lacks the custom header `X-Tokonomi-Request: 1`, then the **Hub** shall reject it with `403` after any required authentication and before mutation. The **Hub** shall grant no cross-origin browser access to dashboard APIs.
+- `R-ACCESS-5` [negative]: The **Hub** and CLI shall exclude passwords, **Setup Codes** and **Browser Session** credentials from logs, error details, **Tokonomi Config**, URLs and response bodies. The only plaintext outputs shall be terminal issuance of a **Setup Code** and the session cookie in `Set-Cookie`.
+
+## Hub Owner setup and recovery
+
+- `R-OWNER-1` [golden, negative]: When `tokonomi hub serve` starts interactively without a **Hub Owner**, the CLI shall issue a **Setup Code** directly to the terminal. Service and non-interactive startup shall neither issue nor print a code.
+- `R-OWNER-2` [golden, negative]: When `tokonomi hub setup-code` runs on the host without a **Hub Owner**, the CLI shall issue a replacement **Setup Code** to the terminal for the selected **Tokonomi Store**. If an owner exists or no terminal is available, then the command shall exit nonzero without issuing a code.
+- `R-OWNER-3` [golden, negative]: When issuing a **Setup Code**, the **Hub** or CLI shall generate 32 cryptographically random bytes encoded as unpadded base64url, invalidate the previous code and set expiry to 15 minutes after issuance. A code expires at the expiry instant.
+- `R-OWNER-4` [golden, negative]: When `POST /api/v1/auth/setup` submits a valid `setup_code`, `name`, `email` and `password` before ownership exists, the **Hub** shall create the **Hub Owner** with a new permanent **User ID** generated by the **Hub**, sign in that browser and return `201`. Once ownership exists, every setup attempt shall return `409`.
+- `R-OWNER-5` [negative]: If no owner exists and the **Setup Code** is missing, invalid, expired or replaced, then the **Hub** shall return `401` without creating an account or signing in the caller. Invalid account fields with a valid code shall return `400` without consuming it.
+- `R-OWNER-6` [golden, negative]: When validating account details, the **Hub** shall require a nonempty trimmed display name and a trimmed email with a nonempty local part and domain separated by one `@` and no whitespace. Email comparisons shall ignore case. Setup and email changes shall require no email verification.
+- `R-OWNER-7` [proptest, negative]: When setting a password through setup, account changes or CLI recovery, the **Hub** and CLI shall accept a password if and only if it contains 8–64 UTF-16 code units including at least one ASCII uppercase letter and one ASCII digit, preserving spaces and case without truncation.
+- `R-OWNER-8` [golden, negative]: When `tokonomi hub reset-password` runs for an existing **Hub Owner**, the CLI shall prompt twice with echo disabled for a new password, require no previous password and replace the password only on matching valid input. Missing ownership, unavailable terminal, cancellation, mismatch or invalid input shall cause a nonzero exit with no changes.
+
+## Login and Browser Sessions
+
+- `R-LOGIN-1` [golden, negative]: When `POST /api/v1/auth/login` receives the **Hub Owner**’s email and matching password, the **Hub** shall create an independent **Browser Session** and return `200`. Missing ownership, unknown email and incorrect password shall produce the same `401` response without revealing which field failed.
+- `R-LOGIN-2` [golden, negative]: When processing login requests, the **Hub** shall limit each connecting peer IP (ignoring forwarded headers) to 1,000 requests per 5 minutes and each trimmed, case-insensitive email across IPs to 5 attempts per minute, counting successes and failures. Each window starts with its first request. Excess requests shall receive `429` until the applicable window ends, without extending it or blocking CLI recovery.
+- `R-BROWSER-1` [golden, negative]: When signing in a browser, the **Hub** shall issue a fresh opaque credential with 32 cryptographically random bytes in a persistent host-only `HttpOnly`, `SameSite=Lax`, `Path=/` cookie with `Secure` for HTTPS deployments. The cookie and **Browser Session** shall expire together after 168 hours.
+- `R-BROWSER-2` [golden, negative]: When an authenticated dashboard request (including a background fetch) arrives with less than 42 hours remaining, the **Hub** shall renew that **Browser Session** and cookie for 168 hours from the request. At 42 hours or more the expiry shall remain unchanged. SSE events alone shall not extend expiry. Expired and revoked credentials shall never renew.
+- `R-BROWSER-3` [golden, negative]: When serving `GET /api/v1/auth/sessions`, the **Hub** shall list only the owner’s active **Browser Sessions**, with a non-secret identifier, browser and operating system when known, last authenticated request time and a marker for the caller’s session.
+- `R-BROWSER-4` [golden, negative]: When the owner calls `POST /api/v1/auth/logout`, `DELETE /api/v1/auth/sessions/{id}` or `DELETE /api/v1/auth/sessions/others`, the **Hub** shall revoke respectively the current **Browser Session**, the selected one or all except the current one. Success shall return `204` and clear the caller’s cookie if revoked. An unknown target shall return `404` without revoking another session.
+- `R-BROWSER-5` [golden, negative]: When a **Browser Session** expires or is revoked, the **Hub** shall immediately reject subsequent uses, close its open SSE streams and deliver no further activity to them, including when revocation comes from CLI recovery.
+
+## Account settings
+
+- `R-ACCOUNT-1` [golden, negative]: When the owner calls `GET /api/v1/auth/account`, the **Hub** shall return only **User ID**, display name and email. A `PATCH` to the same route shall accept a valid name change without asking for a password.
+- `R-ACCOUNT-2` [golden, negative]: When a `PATCH /api/v1/auth/account` changes email or password, the **Hub** shall require the correct `current_password`. A missing or incorrect current password shall return `403`. Invalid new values shall return `400`. Either failure shall leave all account fields and **Browser Sessions** unchanged.
+- `R-ACCOUNT-3` [golden, negative]: When a password change or CLI reset succeeds, the **Hub** shall revoke every **Browser Session**, including the caller’s, and require a fresh login. Name and email changes alone shall preserve active **Browser Sessions**.
 
 ---
 
@@ -150,7 +185,7 @@ For example, a parent uses 100 tokens before the selected hour. During the hour 
 
 ## SSE Stream, Embedded SPA Fallback & Graceful Shutdown (`API`)
 
-- `R-API-18` [golden]: While a client is connected to `GET /api/v1/stream`, the **Hub** shall stream `text/event-stream` Server-Sent Events emitting `usage_updated` when ingest stores events and with `event_count = 0` for the **Local Machine** when active **Rate Cards** change, `machine_heartbeat` when a **Machine** heartbeats, `config_changed` when `PUT /api/v1/config` or a background **Tokonomi Config** reload activates a new **Revision**, and periodic `ping` events.
+- `R-API-18` [golden]: While a client with a valid **Browser Session** is connected to `GET /api/v1/stream`, the **Hub** shall stream `text/event-stream` Server-Sent Events emitting `usage_updated` when ingest stores events and with `event_count = 0` for the **Local Machine** when active **Rate Cards** change, `machine_heartbeat` when a **Machine** heartbeats, `config_changed` when `PUT /api/v1/config` or a background **Tokonomi Config** reload activates a new **Revision**, and periodic `ping` events.
 - `R-API-20` [golden]: When `tokonomi_hub::serve` receives a shutdown signal (`SIGINT` or Unix `SIGTERM`), the **Hub** shall stop accepting new connections, finish in-flight requests, and return `Ok(())`.
 - `R-API-21` [golden, negative]: While `tokonomi hub serve` is running, the **Hub** shall refresh missing or stale sources in the background at startup and when each source reaches 24 hours since its last successful check, publish the merged **Cached Catalog** without restart, and stop refreshing on shutdown. If a source fails, the **Hub** shall retain its last valid rates and retry that source after one minute, doubling the delay up to one hour until success resets the delay.
 

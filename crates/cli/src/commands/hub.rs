@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +27,14 @@ pub fn serve_hub_with_collector(
         .map_err(|e| CliError::Args(e.to_string()))?;
     let signal = shutdown.clone();
     let mut worker = None;
+    let setup = hub.clone();
     let on_bound = || {
+        if interactive() && matches!(setup.has_owner(), Ok(false)) {
+            match setup.issue_setup_code() {
+                Ok(code) => eprintln!("Setup Code (expires in 15 minutes): {code}"),
+                Err(_) => eprintln!("Unable to issue a Setup Code. Run tokonomi hub setup-code."),
+            }
+        }
         let Some(collect) = collector else { return };
         let stop = shutdown.clone();
         let errors = stderr.clone();
@@ -144,6 +152,14 @@ fn serve_with_pricing(hub: HubState, collector: Option<LocalCollectorFn>) -> Res
     })
 }
 
+fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+fn prompt(label: &str) -> Result<String, CliError> {
+    rpassword::prompt_password(label).map_err(|_| CliError::Args("Could not read password".into()))
+}
+
 pub(crate) fn run_hub(args: &[String]) -> Result<String, CliError> {
     let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
     run_hub_with(args, &OsServiceInstaller::new(home))
@@ -154,6 +170,26 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     let no_scan = words.contains(&"--no-scan");
     match words.as_slice() {
+        ["setup-code"] | ["reset-password"] if !interactive() => {
+            Err(CliError::Args("Run this command in an interactive terminal on the Hub host".into()))
+        }
+        ["setup-code"] => {
+            let code = open_hub(&db)?.issue_setup_code()?;
+            eprintln!("Setup Code (expires in 15 minutes): {code}");
+            Ok(String::new())
+        }
+        ["reset-password"] => {
+            let hub = open_hub(&db)?;
+            if !hub.has_owner()? {
+                return Err(CliError::Args("Set up the Hub Owner first".into()));
+            }
+            let password = prompt("New password: ")?;
+            if password != prompt("Confirm new password: ")? {
+                return Err(CliError::Args("Passwords do not match".into()));
+            }
+            hub.reset_password(&password)?;
+            Ok("Password reset. All browsers have been signed out.\n".into())
+        }
         ["token", "create", flags @ ..] => {
             let machine_id = match flags {
                 [] => None,
@@ -260,7 +296,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
             Ok(crate::cli::installed_service("hub", &path, platform, installer))
         }
         _ => Err(CliError::Args(
-            "usage: tokonomi hub <serve [--no-scan] | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service [--no-scan]> [--db <path>] [--config <path>]"
+            "usage: tokonomi hub <serve [--no-scan] | setup-code | reset-password | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service [--no-scan]> [--db <path>] [--config <path>]"
                 .to_owned(),
         )),
     }

@@ -133,3 +133,33 @@ diesel::allow_tables_to_appear_in_same_query!(
     trace_chunks,
     usage_events,
 );
+
+diesel::table! {
+    hub_owner (singleton) {
+        singleton -> Integer,
+        user_id -> Text,
+        name -> Text,
+        email -> Text,
+        password_hash -> Text,
+    }
+}
+
+diesel::table! {
+    setup_code (singleton) {
+        singleton -> Integer,
+        digest -> Binary,
+        expires_at_us -> BigInt,
+    }
+}
+
+diesel::table! {
+    browser_sessions (id) {
+        id -> Text,
+        user_id -> Text,
+        digest -> Binary,
+        browser -> Text,
+        os -> Text,
+        last_active_at_us -> BigInt,
+        expires_at_us -> BigInt,
+    }
+}

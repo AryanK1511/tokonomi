@@ -49,7 +49,7 @@ The saved position for reading **Usage Events** from one **Tool** log file or da
 _Avoid_: Offset, bookmark
 
 **Tokonomi Store**:
-The single SQLite database (`tokonomi.sqlite`) on one **Machine** that holds its own **Usage Events**, **Source Cursors**, **Trace Cursors**, **Sessions**, **Trace Chunks**, FTS5 search index, and—when running a **Hub**—enrolled **Machines** and **Join Token** hashes.
+The single SQLite database (`tokonomi.sqlite`) on one **Machine** that holds its own **Usage Events**, **Source Cursors**, **Trace Cursors**, **Sessions**, **Trace Chunks**, FTS5 search index, and—when running a **Hub**—the **Hub Owner** account, **Browser Sessions**, enrolled **Machines** and hashes of **Setup Codes** and **Join Tokens**.
 _Avoid_: Local Store, Hub Store, local queue, hub DB
 
 **Unsynced Event**:
@@ -104,6 +104,18 @@ _Avoid_: Local cache, downloaded prices
 The self-hosted server (`tokonomi hub serve`) that serves the web UI over the **Tokonomi Store** and **Trace Archive**, optionally runs local log collection on its host **Machine**, indexes **Trace Chunks** into FTS5, and receives **Usage Events** and **Trace Chunks** from enrolled remote **Agents**.
 _Avoid_: Server, backend, dashboard
 
+**Hub Owner**:
+The person whose account grants full access to a **Hub**’s dashboard, activity and settings. The account has a permanent **User ID**.
+_Avoid_: Machine owner, admin
+
+**User ID**:
+The permanent identifier of a person’s account on a **Hub**, independent of their name, email address and sign-in method.
+_Avoid_: Email, Machine ID
+
+**Browser Session**:
+An authenticated sign-in to the **Hub** that a browser retains across visits.
+_Avoid_: Session, login token
+
 **Agent**:
 The background process on one **Machine** that scans tool logs into the **Tokonomi Store** and **Trace Archive** and—when enrolled with a remote **Hub**—pushes **Unsynced Events** and **Unsynced Chunks**.
 _Avoid_: Collector, daemon, client
@@ -119,6 +131,10 @@ _Avoid_: Self machine, host row
 **Remote Machine**:
 A computer enrolled with a **Hub** on another computer. Its **Agent** reads local coding tool logs and syncs permitted usage and **Traces** to the **Hub**.
 _Avoid_: Cloud agent, managed session
+
+**Setup Code**:
+A one-time code issued on the **Hub** host to authorize creation of the **Hub Owner** account.
+_Avoid_: Join Token, invitation code
 
 **Join Token**:
 A one-time, short-lived token that the **Hub** shows in its UI to register a new remote **Machine** or re-enroll an existing one.

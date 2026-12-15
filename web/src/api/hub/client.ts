@@ -1,13 +1,33 @@
 import { parseExactJson } from "../exact-json";
-import { fetchJson } from "../http";
+import { fetchJson, HttpError } from "../http";
 import type { ActivityFilters } from "./types";
 
-export function hubFetch<T>(
+export const signedOut = "tokonomi:signed-out";
+export const checkAccess = "tokonomi:check-access";
+
+export function hubRequest(init?: RequestInit): RequestInit | undefined {
+  if (!init?.method || init.method === "GET") return init;
+  return { ...init, headers: { ...init.headers, "X-Tokonomi-Request": "1" } };
+}
+
+export async function hubFetch<T>(
   path: string,
   init?: RequestInit,
   decode?: (text: string) => unknown,
 ): Promise<T> {
-  return fetchJson<T>(`/api/v1${path}`, init, decode);
+  try {
+    return await fetchJson<T>(`/api/v1${path}`, hubRequest(init), decode);
+  } catch (error) {
+    if (
+      error instanceof HttpError &&
+      error.status === 401 &&
+      path !== "/auth/login" &&
+      path !== "/auth/setup"
+    ) {
+      window.dispatchEvent(new Event(signedOut));
+    }
+    throw error;
+  }
 }
 
 export function getMetrics<T>(path: string): Promise<T> {

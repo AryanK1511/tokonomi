@@ -10,6 +10,7 @@ repository.workspace = true
 tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 ts-rs.workspace = true
 axum.workspace = true
+argon2 = "0.5.3"
 futures-core = "0.3"
 jiff.workspace = true
 serde.workspace = true

@@ -40,6 +40,66 @@ function opt(query: URLSearchParams, key: string): string | undefined {
 }
 
 const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
+  [
+    "GET",
+    /^\/api\/v1\/auth\/status$/,
+    () =>
+      f.auth.statusError ? json({ error: "Unavailable" }, 503) : json({ status: f.auth.status }),
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/auth\/setup$/,
+    () => {
+      if (f.auth.setupStatus === 409) f.auth.status = "signed_out";
+      if (f.auth.setupStatus !== 201) return json({ error: "Setup failed" }, f.auth.setupStatus);
+      f.auth.status = "signed_in";
+      return json(f.auth.account, 201);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/auth\/login$/,
+    () => {
+      if (f.auth.loginStatus === 429) return json({ error: "Too many requests" }, 429);
+      if (f.auth.loginStatus !== 200) return json({ error: "Invalid credentials" }, 401);
+      f.auth.status = "signed_in";
+      return json(f.auth.account);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/auth\/logout$/,
+    () => {
+      f.auth.status = "signed_out";
+      return new Response(null, { status: 204 });
+    },
+  ],
+  ["GET", /^\/api\/v1\/auth\/account$/, () => json(f.auth.account)],
+  [
+    "PATCH",
+    /^\/api\/v1\/auth\/account$/,
+    (_, __, init) => {
+      const edit = JSON.parse(String(init?.body));
+      if ((edit.email || edit.password) && edit.current_password !== "Original1") {
+        return json({ error: "Incorrect current password" }, 403);
+      }
+      if (edit.name) f.auth.account.name = edit.name;
+      if (edit.email) f.auth.account.email = edit.email;
+      if (edit.password) f.auth.status = "signed_out";
+      return json(f.auth.account);
+    },
+  ],
+  ["GET", /^\/api\/v1\/auth\/sessions$/, () => json({ sessions: f.auth.sessions })],
+  [
+    "DELETE",
+    /^\/api\/v1\/auth\/sessions\/([^/]+)$/,
+    ([, id]) => {
+      f.auth.sessions = f.auth.sessions.filter((session) =>
+        id === "others" ? session.current : session.id !== id,
+      );
+      return new Response(null, { status: 204 });
+    },
+  ],
   ["GET", /^\/api\/v1\/progress$/, () => json(f.getProgress())],
   ["GET", /^\/api\/v1\/integrations$/, () => json(f.getIntegrations())],
   ["GET", /^\/api\/v1\/integrations\/([^/]+)$/, (m) => orNotFound(f.getIntegration(m[1]))],

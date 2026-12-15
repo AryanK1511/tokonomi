@@ -1,3 +1,6 @@
+#[path = "contracts/dashboard.rs"]
+mod dashboard;
+
 use std::error::Error;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -65,7 +68,7 @@ impl Hub {
             builder = builder.header(*k, v);
         }
         let response = router(self.state.clone())
-            .oneshot(builder.body(Body::from(body))?)
+            .oneshot(dashboard::authorize(&self.state, builder.body(Body::from(body))?).await?)
             .await?;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();

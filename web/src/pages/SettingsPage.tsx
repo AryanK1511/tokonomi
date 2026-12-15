@@ -1,4 +1,6 @@
-import { Code2, Save } from "lucide-react";
+import { AccountSettings } from "@/components/settings/AccountSettings";
+import { useAccountQuery } from "@/api/hub/auth";
+import { Code2, Save, CircleUserRound } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -21,6 +23,7 @@ const sections = [
   ["integrations", "Integrations"],
   ["pricing", "Pricing"],
   ["privacy", "Privacy & Storage"],
+  ["account", "Account"],
 ] as const;
 
 interface Draft {
@@ -33,6 +36,7 @@ export function SettingsPage() {
   const [params] = useSearchParams();
   const section = sections.find(([key]) => key === params.get("section"))?.[0] ?? "general";
   const query = useConfigQuery();
+  const account = useAccountQuery();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [raw, setRaw] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -96,7 +100,7 @@ export function SettingsPage() {
     <div className="mx-auto max-w-5xl space-y-6">
       <div className="sticky top-0 z-10 -mt-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)] py-3">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-        <div className="flex flex-wrap items-center gap-2">
+        {section !== "account" && <div className="flex flex-wrap items-center gap-2">
           {mutation.isSuccess && !dirty && (
             <span role="status" className="text-xs text-[var(--status-ok)]">
               Saved
@@ -131,7 +135,7 @@ export function SettingsPage() {
             <Save size={14} />
             {mutation.isPending ? "Saving…" : "Save config.json"}
           </Button>
-        </div>
+        </div>}
       </div>
       {raw == null && (
         <nav
@@ -145,20 +149,26 @@ export function SettingsPage() {
               <Link
                 to={"?" + next.toString()}
                 key={key}
+                aria-label={label}
+                title={label}
                 aria-current={section === key ? "page" : undefined}
                 className={cn(
-                  "border-b-2 py-3 font-mono text-xs font-medium transition-colors hover:text-[var(--text-primary)]",
+                  "flex items-center gap-2 border-b-2 py-3 font-mono text-xs font-medium transition-colors hover:text-[var(--text-primary)]",
                   key === section
                     ? "border-[var(--primary,#DA7856)] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-secondary)]",
                 )}
               >
-                {label}
+                {key === "account" ? <>
+                  <CircleUserRound size={16} />
+                  <span className="max-w-44 truncate">{account.data?.name ?? "Profile"}</span>
+                </> : label}
               </Link>
             );
           })}
         </nav>
       )}
+      {section === "account" ? <AccountSettings /> : <>
       {query.data.error && (
         <p role="alert" className="text-sm text-[var(--status-err)]">
           Using the last valid settings. Fix config.json on disk before saving. {query.data.error}
@@ -238,6 +248,7 @@ export function SettingsPage() {
           </>
         )}
       </fieldset>
+      </>}
     </div>
   );
 }

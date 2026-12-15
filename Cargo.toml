@@ -69,3 +69,7 @@ cast_lossless = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Keep password hashing usable in debug builds without reducing its work factor.
+[profile.dev.package.argon2]
+opt-level = 3

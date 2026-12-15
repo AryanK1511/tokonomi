@@ -53,7 +53,7 @@ it("releases the Hub stream while hidden and catches up when Machines is visible
   const streams = vi.fn(() => Object.assign(new EventTarget(), { close: vi.fn(), onopen: vi.fn() }));
   vi.stubGlobal("EventSource", streams);
   const { unmount } = renderAppAt("/machines");
-  const indicator = screen.getByTestId("sse-indicator");
+  const indicator = await screen.findByTestId("sse-indicator");
   await screen.findByText("mbp-m4-max.local");
   expect(streams).not.toHaveBeenCalled();
 

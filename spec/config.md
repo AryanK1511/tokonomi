@@ -117,6 +117,8 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 
 ## Config File Lifecycle on the Hub (`CFG`)
 
+The dashboard API rules below apply after the [Hub access checks](hub.md#route-split). Local file edits and CLI commands require no **Browser Session**.
+
 - `R-CFG-10` [golden]: When the **Hub** starts and its **Tokonomi Config** file does not exist, the **Hub** shall create the default **Tokonomi Config** at that path under the no-clobber rule of `R-INIT-10` and start with the file found at that path.
 - `R-CFG-11` [negative]: If the **Tokonomi Config** file exists but fails parsing or validation when the **Hub** starts, then the **Hub** shall exit with a non-zero status, write the file path, line, column, and reason to `stderr`, and leave the file byte-for-byte unchanged.
 - `R-CFG-12` [golden]: When `GET /api/v1/config` is requested, the **Hub** shall respond `200` with JSON `{config, revision, error}` and an `ETag` header holding the quoted **Revision**, where `config` is the active **Tokonomi Config** and `error` is `null` unless the on-disk file currently fails validation.

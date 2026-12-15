@@ -1,3 +1,6 @@
+#[path = "contracts/dashboard.rs"]
+mod dashboard;
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -168,7 +171,9 @@ async fn send(
     let request = builder
         .body(Body::from(body.unwrap_or("").to_owned()))
         .map_err(|e| e.to_string())?;
-    let Ok(response) = router(state.clone()).oneshot(request).await;
+    let Ok(response) = router(state.clone())
+        .oneshot(dashboard::authorize(state, request).await?)
+        .await;
     let status = response.status();
     let bytes = response
         .into_body()
@@ -756,3 +761,6 @@ proptest! {
         prop_assert!(!audit.contains("tkj_") && !audit.contains("tks_"));
     }
 }
+
+#[path = "contracts/owner.rs"]
+mod owner;

@@ -1,3 +1,6 @@
+#[path = "contracts/dashboard.rs"]
+mod dashboard;
+
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -110,7 +113,9 @@ impl Hub {
             builder = builder.header(*name, value);
         }
         let request = builder.body(Body::from(body.unwrap_or_default()))?;
-        let Ok(response) = router(self.state.clone()).oneshot(request).await;
+        let Ok(response) = router(self.state.clone())
+            .oneshot(dashboard::authorize(&self.state, request).await?)
+            .await;
         let status = response.status();
         let headers = response.headers().clone();
         let bytes = response.into_body().collect().await?.to_bytes();

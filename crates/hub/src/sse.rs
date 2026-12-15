@@ -116,6 +116,8 @@ impl EventBroadcaster {
 
 pub(crate) struct HubEventStream {
     rx: mpsc::Receiver<HubStreamEvent>,
+    state: HubState,
+    session: String,
 }
 
 impl Stream for HubEventStream {
@@ -124,6 +126,14 @@ impl Stream for HubEventStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match self.rx.poll_recv(cx) {
             Poll::Ready(Some(item)) => {
+                if !self
+                    .state
+                    .store
+                    .browser_active(&self.session, self.state.clock.now_us())
+                    .unwrap_or(false)
+                {
+                    return Poll::Ready(None);
+                }
                 let data = serde_json::to_string(&item).unwrap_or_else(|_| "{}".to_owned());
                 let event = Event::default().event(item.event_type).data(data);
                 Poll::Ready(Some(Ok(event)))
@@ -136,6 +146,7 @@ impl Stream for HubEventStream {
 
 pub(crate) async fn stream_route(
     State(state): State<HubState>,
+    axum::Extension(current): axum::Extension<crate::browser::Current>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut bcast = state.events.subscribe();
     let mut closing = state.events.closing.subscribe();
@@ -143,12 +154,21 @@ pub(crate) async fn stream_route(
     let ping_every = state.sse_ping_interval;
     let (tx, rx) = mpsc::channel(CLIENT_CHANNEL_CAPACITY);
 
+    let store = state.store.clone();
+    let session = current.0.clone();
     let forward = async move {
+        // A separate CLI process can revoke access without an in-process event.
+        let mut check = tokio::time::interval(Duration::from_millis(500));
         let mut ticker = tokio::time::interval(ping_every);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = tx.closed() => break,
+                _ = check.tick() => {
+                    if !store.browser_active(&session, clock.now_us()).unwrap_or(false) {
+                        break;
+                    }
+                },
                 _ = ticker.tick() => {
                     let ev = HubStreamEvent::ping(format_ts_us(clock.now_us()));
                     if tx.send(ev).await.is_err() {
@@ -176,5 +196,9 @@ pub(crate) async fn stream_route(
         }
     });
 
-    Sse::new(HubEventStream { rx })
+    Sse::new(HubEventStream {
+        rx,
+        state,
+        session: current.0,
+    })
 }

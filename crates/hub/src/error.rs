@@ -35,3 +35,9 @@ pub(crate) fn error_response(err: &HubError) -> Response {
     };
     (status, Json(json!({ "error": err.to_string() }))).into_response()
 }
+
+impl IntoResponse for HubError {
+    fn into_response(self) -> Response {
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    }
+}
