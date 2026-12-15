@@ -113,29 +113,83 @@ export class ConfigConflictError extends HttpError {
   }
 }
 
+function isObject(value: unknown) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function checkLogging(policy: HubLoggingOverride | undefined, field: string) {
+  if (policy === undefined) return;
+  if (!isObject(policy) || (policy.redaction !== undefined && !isObject(policy.redaction)))
+    throw new SyntaxError("Expected an object for " + field + " and its redaction policy");
+  for (const list of [
+    policy.tools,
+    policy.exclude_projects,
+    policy.exclude_trace_projects,
+    policy.redaction?.extra_patterns,
+  ]) {
+    if (list === undefined || (field !== "capture" && list === null)) continue;
+    if (!Array.isArray(list) || list.some((v) => typeof v !== "string"))
+      throw new SyntaxError(field + " tools, exclusions and patterns must be lists of strings");
+  }
+}
+
+function checkMappings({ usage_mappings: rules, subscriptions }: TokonomiConfig) {
+  if (rules === undefined) return;
+  if (!Array.isArray(rules)) throw new SyntaxError("Expected a usage_mappings array");
+  const ids = new Set(subscriptions?.map((s) => s.id));
+  rules.forEach((rule, i) => {
+    const selectors = [rule?.tool, rule?.provider, rule?.machine_id].filter((v) => v != null);
+    if (!selectors.length || selectors.some((v) => typeof v !== "string" || !v.trim()))
+      throw new SyntaxError("usage_mappings[" + i + "] needs a tool, provider or machine ID");
+    const { api, subscription_id: id } = rule;
+    const useApi = api === true && id == null;
+    const usePlan = api == null && typeof id === "string" && ids.has(id);
+    if (!useApi && !usePlan)
+      throw new SyntaxError(
+        "usage_mappings[" + i + "] needs API billing or one existing subscription",
+      );
+  });
+}
+
+// Check editable shapes before a raw draft enters the form. The Hub validates the full document.
 export function parseConfigJson(text: string): TokonomiConfig {
   const value = parseExactJson(text);
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new SyntaxError("Expected a settings object");
-  }
+  if (!isObject(value)) throw new SyntaxError("Expected a settings object");
   const draft = value as TokonomiConfig;
   if (draft.hub?.local_collection !== undefined && typeof draft.hub.local_collection !== "boolean")
     throw new SyntaxError("hub.local_collection must be a boolean");
   const days = draft.capture?.trace_retention_days;
   if (days != null && ((typeof days !== "number" && typeof days !== "bigint") || days <= 0))
     throw new SyntaxError("capture.trace_retention_days must be a positive integer or null");
-  for (const section of ["watcher", "capture", "sync"] as const) {
-    const part = draft[section];
-    if (part !== undefined && (part === null || Array.isArray(part) || typeof part !== "object"))
-      throw new SyntaxError(`Expected an object for ${section}`);
-  }
-  for (const list of [
-    draft.capture?.exclude_projects,
-    draft.capture?.exclude_trace_projects,
-    draft.capture?.redaction?.extra_patterns,
+  for (const section of [
+    "watcher",
+    "capture",
+    "sync",
+    "hub",
+    "model_aliases",
+    "pricing_overrides",
   ]) {
-    if (list !== undefined && (!Array.isArray(list) || list.some((v) => typeof v !== "string")))
-      throw new SyntaxError("Capture exclusions and redaction patterns must be lists of strings");
+    if (draft[section] !== undefined && !isObject(draft[section]))
+      throw new SyntaxError("Expected an object for " + section);
+  }
+  checkLogging(draft.capture, "capture");
+  checkLogging(draft.hub?.logging, "hub.logging");
+  const machines = draft.hub?.machines;
+  if (machines !== undefined && !isObject(machines))
+    throw new SyntaxError("Expected an object for hub.machines");
+  for (const [id, machine] of Object.entries(machines ?? {})) {
+    if (
+      !isObject(machine) ||
+      (machine.hostname !== undefined && typeof machine.hostname !== "string")
+    )
+      throw new SyntaxError("Expected a machine entry with an optional hostname for " + id);
+    checkLogging(machine.logging, "hub.machines." + id + ".logging");
+  }
+  if (Object.values(draft.model_aliases ?? {}).some((v) => typeof v !== "string"))
+    throw new SyntaxError("Model aliases must refer to model IDs");
+  for (const [id, card] of Object.entries(draft.pricing_overrides ?? {})) {
+    if (!isObject(card?.base) || (card.above_200k != null && !isObject(card.above_200k)))
+      throw new SyntaxError("Expected a rate card for " + id);
   }
   if (draft.subscriptions !== undefined) {
     if (!Array.isArray(draft.subscriptions))
@@ -160,6 +214,7 @@ export function parseConfigJson(text: string): TokonomiConfig {
       }
     });
   }
+  checkMappings(draft);
   return draft;
 }
 
