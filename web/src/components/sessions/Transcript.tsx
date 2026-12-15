@@ -213,7 +213,7 @@ function Turns({
                 <span className="font-medium">{roleLabel(turn.role)}</span>
                 {(turn.tool_name || turn.model) && (
                   <span className="font-mono text-[var(--text-secondary)]">
-                    {turn.tool_name || turn.model}
+                    {turn.tool_name ? <Highlight text={turn.tool_name} query={query} /> : turn.model}
                   </span>
                 )}
                 {turn.timestamp && (
