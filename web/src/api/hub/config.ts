@@ -268,8 +268,9 @@ export function useSaveConfigMutation(
   return useMutation({
     ...callbacks,
     mutationFn: ({ nextConfig, etag }: SaveConfigVariables) => saveConfig(nextConfig, etag),
-    onSuccess: (...args) => {
-      queryClient.setQueryData(hubKeys.config(), args[0]);
+    onSuccess: async (...args) => {
+      // A sparse PUT preserves Agent-owned fields on disk but returns only a revision.
+      await queryClient.invalidateQueries({ queryKey: hubKeys.config() });
       for (const key of [
         hubKeys.overview,
         hubKeys.attribution,

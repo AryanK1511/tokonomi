@@ -44,7 +44,7 @@ export function SettingsPage() {
       setError("");
     },
   });
-  if (!query.data) {
+  if (!query.data || (query.isError && !draft)) {
     return query.isError ? (
       <HubUnavailableBanner error={query.error} onRetry={() => void query.refetch()} />
     ) : (

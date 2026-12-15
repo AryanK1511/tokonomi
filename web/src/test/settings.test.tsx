@@ -37,7 +37,7 @@ function mockConfigRefresh() {
 describe("Settings", () => {
   beforeEach(() => {
     hub.reset();
-    requests.mockClear();
+    requests.mockReset().mockImplementation(hubFetchMock);
     vi.stubGlobal("fetch", requests);
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -148,9 +148,33 @@ describe("Settings", () => {
     const etag = hub.currentEtag();
     edit("Trace retention (days)", "7");
     await user.click(save());
-    await waitFor(() => expect(hub.config.capture).toEqual({ ...capture, trace_retention_days: 7 }));
+    await waitFor(() =>
+      expect(hub.config.capture).toEqual({ ...capture, trace_retention_days: 7 }),
+    );
     const writes = requests.mock.calls.filter(([, init]) => init?.method === "PUT");
     expect(new Headers(writes[1][1]?.headers).get("If-Match")).toBe(etag);
+  });
+
+  // Covers: R-VIEW-7 R-LFT-8
+  it("offers retry without displaying an old policy if reloading after save fails", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings?section=privacy");
+    await user.click(await screen.findByRole("switch", { name: "Capture local traces" }));
+    let failed = false;
+    requests.mockImplementation((url, init) => {
+      if (String(url) === "/api/v1/config" && !init?.method && !failed) {
+        failed = true;
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return hubFetchMock(url, init);
+    });
+    await user.click(save());
+    const retry = await screen.findByRole("button", { name: /retry/i });
+    expect(hub.config.capture?.traces).toBe(false);
+    expect(screen.queryByRole("switch", { name: "Capture local traces" })).toBeNull();
+    await user.click(retry);
+    expect(await screen.findByRole("switch", { name: "Capture local traces" })).not.toBeChecked();
+    expect(requests.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   });
 
   // Covers: R-VIEW-7 R-VIEW-18 R-CFG-15
