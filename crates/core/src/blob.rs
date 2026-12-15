@@ -52,7 +52,7 @@ impl LocalFsBlobStore {
     }
 }
 
-fn is_valid_key(key: &str) -> bool {
+pub fn is_valid_key(key: &str) -> bool {
     let parts: Vec<&str> = key.split('/').collect();
     let [prefix, machine, tool, hash, file] = parts.as_slice() else {
         return false;

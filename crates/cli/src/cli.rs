@@ -88,13 +88,14 @@ where
     }
 
     match subcommand {
+        "--version" | "upgrade" | "uninstall" => crate::release::maintenance(subcommand, rest).map_err(CliError::Args),
         "local" => crate::commands::local::run_local(&strings[2..], cache_dir, fetcher, now),
         "agent" => crate::commands::agent::run_agent(&strings[2..]),
         "pricing" => crate::commands::pricing::run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
+            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage & ROI summary\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(

@@ -47,6 +47,7 @@ $RECYCLE.BIN/
 
 # Future web / site / JS tooling
 node_modules/
+.pnpm-store/
 dist/
 .astro/
 .vite/

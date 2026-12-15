@@ -18,8 +18,8 @@ pub const DEFAULT_LITELLM_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 pub const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/api.json";
 
-const LITELLM_CACHE_FILE: &str = "litellm.json";
-const MODELS_DEV_CACHE_FILE: &str = "models_dev.json";
+pub(crate) const LITELLM_CACHE_FILE: &str = "litellm.json";
+pub(crate) const MODELS_DEV_CACHE_FILE: &str = "models_dev.json";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogEndpoints {
