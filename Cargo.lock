@@ -1596,7 +1596,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokonomi-core",
- "tokonomi-integrations",
 ]
 
 [[package]]

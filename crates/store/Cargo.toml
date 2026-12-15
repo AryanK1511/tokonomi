@@ -20,7 +20,6 @@ tokonomi-core = { path = "../core", version = "0.1.0" }
 [dev-dependencies]
 rusqlite.workspace = true
 sha2.workspace = true
-tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 proptest.workspace = true
 tempfile.workspace = true
 
