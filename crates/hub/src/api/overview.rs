@@ -13,6 +13,7 @@ use ts_rs::TS;
 use super::activity::Activity;
 use super::billing::{SpendDto, monthly_billing};
 use super::buckets::BurnPointDto;
+use super::groups::SessionGroups;
 use super::machines::{MachineSummaryDto, build_machine_summaries};
 use super::{bad_request, format_ts_us, ratio_bps};
 use crate::HubState;
@@ -97,7 +98,7 @@ pub(crate) async fn overview_route(
 
     let mut total_tokens = TokenCounts::default();
     let mut subagent_tokens = 0u64;
-    let mut sessions_all: BTreeSet<(String, Tool, String)> = BTreeSet::new();
+    let groups = SessionGroups::load(&state)?;
     let mut tokens_by_tool: BTreeMap<Tool, TokenCounts> = BTreeMap::new();
     let mut events_by_tool: BTreeMap<Tool, u64> = BTreeMap::new();
     let mut sessions_by_tool: BTreeMap<Tool, BTreeSet<(String, String)>> = BTreeMap::new();
@@ -107,7 +108,7 @@ pub(crate) async fn overview_route(
         if ev.is_subagent {
             subagent_tokens = subagent_tokens.saturating_add(ev.tokens.total());
         }
-        sessions_all.insert((row.machine_id.clone(), ev.tool, ev.session_id.clone()));
+        let root = groups.event_root(&row.machine_id, ev);
 
         let t_tok = tokens_by_tool.entry(ev.tool).or_default();
         *t_tok = t_tok.saturating_add(&ev.tokens);
@@ -116,7 +117,7 @@ pub(crate) async fn overview_route(
         sessions_by_tool
             .entry(ev.tool)
             .or_default()
-            .insert((row.machine_id.clone(), ev.session_id.clone()));
+            .insert((root.0, root.2));
     }
 
     let by_tool: Vec<ToolUsageSummaryDto> = tokens_by_tool
@@ -143,6 +144,7 @@ pub(crate) async fn overview_route(
     let active_machine_count = machines.iter().filter(|m| m.status == "online").count();
     let total_machine_count = machines.len();
 
+    let session_count = by_tool.iter().map(|t| t.session_count).sum();
     let dto = OverviewResponseDto {
         range: scope.range,
         interval: scope.interval,
@@ -161,7 +163,7 @@ pub(crate) async fn overview_route(
         overall_roi_bps: monthly.roi_bps,
         active_machine_count,
         total_machine_count,
-        session_count: u64::try_from(sessions_all.len()).unwrap_or(u64::MAX),
+        session_count,
         subagent_share_bps: ratio_bps(subagent_tokens, total_tokens.total()),
         cache_hit_ratio_bps: ratio_bps(total_tokens.cache_read_tokens, total_input_side),
         by_tool,

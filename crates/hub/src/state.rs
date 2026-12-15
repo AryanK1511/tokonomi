@@ -121,11 +121,6 @@ impl HubState {
             .clone()
     }
 
-    pub(crate) fn configured_prices(&self) -> tokonomi_core::pricing::ConfiguredPrices {
-        let catalog = self.price_catalog();
-        self.with_document(|config| config.configured_prices(catalog))
-    }
-
     pub fn with_sse_ping_interval(mut self, interval: Duration) -> Self {
         self.sse_ping_interval = interval;
         self

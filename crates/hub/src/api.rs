@@ -13,6 +13,7 @@ mod billing;
 mod buckets;
 pub(crate) use billing::billing_route;
 mod attribution;
+mod groups;
 mod integrations;
 mod machines;
 pub(crate) use integrations::{integration_route, integrations_route, update_integration_route};

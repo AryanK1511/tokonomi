@@ -9,6 +9,7 @@ use tokonomi_core::pricing::{grouped_prices, price_events};
 use tokonomi_store::hub::HubUsageEvent;
 use ts_rs::TS;
 
+use super::groups::SessionGroups;
 use super::{
     activity::{Activity, project_key, provider_key},
     bad_request, ratio_bps,
@@ -138,6 +139,7 @@ pub(crate) async fn attribution_route(
         .collect();
     let catalog = scope.config.configured_prices(state.price_catalog());
 
+    let sessions = SessionGroups::load(&state)?;
     let mut groups: BTreeMap<String, GroupAccumulator> = BTreeMap::new();
     let mut total_tokens = 0u64;
     let total_cost_nanodollars =
@@ -221,9 +223,7 @@ pub(crate) async fn attribution_route(
             entry.tool = None;
         }
         entry.tokens = entry.tokens.saturating_add(&event.tokens);
-        entry
-            .sessions
-            .insert((m_id, event.tool, event.session_id.clone()));
+        entry.sessions.insert(sessions.event_root(&m_id, &event));
         entry.events.push(event);
     }
 
