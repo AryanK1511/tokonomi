@@ -23,7 +23,6 @@ export function catalogFrom(data?: IntegrationsResponse) {
   return {
     integrations,
     tools: integrations.filter((item) => item.capabilities.includes("usage")),
-    providers: integrations.filter((item) => item.access && item.capabilities.includes("account")),
     plans: data?.plans ?? [],
     local: data?.local_machine_id,
     byId,

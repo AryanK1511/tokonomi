@@ -7,16 +7,26 @@ import type { RateCard } from "./generated/RateCard";
 export type { RateCard };
 export type { ModelRates } from "./generated/ModelRates";
 export type { TierMode } from "./generated/TierMode";
-import type { Billing } from "./billing";
 import { hubKeys } from "./keys";
 import type { MutationCallbacks } from "./mutation";
 import type { ToolId } from "./types";
 
-// shortcut: hand-written because the hub serves config.json as untyped JSON; generate once the hub returns a typed config DTO.
+// The Hub exposes the original config.json document, including omitted defaults.
 export interface HubSubscription {
+  id: string;
   provider: string;
   plan: string;
-  custom_monthly_usd?: number | string;
+  price_usd?: string;
+  period?: "monthly" | "annual";
+  include_in_roi?: boolean;
+}
+
+export interface UsageMapping {
+  tool?: ToolId;
+  provider?: string;
+  machine_id?: string;
+  subscription_id?: string;
+  api?: true;
 }
 
 export interface HubRedactionOverride {
@@ -71,7 +81,8 @@ export interface TokonomiConfig {
   capture?: CapturePolicy;
   sync?: { usage?: boolean; traces?: boolean };
   subscriptions: HubSubscription[];
-  billing?: Billing;
+  usage_mappings?: UsageMapping[];
+  reporting_time_zone?: string | null;
   model_aliases?: Record<string, string>;
   pricing_overrides?: Record<string, RateCard>;
   hub: HubSettings;
@@ -132,13 +143,16 @@ export function parseConfigJson(text: string): TokonomiConfig {
     // Reject quoted overrides in the raw editor before they can become form inputs.
     const originals = JSON.parse(text).subscriptions;
     draft.subscriptions.forEach((entry, i) => {
-      if (typeof entry?.provider !== "string" || typeof entry.plan !== "string") {
-        throw new SyntaxError("Expected a subscription provider and plan");
+      if (
+        typeof entry?.id !== "string" ||
+        typeof entry.provider !== "string" ||
+        typeof entry.plan !== "string"
+      ) {
+        throw new SyntaxError("Expected a subscription ID, provider and plan");
       }
       if (
-        entry.custom_monthly_usd != null &&
-        (typeof originals[i].custom_monthly_usd !== "number" ||
-          parseAmount(String(entry.custom_monthly_usd)) == null)
+        entry.price_usd !== undefined &&
+        (typeof originals[i].price_usd !== "number" || parseAmount(String(entry.price_usd)) == null)
       ) {
         throw new SyntaxError(
           "Use a non-negative USD number with up to nine decimal places and no exponent",
@@ -152,10 +166,10 @@ export function parseConfigJson(text: string): TokonomiConfig {
 export function formatConfigJson(config: TokonomiConfig): string {
   if (!Array.isArray(config.subscriptions)) return stringifyExactJson(config);
   const subscriptions = config.subscriptions.map((entry) => {
-    if (entry?.custom_monthly_usd == null) return entry;
-    const amount = parseAmount(String(entry.custom_monthly_usd));
-    if (amount === null) return entry;
-    return { ...entry, custom_monthly_usd: json.rawJSON(decimalAmount(amount)) };
+    if (entry?.price_usd == null) return entry;
+    const amount = parseAmount(String(entry.price_usd));
+    if (amount === null) throw new SyntaxError("Invalid price_usd");
+    return { ...entry, price_usd: json.rawJSON(decimalAmount(amount)) };
   });
   return stringifyExactJson({ ...config, subscriptions });
 }
