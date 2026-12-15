@@ -52,8 +52,10 @@ export function formatTokens(count: number | bigint): string {
   return formatInteger(count);
 }
 
+const integer = new Intl.NumberFormat("en-US");
+
 export function formatInteger(count: number | bigint): string {
-  return new Intl.NumberFormat("en-US").format(count);
+  return integer.format(count);
 }
 
 export function formatDuration(ms: number): string {

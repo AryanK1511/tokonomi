@@ -47,6 +47,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Covers: R-VIEW-9 R-VIEW-15
+it("keeps large results navigable without mounting every session up front", async () => {
+  const sessions = Array.from({ length: 104 }, (_, i) => ({
+    ...hubFixture.sessions[0],
+    session_id: "batch-" + (i + 1),
+    contributions: [],
+  }));
+  vi.spyOn(hubFixture, "getSessions").mockReturnValue(sessions);
+  const user = open("/sessions");
+  expect(await screen.findByText("104 sessions")).toBeVisible();
+  expect(screen.getByText("batch-100")).toBeVisible();
+  expect(screen.queryByText("batch-101")).toBeNull();
+  await user.click(screen.getByRole("button", { name: /Show more sessions/ }));
+  expect(screen.getByText("batch-101")).toHaveFocus();
+  expect(screen.getByText("batch-104")).toBeVisible();
+  expect(screen.queryByText(/Show more sessions/)).toBeNull();
+  expect(
+    fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/sessions")),
+  ).toHaveLength(1);
+});
+
 function withChild() {
   const root = hubFixture.sessions[0];
   const child = {

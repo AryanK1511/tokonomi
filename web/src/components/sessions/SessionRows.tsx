@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, GitBranch } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import type { SessionSummary } from "@/api/hub/sessions";
 import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
+import { Button } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
 import {
   formatApiValue,
@@ -15,6 +16,8 @@ import { formatTimestamp } from "@/lib/time";
 import { Highlight, roleLabel } from "./Highlight";
 import { detailUrl, scopedUsage } from "./navigation";
 
+const pageSize = 100;
+
 type Props = {
   sessions: SessionSummary[];
   measure?: "cost" | "tokens";
@@ -23,11 +26,20 @@ type Props = {
 };
 
 export function SessionRows({ sessions, measure, showShares = false, query = "" }: Props) {
+  const [limit, setLimit] = useState(pageSize);
+  const table = useRef<HTMLTableElement>(null);
+  useEffect(() => {
+    if (limit > pageSize) table.current?.tBodies[limit - pageSize]?.querySelector("a")?.focus();
+  }, [limit]);
   const { params, zone } = useActivity();
   const { pathname, search } = useLocation();
   const context = { params, zone, returnTo: { pathname, search }, showShares, query };
   return (
-    <table aria-label="Sessions" className="w-full table-fixed text-left text-[13px] max-sm:block">
+    <table
+      ref={table}
+      aria-label="Sessions"
+      className="w-full table-fixed text-left text-[13px] max-sm:block"
+    >
       <thead className="border-y bg-[var(--bg-elevated)] text-[var(--text-secondary)] max-sm:sr-only">
         <tr className="[&>th]:px-2 [&>th]:py-2.5 [&>th]:font-medium">
           <th className="pl-3!">Session</th>
@@ -43,13 +55,25 @@ export function SessionRows({ sessions, measure, showShares = false, query = "" 
           )}
         </tr>
       </thead>
-      {sessions.map((session) => (
+      {sessions.slice(0, limit).map((session) => (
         <SessionGroup
           key={JSON.stringify([session.machine_id, session.tool, session.session_id, query])}
           session={session}
           {...context}
         />
       ))}
+      {sessions.length > limit && (
+        <tfoot className="max-sm:block">
+          <tr className="max-sm:block">
+            <td colSpan={showShares ? 7 : 6} className="py-3 text-center max-sm:block">
+              <Button onClick={() => setLimit(limit + pageSize)}>Show more sessions</Button>
+              <span className="ml-3 text-xs text-[var(--text-secondary)]">
+                {formatInteger(limit)} of {formatInteger(sessions.length)}
+              </span>
+            </td>
+          </tr>
+        </tfoot>
+      )}
     </table>
   );
 }
