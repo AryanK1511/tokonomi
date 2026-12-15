@@ -2,8 +2,8 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokonomi_core::model::Tool;
 use tokonomi_integrations::config::{
-    CollectionPolicy, ConfigError, HubConfig, RedactionPolicy, bundled_plan_catalog,
-    default_tokonomi_config_json, parse_tokonomi_config, parse_usd_nanodollars,
+    CollectionPolicy, ConfigError, HubConfig, bundled_plan_catalog, default_tokonomi_config_json,
+    parse_tokonomi_config, parse_usd_nanodollars,
 };
 
 fn default_config() -> Value {
@@ -15,8 +15,7 @@ fn default_config() -> Value {
             "logging": {
                 "traces": true,
                 "exclude_projects": [],
-                "exclude_trace_projects": [],
-                "redaction": { "enabled": true, "extra_patterns": [] }
+                "exclude_trace_projects": []
             },
             "machines": {}
         }
@@ -222,19 +221,37 @@ fn bind_address_follows_server_url_scheme() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-// Covers: R-CFG-8
+// Covers: R-CFG-42, R-LFT-6
 #[test]
-fn invalid_extra_pattern_is_rejected_with_its_text() {
-    let err = parse_hub_config(&with(
-        &["hub", "logging", "redaction", "extra_patterns"],
-        json!(["ok-[0-9]+", "(unclosed"]),
-    ));
-    assert!(err.err().is_some_and(|e| e.message.contains("(unclosed")));
+fn default_config_and_resolved_policy_omit_trace_redaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let config = default_tokonomi_config_json();
+    let value: Value = serde_json::from_str(&config)?;
+    for section in [&value["capture"], &value["hub"]["logging"]] {
+        assert_eq!(section["traces"], true);
+        assert!(section.get("redaction").is_none(), "{section}");
+    }
+    assert_eq!(value["sync"], json!({"usage":true,"traces":true}));
+    let policy = parse_hub_config(&config)?.collection_policy("m_x");
+    assert!(serde_json::to_value(policy)?.get("redaction").is_none());
+    Ok(())
+}
 
-    let mut config = default_config();
-    config["hub"]["machines"] = json!({ "m_x": { "hostname": "h", "logging": { "redaction": { "extra_patterns": ["[z-a]"] } } } });
-    let err = parse_hub_config(&config.to_string());
-    assert!(err.err().is_some_and(|e| e.message.contains("[z-a]")));
+// Covers: R-CFG-42, R-CFG-9
+#[test]
+fn obsolete_redaction_is_unknown_even_with_valid_patterns() {
+    let old = json!({"enabled":false,"extra_patterns":["example"]});
+    for config in [
+        json!({"capture":{"redaction":old}}),
+        json!({"hub":{"logging":{"redaction":old}}}),
+        json!({"hub":{"machines":{"m_x":{"hostname":"x","logging":{"redaction":old}}}}}),
+    ] {
+        let result = parse_tokonomi_config(&config.to_string());
+        assert!(
+            result.is_err_and(|e| e.message.contains("redaction")),
+            "{config}"
+        );
+    }
 }
 
 // Covers: R-CFG-9
@@ -279,16 +296,12 @@ fn default_config_text_parses_to_hub_defaults() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-fn policy(traces: bool, tools: &[Tool], enabled: bool, patterns: &[&str]) -> CollectionPolicy {
+fn policy(traces: bool, tools: &[Tool]) -> CollectionPolicy {
     CollectionPolicy {
         traces,
         tools: tools.to_vec(),
         exclude_projects: vec![],
         exclude_trace_projects: vec![],
-        redaction: RedactionPolicy {
-            enabled,
-            extra_patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
-        },
     }
 }
 
@@ -298,10 +311,9 @@ fn collection_policy_replaces_set_fields_and_inherits_omitted_ones()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut config = default_config();
     config["hub"]["logging"]["exclude_projects"] = json!(["github.com/acme/secret"]);
-    config["hub"]["logging"]["redaction"]["extra_patterns"] = json!(["acme-[0-9]+"]);
     config["hub"]["machines"] = json!({
-        "m_a": { "hostname": "a", "logging": { "tools": ["codex"], "redaction": { "enabled": false } } },
-        "m_b": { "hostname": "b", "logging": { "exclude_projects": [], "redaction": { "extra_patterns": ["b-[0-9]+"] } } },
+        "m_a": { "hostname": "a", "logging": { "tools": ["codex"] } },
+        "m_b": { "hostname": "b", "logging": { "exclude_projects": [] } },
         "m_c": { "hostname": "c" }
     });
     let parsed = parse_hub_config(&config.to_string())?;
@@ -313,13 +325,9 @@ fn collection_policy_replaces_set_fields_and_inherits_omitted_ones()
         a.exclude_projects,
         vec!["github.com/acme/secret".to_owned()]
     );
-    assert!(!a.redaction.enabled);
-    assert_eq!(a.redaction.extra_patterns, vec!["acme-[0-9]+".to_owned()]);
 
     let b = parsed.collection_policy("m_b");
     assert!(b.exclude_projects.is_empty());
-    assert!(b.redaction.enabled);
-    assert_eq!(b.redaction.extra_patterns, vec!["b-[0-9]+".to_owned()]);
     assert_eq!(
         b.tools,
         tokonomi_integrations::registry::Registry::builtin().tools()
@@ -333,7 +341,7 @@ fn collection_policy_replaces_set_fields_and_inherits_omitted_ones()
 // Covers: R-CFG-31
 #[test]
 fn collection_policy_allows_only_listed_tools() {
-    let p = policy(true, &[Tool::Codex], true, &[]);
+    let p = policy(true, &[Tool::Codex]);
     assert!(p.allows_tool(Tool::Codex));
     assert!(!p.allows_tool(Tool::ClaudeCode));
     assert!(!p.allows_tool(Tool::Antigravity));

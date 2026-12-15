@@ -14,9 +14,7 @@ pub use document::{
 };
 pub use error::ConfigError;
 pub use hub::{HubConfig, HubSection};
-pub use policy::{
-    CollectionPolicy, LoggingOverride, MachineEntry, RedactionOverride, RedactionPolicy,
-};
+pub use policy::{CollectionPolicy, LoggingOverride, MachineEntry};
 pub use sources::{SourceSettings, SourcesSection, WatcherSection};
 pub use subscriptions::{Subscription, SubscriptionPeriod, UsageMapping, parse_usd_nanodollars};
 pub use sync::{CapturePolicy, EffectiveSyncFilter, SyncPolicy, resolve_effective_sync_filter};

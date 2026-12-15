@@ -72,7 +72,6 @@ impl HubStore {
                 captured_at_us: jiff::Timestamp::now().as_microsecond(),
                 project: None,
                 synced_at_us: None,
-                capture_pattern_hashes: None,
             })
             .execute(&mut *conn)?;
         Ok(PutChunkOutcome::Stored)

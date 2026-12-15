@@ -203,7 +203,7 @@ function JoinCommand({
           in <code>hub.server.url</code> and generate a new command.
         </p>
       )}
-      <p>By default, eligible prior usage and redacted transcripts sync to this Hub.</p>
+      <p>By default, eligible prior usage and original transcripts sync to this Hub. Transcripts can include credentials.</p>
       {token.machine_id && (
         <p>
           Enrollment replaces this machine’s secret and restores access. If it already has

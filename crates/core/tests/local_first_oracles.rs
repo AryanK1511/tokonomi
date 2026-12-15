@@ -2,9 +2,8 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use tokonomi_core::model::Tool;
-use tokonomi_core::redact::redact_trace_bytes;
 use tokonomi_integrations::config::{
-    CapturePolicy, CollectionPolicy, RedactionPolicy, SyncPolicy, default_tokonomi_config_json,
+    CapturePolicy, CollectionPolicy, SyncPolicy, default_tokonomi_config_json,
     parse_tokonomi_config, resolve_effective_sync_filter,
 };
 
@@ -23,7 +22,6 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     );
     assert!(empty_parsed.capture.exclude_projects.is_empty());
     assert!(empty_parsed.capture.exclude_trace_projects.is_empty());
-    assert!(empty_parsed.capture.redaction.enabled);
     assert_eq!(empty_parsed.capture.trace_retention_days, None);
     assert!(empty_parsed.sync.usage);
     assert!(empty_parsed.sync.traces);
@@ -51,7 +49,6 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
             "traces": false,
             "exclude_projects": ["github.com/org/secret"],
             "exclude_trace_projects": ["github.com/org/private/*"],
-            "redaction": { "enabled": true, "extra_patterns": ["CORP_[0-9]+"] },
             "trace_retention_days": 90
           },
           "sync": { "usage": true, "traces": false },
@@ -82,13 +79,9 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert_eq!(custom.hub.server_url, "https://hub.example.com");
     assert!(!custom.hub.local_collection);
 
-    // Negative cases: unknown key, invalid regex, invalid tool, bad hub URL, bad plan, retention = 0.
+    // Negative cases: unknown key, invalid tool, bad hub URL, bad plan, retention = 0.
     let bad_cases = [
         (r#"{"unknown_top": 1}"#, "unknown_top"),
-        (
-            r#"{"capture":{"redaction":{"extra_patterns":["[unclosed"]}}}"#,
-            "[unclosed",
-        ),
         (r#"{"sources":{"cursor":{}}}"#, "cursor"),
         (
             r#"{"hub":{"server":{"url":"http://remote.example.com:7742"}}}"#,
@@ -127,15 +120,13 @@ fn effective_sync_filter_intersects_capture_sync_and_remote_policy() {
         tools: vec![Tool::ClaudeCode, Tool::Codex],
         exclude_projects: vec!["github.com/local/blocked".to_owned()],
         exclude_trace_projects: vec!["github.com/local/no-trace/*".to_owned()],
-        redaction: RedactionPolicy::default(),
-        trace_retention_days: None,
+        ..Default::default()
     };
     let remote = CollectionPolicy {
         traces: true,
         tools: vec![Tool::Codex, Tool::Antigravity],
         exclude_projects: vec!["github.com/hub/blocked".to_owned()],
         exclude_trace_projects: vec!["github.com/hub/no-trace".to_owned()],
-        redaction: RedactionPolicy::default(),
     };
 
     let both_on = resolve_effective_sync_filter(
@@ -209,15 +200,13 @@ proptest! {
             tools: vec![Tool::ClaudeCode, Tool::Codex],
             exclude_projects: vec!["secret/one".to_owned()],
             exclude_trace_projects: vec!["private/two".to_owned()],
-            redaction: RedactionPolicy::default(),
-            trace_retention_days: None,
+            ..Default::default()
         };
         let remote = CollectionPolicy {
             traces: hub_traces,
             tools: vec![Tool::ClaudeCode, Tool::Antigravity],
             exclude_projects: vec!["hub/three".to_owned()],
             exclude_trace_projects: vec!["hub/four".to_owned()],
-            redaction: RedactionPolicy::default(),
         };
         let filter = resolve_effective_sync_filter(
             &capture,
@@ -237,90 +226,5 @@ proptest! {
         prop_assert!(!filter.allows_usage(Tool::ClaudeCode, Some("hub/three")));
         prop_assert!(!filter.allows_trace(Tool::ClaudeCode, Some("private/two")));
         prop_assert!(!filter.allows_trace(Tool::ClaudeCode, Some("hub/four")));
-    }
-}
-
-// Covers: R-LFT-10
-#[test]
-fn unified_redactor_redacts_tokonomi_tokens_unconditionally_and_all_patterns_when_enabled() {
-    let input = concat!(
-        "join=tkj_abcDEF0123456789_- secret=tks_XYZ9876543210_-\n",
-        "anthropic=sk-ant-api03-1234567890abcdef openai=sk-proj-1234567890abcdef1234\n",
-        "gh=ghp_1234567890abcdefghij1234 aws=AKIAIOSFODNN7EXAMPLE\n",
-        "Authorization: Bearer super_secret_bearer_token\n",
-        "postgres://alice:s3cr3tpass@db.internal:5432/app\n",
-        "MY_API_KEY=value12345 custom=CORP_998877\n",
-        "-----BEGIN PRIVATE KEY-----\nline1\nline2\n-----END PRIVATE KEY-----\n",
-        "clean text stays intact\n"
-    )
-    .as_bytes();
-
-    // Even with redaction.enabled = false, Tokonomi tkj_/tks_ tokens must be redacted.
-    let disabled = RedactionPolicy {
-        enabled: false,
-        extra_patterns: vec!["CORP_[0-9]+".to_owned()],
-    };
-    let out_disabled = redact_trace_bytes(input, &disabled);
-    let out_disabled_str = String::from_utf8_lossy(&out_disabled);
-    assert!(!out_disabled_str.contains("tkj_abcDEF0123456789_-"));
-    assert!(!out_disabled_str.contains("tks_XYZ9876543210_-"));
-    assert!(out_disabled_str.contains("CORP_998877"));
-    assert_eq!(
-        out_disabled.iter().filter(|b| **b == b'\n').count(),
-        input.iter().filter(|b| **b == b'\n').count()
-    );
-
-    // With redaction.enabled = true, every built-in secret and extra_pattern is redacted.
-    let enabled = RedactionPolicy {
-        enabled: true,
-        extra_patterns: vec!["CORP_[0-9]+".to_owned()],
-    };
-    let out = redact_trace_bytes(input, &enabled);
-    let out_str = String::from_utf8_lossy(&out);
-    for leaked in [
-        "tkj_abcDEF0123456789_-",
-        "tks_XYZ9876543210_-",
-        "sk-ant-api03-1234567890abcdef",
-        "sk-proj-1234567890abcdef1234",
-        "ghp_1234567890abcdefghij1234",
-        "AKIAIOSFODNN7EXAMPLE",
-        "super_secret_bearer_token",
-        "s3cr3tpass",
-        "value12345",
-        "CORP_998877",
-        "BEGIN PRIVATE KEY",
-        "line1",
-    ] {
-        assert!(
-            !out_str.contains(leaked),
-            "leaked `{leaked}` in:\n{out_str}"
-        );
-    }
-    assert!(out_str.contains("clean text stays intact"));
-    assert_eq!(
-        out.iter().filter(|b| **b == b'\n').count(),
-        input.iter().filter(|b| **b == b'\n').count()
-    );
-    assert_eq!(redact_trace_bytes(&out, &enabled), out);
-}
-
-proptest! {
-    // Covers: R-LFT-10
-    #[test]
-    fn unified_redactor_is_idempotent_and_preserves_newlines(
-        input in "[A-Za-z0-9_:=./ \n-]{0,200}",
-        enabled in any::<bool>(),
-    ) {
-        let policy = RedactionPolicy {
-            enabled,
-            extra_patterns: vec!["CUSTOM_[0-9]{4}".to_owned()],
-        };
-        let once = redact_trace_bytes(input.as_bytes(), &policy);
-        let twice = redact_trace_bytes(&once, &policy);
-        prop_assert_eq!(&once, &twice);
-        prop_assert_eq!(
-            once.iter().filter(|b| **b == b'\n').count(),
-            input.as_bytes().iter().filter(|b| **b == b'\n').count()
-        );
     }
 }

@@ -1,14 +1,14 @@
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokonomi_core::model::Tool;
+use tokonomi_core::progress::{CollectionProgress, StageStatus};
 
 use jiff::Timestamp;
 use thiserror::Error;
 use tokonomi_core::blob::{BlobError, ChunkBlobStore};
-use tokonomi_core::config::{
-    CapturePolicy, EffectiveSyncFilter, SyncPolicy, resolve_effective_sync_filter,
-};
+use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::model::sha256_hex;
-use tokonomi_core::redact::redact_trace_bytes;
-use tokonomi_core::trace::{compress_redacted_chunk, decode_chunk, throttle_delay_us};
+use tokonomi_core::trace::throttle_delay_us;
 use tokonomi_store::StoreError;
 use tokonomi_store::{LocalTraceChunkRecord, TokonomiStore};
 
@@ -38,6 +38,7 @@ pub struct TraceSyncOutcome {
 pub struct TraceSyncer {
     started: Instant,
     backfill_bytes: u64,
+    progress: Option<Arc<Mutex<CollectionProgress>>>,
 }
 
 enum Upload {
@@ -48,7 +49,6 @@ enum Upload {
 fn prepare_upload(
     blobs: &dyn ChunkBlobStore,
     chunk: &LocalTraceChunkRecord,
-    filter: &EffectiveSyncFilter,
 ) -> Result<Upload, TraceSyncError> {
     let Some(stored) = blobs.get(&chunk.blob_key)? else {
         return Ok(Upload::Skip(format!(
@@ -62,28 +62,9 @@ fn prepare_upload(
             chunk.blob_key
         )));
     }
-    if !filter
-        .remote_redaction
-        .requires_redaction(chunk.capture_pattern_hashes.as_deref())
-    {
-        return Ok(Upload::Bytes {
-            body: stored,
-            sha256: chunk.sha256.clone(),
-        });
-    }
-    let raw = match decode_chunk(&stored) {
-        Ok(raw) => raw,
-        Err(err) => {
-            return Ok(Upload::Skip(format!(
-                "skipping trace chunk {}: blob fails to decompress: {err}",
-                chunk.blob_key
-            )));
-        }
-    };
-    let encoded = compress_redacted_chunk(&redact_trace_bytes(&raw, &filter.remote_redaction))?;
     Ok(Upload::Bytes {
-        body: encoded.compressed,
-        sha256: encoded.sha256,
+        body: stored,
+        sha256: chunk.sha256.clone(),
     })
 }
 
@@ -92,6 +73,21 @@ impl TraceSyncer {
         Self {
             started,
             backfill_bytes: 0,
+            progress: None,
+        }
+    }
+
+    pub fn track_progress(&mut self, progress: Arc<Mutex<CollectionProgress>>) {
+        self.progress = Some(progress);
+    }
+
+    fn stage(&self, tool: Tool, status: StageStatus) {
+        if let Some(report) = &self.progress
+            && let Ok(mut report) = report.lock()
+            && let Some(entry) = report.tools.get_mut(&tool)
+            && entry.trace_sync != Some(StageStatus::Disabled)
+        {
+            entry.trace_sync = Some(status);
         }
     }
 
@@ -132,8 +128,7 @@ impl TraceSyncer {
         let Some(remote) = client.policy() else {
             return Ok(outcome);
         };
-        let mut filter = resolve_effective_sync_filter(capture, sync, remote);
-        if !filter.sync_traces {
+        if !client.filter(capture, sync, &remote).sync_traces {
             return Ok(outcome);
         }
         let mut after = None;
@@ -143,20 +138,35 @@ impl TraceSyncer {
                 return Ok(outcome);
             }
             for chunk in &batch {
+                let allowed = |client: &HubClient| {
+                    client.policy().is_some_and(|p| {
+                        client
+                            .filter(capture, sync, &p)
+                            .allows_trace(chunk.tool, chunk.project.as_deref())
+                    })
+                };
                 if tokonomi_integrations::registry::trace_format(chunk.tool).is_none()
-                    || !filter.allows_trace(chunk.tool, chunk.project.as_deref())
+                    || !allowed(client)
                 {
                     continue;
                 }
-                let (body, sha256) = match prepare_upload(blobs, chunk, &filter)? {
+                self.stage(chunk.tool, StageStatus::Running);
+                let (body, sha256) = match prepare_upload(blobs, chunk)
+                    .inspect_err(|_| self.stage(chunk.tool, StageStatus::Error))?
+                {
                     Upload::Bytes { body, sha256 } => (body, sha256),
                     Upload::Skip(warning) => {
+                        self.stage(chunk.tool, StageStatus::Error);
                         outcome.chunks_skipped += 1;
                         outcome.warnings.push(warning);
                         continue;
                     }
                 };
                 self.throttle(body.len(), backfill, sleep);
+                if !allowed(client) {
+                    self.stage(chunk.tool, StageStatus::Idle);
+                    continue;
+                }
                 let headers = [
                     ("X-Tokonomi-Tool", chunk.tool.as_str().to_owned()),
                     ("X-Tokonomi-Session-Id", chunk.session_id.clone()),
@@ -166,38 +176,39 @@ impl TraceSyncer {
                 ];
                 match client.post_trace_chunk(&headers, &body) {
                     Ok(resp) if resp.status == 200 => {
+                        self.stage(chunk.tool, StageStatus::Idle);
                         let Some(remote) = client.policy().filter(|p| p.traces) else {
                             return Ok(outcome);
                         };
-                        filter = resolve_effective_sync_filter(capture, sync, remote);
                         // Trace headers omit the project, so project exclusions apply only before sending.
                         if !remote.allows_tool(chunk.tool) {
                             continue;
                         }
-                        store.mark_local_chunk_synced(
-                            chunk.tool,
-                            &chunk.source_hash,
-                            chunk.seq,
-                            now_wall.as_microsecond(),
-                        )?;
+                        store
+                            .mark_local_chunk_synced(
+                                chunk.tool,
+                                &chunk.source_hash,
+                                chunk.seq,
+                                now_wall.as_microsecond(),
+                            )
+                            .inspect_err(|_| self.stage(chunk.tool, StageStatus::Error))?;
                         outcome.chunks_uploaded += 1;
                     }
                     Ok(resp) if resp.status == 413 => {
+                        self.stage(chunk.tool, StageStatus::Error);
                         outcome.chunks_skipped += 1;
                         outcome.warnings.push(format!(
                             "skipping trace chunk {}: hub responded HTTP 413 (payload too large), chunk remains queued",
                             chunk.blob_key
                         ));
-                        let Some(remote) = client.policy().filter(|p| p.traces) else {
-                            return Ok(outcome);
-                        };
-                        filter = resolve_effective_sync_filter(capture, sync, remote);
                     }
                     Err(AgentAuthError::ReEnrollRequired) => {
+                        self.stage(chunk.tool, StageStatus::Error);
                         outcome.stopped = true;
                         return Ok(outcome);
                     }
                     failure => {
+                        self.stage(chunk.tool, StageStatus::Error);
                         let reason = match failure {
                             Ok(resp) => format!("hub responded HTTP {}", resp.status),
                             Err(_) => "hub transport failed, check connectivity".to_owned(),
@@ -219,27 +230,82 @@ mod tests {
     use super::*;
     use crate::auth::{AgentEndpoint, Credentials, HubResponse, HubTransport};
     use crate::capture::capturer::TraceCapturer;
+    use tokonomi_core::trace::decode_chunk;
     use tokonomi_core::{blob::LocalFsBlobStore, model::Tool};
+
+    // Covers: R-PASS-6
+    #[test]
+    fn disabling_sync_during_backfill_leaves_the_chunk_queued()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("held.jsonl");
+        std::fs::write(&path, "ticket42\n")?;
+        let mut store = TokonomiStore::open_in_memory()?;
+        let blobs = LocalFsBlobStore::new(dir.path());
+        let capture = tokonomi_integrations::config::default_capture();
+        let now = Timestamp::now() + jiff::SignedDuration::from_hours(1);
+        TraceCapturer::new().capture_jsonl_file(
+            &mut store,
+            &blobs,
+            &capture,
+            Tool::ClaudeCode,
+            &path,
+            None,
+            now,
+        )?;
+        let mut client = HubClient::new(
+            Credentials {
+                hub_url: "https://hub.example.com".into(),
+                machine_id: "m".into(),
+                machine_secret: "tks_1".into(),
+            },
+            Box::new(TighteningHub("{}", Default::default())),
+            false,
+        )?;
+        client.post(AgentEndpoint::Heartbeat, "{}")?;
+        let enabled = Arc::new(AtomicBool::new(true));
+        let active = enabled.clone();
+        let local = capture.clone();
+        client.follow_settings(move |remote| {
+            tokonomi_core::config::resolve_effective_sync_filter(
+                &local,
+                &SyncPolicy {
+                    usage: true,
+                    traces: active.load(Ordering::SeqCst),
+                },
+                remote,
+            )
+        });
+        let mut syncer = TraceSyncer::new(Instant::now());
+        syncer.backfill_bytes = 60 * tokonomi_core::trace::BACKFILL_BYTES_PER_SEC;
+        let outcome = syncer.drain_once(
+            &mut store,
+            &blobs,
+            &mut client,
+            &capture,
+            &SyncPolicy::default(),
+            true,
+            now,
+            &mut |_| enabled.store(false, Ordering::SeqCst),
+        )?;
+        assert!(!enabled.load(Ordering::SeqCst));
+        assert_eq!(outcome, TraceSyncOutcome::default());
+        assert_eq!(store.list_local_unsynced_chunks(1)?.len(), 1);
+        Ok(())
+    }
 
     // Covers: R-LFT-17
     #[test]
-    fn upload_uses_each_archived_policy_after_restart() -> Result<(), Box<dyn std::error::Error>> {
-        use tokonomi_core::config::CollectionPolicy;
-
+    fn upload_preserves_each_archived_chunk_after_restart() -> Result<(), Box<dyn std::error::Error>>
+    {
         let dir = tempfile::tempdir()?;
         let db = dir.path().join("tokonomi.sqlite");
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open(&db)?;
-        let mut capture = tokonomi_integrations::config::default_capture();
+        let capture = tokonomi_integrations::config::default_capture();
         let mut now = Timestamp::now();
-        for (name, enabled, patterns) in [
-            ("off", false, vec![]),
-            ("old", true, vec!["old42"]),
-            ("same", true, vec!["ticket42"]),
-            ("more", true, vec!["ticket42", "old42"]),
-        ] {
-            capture.redaction.enabled = enabled;
-            capture.redaction.extra_patterns = patterns.into_iter().map(String::from).collect();
+        for name in ["a", "b", "c", "d"] {
             now += jiff::SignedDuration::from_hours(1);
             let path = dir.path().join(format!("{name}.jsonl"));
             std::fs::write(&path, "sk-example ticket42\n")?;
@@ -255,25 +321,18 @@ mod tests {
         }
         drop(store);
         let mut store = TokonomiStore::open(&db)?;
-        let mut remote = CollectionPolicy::default();
-        remote.redaction.extra_patterns.push("ticket42".into());
-        let filter = resolve_effective_sync_filter(&capture, &SyncPolicy::default(), &remote);
         let chunks = store.list_local_unsynced_chunks(10)?;
         assert_eq!(chunks.len(), 4);
         for chunk in &chunks {
             let stored = blobs.get(&chunk.blob_key)?.ok_or("missing blob")?;
-            let sufficient = matches!(chunk.session_id.as_str(), "same" | "more");
-            let hashes = chunk.capture_pattern_hashes.as_deref();
-            assert!(!hashes.unwrap_or_default().contains("ticket42"));
-            assert_eq!(remote.redaction.requires_redaction(hashes), !sufficient);
             for _ in 0..2 {
-                let Upload::Bytes { body, sha256 } = prepare_upload(&blobs, chunk, &filter)? else {
+                let Upload::Bytes { body, sha256 } = prepare_upload(&blobs, chunk)? else {
                     return Err("unexpected skip".into());
                 };
-                assert_eq!(decode_chunk(&body)?, b"[REDACTED] [REDACTED]\n");
+                assert_eq!(decode_chunk(&body)?, b"sk-example ticket42\n");
                 assert_eq!(sha256, sha256_hex(&body));
-                assert_eq!(body == stored, sufficient);
-                assert_eq!(sha256 == chunk.sha256, sufficient);
+                assert_eq!(body, stored);
+                assert_eq!(sha256, chunk.sha256);
             }
             assert_eq!(blobs.get(&chunk.blob_key)?, Some(stored));
             store.mark_local_chunk_synced(chunk.tool, &chunk.source_hash, chunk.seq, 1)?;
@@ -305,12 +364,7 @@ mod tests {
                 .iter()
                 .find(|(key, _)| *key == "X-Tokonomi-Session-Id")
                 .ok_or("missing session")?;
-            let expected = if session.1 == "first" {
-                "ticket42"
-            } else {
-                "[REDACTED]"
-            };
-            assert_eq!(raw, format!("{expected}\n").as_bytes());
+            assert_eq!(raw, b"ticket42\n");
             assert!(headers.contains(&("X-Tokonomi-Sha256", sha256_hex(body))));
             if session.1 == "unavailable" {
                 return Ok(HubResponse {
@@ -499,7 +553,7 @@ mod tests {
         let mut client = HubClient::new(
             creds,
             Box::new(TighteningHub(
-                r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#,
+                r#"{"collection_policy":{"exclude_trace_projects":["private"]}}"#,
                 Default::default(),
             )),
             false,
@@ -524,8 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn refreshes_exclusions_and_redaction_between_trace_uploads()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn refreshes_exclusions_between_trace_uploads() -> Result<(), Box<dyn std::error::Error>> {
         let (out, pending) = drain_with_failure("large")?;
         assert_eq!(out.chunks_uploaded, 2);
         assert_eq!(out.chunks_skipped, 1);
@@ -547,8 +600,7 @@ mod tests {
     }
     // Covers: R-LFT-16, R-LFT-18
     #[test]
-    fn refreshes_exclusions_and_redaction_across_trace_pages()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn refreshes_exclusions_across_trace_pages() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open_in_memory()?;
@@ -602,7 +654,7 @@ mod tests {
         let mut client = HubClient::new(
             creds,
             Box::new(TighteningHub(
-                r#"{"collection_policy":{"exclude_trace_projects":["private"],"redaction":{"extra_patterns":["ticket42"]}}}"#,
+                r#"{"collection_policy":{"exclude_trace_projects":["private"]}}"#,
                 Default::default(),
             )),
             false,

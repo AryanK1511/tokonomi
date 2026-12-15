@@ -146,7 +146,7 @@ describe("hub API HTTP contract", () => {
     { hub: { machines: { remote: null } } },
     { hub: { machines: { remote: { hostname: {} } } } },
     { hub: { machines: { remote: { logging: { exclude_projects: [{}] } } } } },
-    { hub: { logging: { redaction: { extra_patterns: "bad" } } } },
+    { hub: { logging: { redaction: { enabled: false } } } },
     { model_aliases: { alias: {} } },
     { pricing_overrides: { model: null } },
   ])("rejects a raw value the settings forms cannot display safely: %j", (invalid) => {

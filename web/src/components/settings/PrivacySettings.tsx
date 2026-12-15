@@ -21,10 +21,6 @@ export function PrivacySettings({ config, update }: SettingsProps) {
     tools: configured?.tools,
     exclude_projects: configured?.exclude_projects ?? [],
     exclude_trace_projects: configured?.exclude_trace_projects ?? [],
-    redaction: {
-      enabled: configured?.redaction?.enabled ?? true,
-      extra_patterns: configured?.redaction?.extra_patterns ?? [],
-    },
   };
   function logging(patch: Partial<HubSettings["logging"]>) {
     update((c) => ({ ...c, hub: { ...c.hub, logging: { ...c.hub?.logging, ...patch } } }));
@@ -46,11 +42,6 @@ export function PrivacySettings({ config, update }: SettingsProps) {
             checked={defaults.traces}
             change={(traces) => logging({ traces })}
           />
-          <Toggle
-            label="Redact secrets in remote traces"
-            checked={defaults.redaction.enabled}
-            change={(enabled) => logging({ redaction: { ...defaults.redaction, enabled } })}
-          />
           <StringListEditor
             label="Exclude remote projects"
             placeholder="github.com/org/private"
@@ -62,14 +53,6 @@ export function PrivacySettings({ config, update }: SettingsProps) {
             placeholder="github.com/org/work"
             values={defaults.exclude_trace_projects}
             onChange={(exclude_trace_projects) => logging({ exclude_trace_projects })}
-          />
-          <StringListEditor
-            label="Extra remote redaction patterns"
-            placeholder="SECRET_[0-9]+"
-            values={defaults.redaction.extra_patterns}
-            onChange={(extra_patterns) =>
-              logging({ redaction: { ...defaults.redaction, extra_patterns } })
-            }
           />
         </div>
         <ToolAllowlist

@@ -89,7 +89,6 @@ CREATE TABLE trace_chunks (
     project TEXT,
     synced_at_us BIGINT,
     indexed_at_us BIGINT,
-    capture_pattern_hashes TEXT,
     PRIMARY KEY (machine_id, tool, source_hash, seq)
 );
 CREATE INDEX idx_trace_chunks_session ON trace_chunks (machine_id, tool, session_id);

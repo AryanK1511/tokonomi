@@ -51,12 +51,6 @@ impl HubConfig {
         if let Some(v) = &o.exclude_trace_projects {
             policy.exclude_trace_projects.clone_from(v);
         }
-        if let Some(v) = o.redaction.enabled {
-            policy.redaction.enabled = v;
-        }
-        if let Some(v) = &o.redaction.extra_patterns {
-            policy.redaction.extra_patterns.clone_from(v);
-        }
         policy
     }
 

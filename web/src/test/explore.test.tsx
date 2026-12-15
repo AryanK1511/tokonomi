@@ -233,8 +233,8 @@ describe("Machines", () => {
     expect(command.textContent).toMatch(/^tokonomi agent enroll https:\/\/.+ tkj_/);
     expect(dialog.getByText("https://hub.tokonomi.ts.net")).toBeVisible();
     expect(dialog.getByText(/expires in 15 minutes/i)).toBeVisible();
-    expect(dialog.getByText(/eligible prior usage and redacted transcripts/i)).toHaveTextContent(
-      /by default/i,
+    expect(dialog.getByText(/eligible prior usage and original transcripts/i)).toHaveTextContent(
+      /by default.*credentials/i,
     );
     await user.click(dialog.getByRole("button", { name: "Done" }));
     const machine = hub.machines[1];

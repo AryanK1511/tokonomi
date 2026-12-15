@@ -8,7 +8,7 @@ The [integration catalog](crates/integrations/src/README.md#supported-inputs) li
 
 Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0, [just](https://just.systems/) and curl. Run the following from the repository root.
 
-**Collection is on by default.** The Hub imports existing usage and captures redacted traces for Claude Code, Codex and Antigravity. Traces can contain prompts, replies, code and tool output. Redaction can miss secrets. To choose sources or disable traces first, start with `just dev --no-scan`, save your choices in **Settings**, then stop the Hub with Ctrl+C.
+**Collection is on by default.** The Hub imports existing usage and captures traces for Claude Code, Codex and Antigravity. Tokonomi preserves transcript content, including any secrets in prompts, replies, code and tool output. Enrolled Agents can sync those secrets to the Hub. To choose sources or disable traces first, start with `just dev --no-scan`, save your choices in **Settings**, then stop the Hub with Ctrl+C.
 
 ```sh
 just dev
@@ -42,7 +42,7 @@ The Hub and local CLI periodically fetch public rates from LiteLLM and `models.d
 Tokonomi creates [`~/.config/tokonomi/config.json`](spec/config.md) on first use. By default, each machine stores usage and the search index in `~/.local/share/tokonomi/tokonomi.sqlite` and compressed traces in the adjacent `traces/` directory. Treat both as sensitive.
 
 - **Settings → Integrations** controls which tools and folders the Hub scans locally. Disable a source or restrict its folders to prevent local collection. Configure remote source paths on each remote machine.
-- **Settings → Privacy & Storage** controls trace capture, redaction, retention and sync. Local traces are kept indefinitely by default. A retention limit applies to local traces, including any awaiting upload. Deleting a stored trace preserves session totals and leaves the original tool log alone.
+- **Settings → Privacy & Storage** controls trace capture, retention and sync. Local traces are kept indefinitely by default. A retention limit applies to local traces, including any awaiting upload. Deleting a stored trace preserves session totals and leaves the original tool log alone.
 - Project exclusions use the stored project name. For example, `github.com/org/private` matches the project and its descendants. `capture.exclude_projects` blocks local trace capture and both kinds of upload. Local usage metadata remains visible. `capture.exclude_trace_projects` lets usage sync while excluding traces. An unknown project cannot match an exclusion.
 - Only an enrolled standalone Agent uploads to another Hub. **Both usage and trace sync are enabled by default, including eligible history from before enrollment.** Review `sync.usage` and `sync.traces` on the remote machine before running its Agent. The Hub can further restrict uploads through its logging settings. Changing policy leaves stored history intact.
 

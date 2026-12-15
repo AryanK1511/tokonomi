@@ -224,7 +224,10 @@ fn hub_serve_collects_local_logs_by_default_without_reading_credentials_and_exit
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let store = TokonomiStore::open(&db_path)?;
-            if !store.list_usage_events(None)?.is_empty() {
+            if !store.list_usage_events(None)?.is_empty()
+                && !store.list_trace_chunks(None)?.is_empty()
+                && store.local_machine_record()?.last_seen_at_us.is_some()
+            {
                 break;
             }
             if Instant::now() >= deadline {

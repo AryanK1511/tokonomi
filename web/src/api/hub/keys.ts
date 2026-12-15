@@ -10,6 +10,7 @@ function resource<P extends object>(name: string) {
 
 export const hubKeys = {
   all: ["hub"] as const,
+  progress: resource<never>("progress"),
   integrations: resource<never>("integrations"),
   integration: resource<{ id: string }>("integration"),
   billing: resource<{ month?: string; time_zone?: string }>("billing"),

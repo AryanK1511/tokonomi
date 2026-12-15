@@ -18,7 +18,6 @@ export function MachineOverride({
   change: (next?: HubMachineConfigEntry) => void;
 }) {
   const logging = entry.logging ?? {};
-  const redaction = logging.redaction ?? {};
   const patch = (values: HubLoggingOverride) =>
     change({ ...entry, logging: { ...logging, ...values } });
   return (
@@ -56,7 +55,7 @@ export function MachineOverride({
         onChange={(tools) => patch({ tools })}
       />
       <details className="space-y-3">
-        <summary className="cursor-pointer font-medium">Hostname, exclusions and redaction</summary>
+        <summary className="cursor-pointer font-medium">Hostname and exclusions</summary>
         <p className="text-[var(--text-secondary)]">
           Unset fields inherit the Hub defaults. Editing a list replaces it for this machine.
         </p>
@@ -66,14 +65,6 @@ export function MachineOverride({
             <Input
               value={entry.hostname ?? ""}
               onChange={(e) => change({ ...entry, hostname: e.target.value })}
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            Redact secrets
-            <Switch
-              aria-label={`Redact secrets for ${id}`}
-              checked={redaction.enabled ?? defaults.redaction.enabled}
-              onCheckedChange={(enabled) => patch({ redaction: { ...redaction, enabled } })}
             />
           </label>
           <StringListEditor
@@ -87,12 +78,6 @@ export function MachineOverride({
             placeholder="github.com/org/usage-only"
             values={logging.exclude_trace_projects ?? defaults.exclude_trace_projects}
             onChange={(exclude_trace_projects) => patch({ exclude_trace_projects })}
-          />
-          <StringListEditor
-            label={`Extra redaction patterns for ${id}`}
-            placeholder="SECRET_[0-9]+"
-            values={redaction.extra_patterns ?? defaults.redaction.extra_patterns}
-            onChange={(extra_patterns) => patch({ redaction: { ...redaction, extra_patterns } })}
           />
         </div>
         <Button

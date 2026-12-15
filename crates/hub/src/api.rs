@@ -16,6 +16,7 @@ mod attribution;
 mod groups;
 mod integrations;
 mod machines;
+pub(crate) mod progress;
 pub(crate) use integrations::{integration_route, integrations_route, update_integration_route};
 mod overview;
 mod sessions;

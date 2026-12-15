@@ -178,7 +178,9 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
         ["serve"] | ["serve", "--no-scan"] => {
             let hub = load_config(open_hub(&db)?, &config)?;
             let collector: Option<LocalCollectorFn> = if !no_scan && hub.local_collection_enabled() {
-                Some(Box::new(move |stop| super::agent::collect_local(config, db, stop)))
+                let local=hub.clone();
+                let archive=std::sync::Arc::new(tokonomi_core::blob::LocalFsBlobStore::new(db.parent().unwrap_or(std::path::Path::new("."))));
+                Some(Box::new(move |stop| super::agent::collect_local_with_archive(config, db, stop,archive,local)))
             } else {
                 None
             };

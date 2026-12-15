@@ -11,7 +11,7 @@ use super::policy::{CollectionPolicy, MachineEntry};
 use super::sources::{SourcesSection, WatcherSection};
 use super::subscriptions::{Subscription, UsageMapping, validate_subscriptions};
 use super::sync::{CapturePolicy, SyncPolicy};
-use super::validation::{check_patterns, parse_server_url};
+use super::validation::parse_server_url;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TokonomiConfig {
@@ -63,7 +63,6 @@ pub fn default_config_document() -> serde_json::Value {
         "traces": true,
         "exclude_projects": [],
         "exclude_trace_projects": [],
-        "redaction": { "enabled": true, "extra_patterns": [] },
         "trace_retention_days": null
       },
       "sync": {
@@ -76,8 +75,7 @@ pub fn default_config_document() -> serde_json::Value {
         "logging": {
           "traces": true,
           "exclude_projects": [],
-          "exclude_trace_projects": [],
-          "redaction": { "enabled": true, "extra_patterns": [] }
+          "exclude_trace_projects": []
         },
         "machines": {}
       }
@@ -166,13 +164,6 @@ pub fn parse_document(input: &str, builtin: &[Tool]) -> Result<TokonomiConfig, C
         return Err(ConfigError::invalid(
             "capture.trace_retention_days must be a positive number of days or null",
         ));
-    }
-    check_patterns(&raw.capture.redaction.extra_patterns)?;
-    check_patterns(&raw.hub.logging.redaction.extra_patterns)?;
-    for entry in raw.hub.machines.values() {
-        if let Some(patterns) = &entry.logging.redaction.extra_patterns {
-            check_patterns(patterns)?;
-        }
     }
     Ok(TokonomiConfig {
         db_path: raw.db_path,

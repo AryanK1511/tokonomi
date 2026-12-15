@@ -1,12 +1,12 @@
-# Tokonomi Specification — Config: Tokonomi Config, Plans, Policies & Redaction
+# Tokonomi Specification — Config: Tokonomi Config, Plans & Policies
 
-> Scope: the **Tokonomi Config** file (`config.json`) as the single source of settings for the **Agent**, `tokonomi local`, and the **Hub**; creating the **Initial Config** and inferring subscriptions; the tool-keyed `sources` section; the **Plan Catalog** and subscription pricing; **Capture Policy**, **Sync Policy**, and **Collection Policy** resolution and enforcement, including **Project** exclusion; and layered secret redaction.
+> Scope: the **Tokonomi Config** file (`config.json`) as the single source of settings for the **Agent**, `tokonomi local`, and the **Hub**; creating the **Initial Config** and inferring subscriptions; the tool-keyed `sources` section; the **Plan Catalog** and subscription pricing; and **Capture Policy**, **Sync Policy** and **Collection Policy** resolution and enforcement, including **Project** exclusion.
 >
 > Deferred: per-month subscription history from Codex `plan_type`, Antigravity plan detection, a `tokonomi init` command, and DB-backend settings.
 
 ## Crate Boundaries
 
-- `crates/core` owns config validation, the **Plan Catalog**, policy resolution, exclusions and redaction. `crates/integrations` supplies source defaults and plan detection for each **Tool**.
+- `crates/core` owns config validation, the **Plan Catalog**, policy resolution and **Project** exclusions. `crates/integrations` supplies source defaults and plan detection for each **Tool**.
 - **`crates/agent` (`tokonomi-agent`)**: the config initializer (builds the **Initial Config**, reads `~/.claude.json` and Codex session logs, no-clobber file creation), `*` folder expansion in the source resolver, live config reload, and `EventSyncer` **Project** exclusion.
 - **`crates/cli` (`tokonomi-cli`)**: runs the config initializer before loading config, reports creation and failure on `stderr`, and resolves `config.db_path` for Hub commands.
 - **`crates/hub` (`tokonomi-hub`)**: reads and writes the **Tokonomi Config** over `/api/v1/config`, resolves **Collection Policies**, and creates a default config under the same no-clobber rule.
@@ -31,7 +31,6 @@ The default file is `~/.config/tokonomi/config.json`. Omitted `hub.logging.tools
     "traces": true,
     "exclude_projects": [],
     "exclude_trace_projects": [],
-    "redaction": { "enabled": true, "extra_patterns": [] },
     "trace_retention_days": null
   },
   "sync": {
@@ -44,8 +43,7 @@ The default file is `~/.config/tokonomi/config.json`. Omitted `hub.logging.tools
     "logging": {
       "traces": true,
       "exclude_projects": [],
-      "exclude_trace_projects": [],
-      "redaction": { "enabled": true, "extra_patterns": [] }
+      "exclude_trace_projects": []
     },
     "machines": {}
   }
@@ -65,15 +63,15 @@ Example source overrides with absolute paths under `<home>`
 } }
 ```
 
-- `hub.machines`: map keyed by **Machine** ID to `{ "hostname", "logging"? }`, where `logging` holds any subset of the `hub.logging` fields (`redaction` may itself be partial).
+- `hub.machines`: map keyed by **Machine** ID to `{ "hostname", "logging"? }`, where `logging` holds any subset of the `hub.logging` fields.
 - The **Revision** of a **Tokonomi Config** is the lowercase hex SHA-256 digest of the file bytes.
 
 ---
 
 ## Config File Parsing & Reload (`LFT`)
 
-- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, `usage_mappings`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1`, `R-INIT-3` and `R-INIT-4`; if any unknown key, invalid regex in `extra_patterns`, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
-- `R-LFT-7` [golden, negative]: While running, the **Agent** shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each scan pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then the **Agent** shall keep the last valid config active and continue scanning.
+- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, `usage_mappings`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1`, `R-INIT-3` and `R-INIT-4`; if any unknown key, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
+- `R-LFT-7` [golden, negative]: While running, the standalone **Agent** and embedded collector shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each usage or **Trace** pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then each collector shall keep the last valid config active and continue scanning.
 - `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks, accepting valid updates to every section (including `db_path`, `sources`, `watcher`, `capture`, `sync`, and `hub.local_collection`) while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) when omitted and rejecting unknown keys.
 
 ## Sources Parsing & Resolution (`INIT`)
@@ -154,8 +152,8 @@ A configuration with an annual plan and a separate API-funded source can use the
 
 - `R-CFG-6` [golden, negative]: If `hub.server.url` is not an absolute URL, uses a scheme other than `http` or `https`, contains userinfo, a query, or a fragment, has a path other than empty or `/`, or uses `http` with a host other than `127.0.0.1`, `localhost`, or `[::1]`, then the config parser shall reject the config.
 - `R-CFG-7` [golden]: When the **Hub** starts, the **Hub** shall bind the host and port of `hub.server.url` where it uses `http` (default port 80), and bind `127.0.0.1:7742` where it uses `https`.
-- `R-CFG-8` [negative]: If any entry of `redaction.extra_patterns` in `capture`, `hub.logging`, or a **Machine** override fails to compile as a regular expression, then the config parser shall reject the config with an error naming that pattern.
 - `R-CFG-9` [negative]: If a **Tokonomi Config** contains an unknown key at any level or a `tools` entry unknown to both the registry and the authenticated fleet inventory, then the config parser shall reject the config with an error naming that key or entry.
+- `R-CFG-42` [golden, negative]: The **Agent** and **Hub** shall omit redaction settings from generated config and policy exchanges and reject `redaction` as an unknown field in `capture`, `hub.logging`, **Machine** overrides and received **Collection Policies**.
 
 ## Config File Lifecycle on the Hub (`CFG`)
 
@@ -179,7 +177,7 @@ A configuration with an annual plan and a separate API-funded source can use the
 
 ## Collection Policy (`CFG`)
 
-- `R-CFG-24` [golden, proptest]: When resolving the **Collection Policy** for a **Machine**, the **Hub** shall start from `hub.logging` and replace each field that the **Machine** override sets (lists replaced whole, `redaction.enabled` and `redaction.extra_patterns` resolved independently), inheriting every field the override omits.
+- `R-CFG-24` [golden, proptest]: When resolving the **Collection Policy** for a **Machine**, the **Hub** shall start from `hub.logging` and replace each field that the **Machine** override sets (lists replaced whole), inheriting every field the override omits.
 - `R-CFG-25` [golden]: When enrollment responds `201`, the **Hub** shall include `collection_policy` for that **Machine** in the response body.
 - `R-CFG-26` [golden]: When `/api/v1/agent/ingest` accepts a request from a non-revoked **Machine**, the **Hub** shall include `collection_policy` for that **Machine** in the response body.
 - `R-CFG-27` [golden]: If ingest receives **Usage Events** for a Tool absent from the **Machine**'s **Collection Policy** `tools`, then the **Hub** shall respond `200` with the current `collection_policy` and store none of those **Usage Events**.
@@ -189,6 +187,11 @@ A configuration with an annual plan and a separate API-funded source can use the
 - `R-CFG-31` [golden]: Where a Tool is absent from the **Collection Policy** `tools`, the **Agent** shall still scan and store that Tool's sources in the **Tokonomi Store** as the **Capture Policy** allows, and shall exclude its **Unsynced Events** and **Unsynced Chunks** from upload while leaving them unsynced.
 - `R-CFG-32` [golden]: While the **Collection Policy** has `traces = false`, the **Agent** shall send no trace chunk requests.
 - `R-CFG-33` [golden]: When a **Join Token** is created, the **Hub** shall include `join_command` equal to `tokonomi agent enroll <hub.server.url> <token>` in the response.
+
+## Changes during collection
+
+- `R-PASS-5` [golden, negative]: When either collector loads a valid **Revision**, it shall apply the new source selection and **Capture Policy** to queued work and recheck uncommitted results before publication. It shall discard newly excluded results without advancing their cursors or leaving new **Trace Archive** objects and continue eligible work. A **Project** exclusion shall preserve local usage ingestion. Disabling a **Tool** or removing a source root shall stop both passes for that source.
+- `R-PASS-6` [golden, negative]: When the **Agent** loads new settings or receives a new **Collection Policy**, it shall reapply `R-LFT-9` before each pending upload and leave newly excluded records unsynced. Remote restrictions shall leave local collection unchanged.
 
 ## Effective Sync Filter (`LFT`)
 
@@ -200,15 +203,4 @@ A configuration with an annual plan and a separate API-funded source can use the
 - `R-POL-2` [golden, proptest]: When `CollectionPolicy::allows_project` is queried, `CollectionPolicy` shall return `false` if any entry in `exclude_projects` matches the **Project** and `true` otherwise; when `CollectionPolicy::allows_trace_project` is queried, `CollectionPolicy` shall return `false` if any entry in `exclude_projects` or `exclude_trace_projects` matches the **Project** and `true` otherwise.
 - `R-POL-3` [golden, negative]: When draining **Unsynced Events**, `EventSyncer` shall exclude every event whose stored **Project** is disallowed by `CollectionPolicy::allows_project`, leaving excluded events in the **Tokonomi Store** with `synced_at` unset and sending no `/api/v1/agent/ingest` request when no allowed events remain.
 - `R-POL-4` [golden]: While more than `500` **Unsynced Events** at the front of the **Tokonomi Store** belong to excluded **Projects**, `EventSyncer` shall advance past those excluded rows to deliver subsequent allowed **Unsynced Events** in batches of at most `500` and terminate with `SyncOutcome::Synced` or `SyncOutcome::Idle` without stalling.
-- `R-POL-6` [golden]: When `tokonomi agent run --once` captures and syncs after scanning, the **Agent** shall resolve each source's **Project** from the session tracker, **Tokonomi Store**, or source metadata before capturing or uploading its **Trace Chunks**, so **Projects** in `exclude_trace_projects` still sync **Usage Events** while sending no **Trace Chunks**, and **Projects** in `exclude_projects` send neither **Usage Events** nor **Trace Chunks**.
-
-## Layered Secret Redaction (`CFG`)
-
-- `R-CFG-34` [golden, proptest]: The secret redactor shall apply `R-AUTH-25` to every input whether `redaction.enabled` is true or false.
-- `R-CFG-35` [golden]: Where `redaction.enabled` is true, the secret redactor shall replace with `[REDACTED]` each token starting with `sk-ant-`, `sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `AKIA`, `xoxa-`, `xoxb-`, `xoxp-`, `AIza`, `sk_live_`, or `rk_live_` through the end of its run of `[A-Za-z0-9_-]` characters.
-- `R-CFG-36` [golden]: Where `redaction.enabled` is true, the secret redactor shall replace each PEM block from `-----BEGIN ... PRIVATE KEY-----` through the matching `-----END ... PRIVATE KEY-----` with `[REDACTED]`.
-- `R-CFG-37` [golden]: Where `redaction.enabled` is true, the secret redactor shall replace the value of each `Authorization:` header through end of line, and the password of each URL `scheme://user:password@`, with `[REDACTED]`.
-- `R-CFG-38` [golden]: Where `redaction.enabled` is true, the secret redactor shall replace the value of each `NAME=value` or `NAME: value` assignment whose upper-cased `NAME` ends in `KEY`, `TOKEN`, `SECRET`, or `PASSWORD` with `[REDACTED]`, keeping `NAME`.
-- `R-CFG-39` [golden]: Where `redaction.enabled` is true, the secret redactor shall replace every match of each `redaction.extra_patterns` entry with `[REDACTED]`.
-- `R-CFG-40` [proptest]: The secret redactor shall be idempotent and shall return input that matches no active layer unchanged.
-- `R-LFT-10` [golden, proptest]: The unified trace redactor in `tokonomi-core` shall apply `R-AUTH-25` unconditionally regardless of `redaction.enabled`, and where `redaction.enabled = true` shall redact every built-in secret pattern (`R-STOR-16` and `R-CFG-35` through `R-CFG-38`) plus every `redaction.extra_patterns` regex, remaining idempotent and preserving the exact number of newline bytes in the input.
+- `R-POL-6` [golden]: When applying exclusions before capture or upload, the collector shall resolve the source’s **Project** from **Session** relationships, the **Tokonomi Store** or source metadata, including when a **Subagent Session** is discovered before its parent. The **Agent** shall keep usage eligible for sync under `exclude_trace_projects` and suppress both uploads under `exclude_projects`.

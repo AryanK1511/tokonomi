@@ -7,10 +7,7 @@ use thiserror::Error;
 use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::config::CapturePolicy;
 use tokonomi_core::model::{ParseWarning, Tool};
-use tokonomi_core::redact::redact_trace_bytes;
-use tokonomi_core::trace::{
-    blob_key, compress_redacted_chunk, should_flush_tail, split_jsonl_chunks,
-};
+use tokonomi_core::trace::{blob_key, encode_chunk, should_flush_tail, split_jsonl_chunks};
 use tokonomi_store::StoreError;
 use tokonomi_store::{NewLocalTraceChunk, PurgeReport, TokonomiStore};
 use tokonomi_store::{TraceCursor, effective_trace_cursor};
@@ -46,12 +43,25 @@ struct CaptureSource<'a> {
     saved: Option<TraceCursor>,
 }
 
-#[derive(Debug, Default)]
-pub struct TraceCapturer;
+#[derive(Default)]
+pub struct TraceCapturer<'a> {
+    allowed: Option<&'a dyn Fn() -> bool>,
+}
 
-impl TraceCapturer {
+impl std::fmt::Debug for TraceCapturer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraceCapturer").finish_non_exhaustive()
+    }
+}
+
+impl<'a> TraceCapturer<'a> {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+    pub(crate) fn guarded(allowed: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            allowed: Some(allowed),
+        }
     }
 
     #[expect(
@@ -77,7 +87,8 @@ impl TraceCapturer {
             return Ok(CaptureOutcome::default());
         }
         let source_path = path.to_string_lossy().into_owned();
-        let meta = fs::metadata(path)?;
+        let mut file = fs::File::open(path)?;
+        let meta = file.metadata()?;
         let saved = store.get_trace_cursor(&source_path)?;
         let cursor = effective_trace_cursor(
             tool,
@@ -87,7 +98,6 @@ impl TraceCapturer {
             meta.len(),
             now_wall.as_microsecond(),
         );
-        let mut file = fs::File::open(path)?;
         file.seek(SeekFrom::Start(cursor.byte_offset))?;
         let mut pending = Vec::new();
         file.read_to_end(&mut pending)?;
@@ -111,16 +121,7 @@ impl TraceCapturer {
         };
         let mut next = cursor.clone();
         next.byte_offset += split.consumed;
-        let captured = Self::commit(
-            store,
-            blobs,
-            policy,
-            &source,
-            cursor,
-            next,
-            &split.chunks,
-            now_wall,
-        )?;
+        let captured = self.commit(store, blobs, &source, cursor, next, &split.chunks, now_wall)?;
         Ok(CaptureOutcome {
             chunks_captured: captured,
             warnings: Vec::new(),
@@ -162,16 +163,7 @@ impl TraceCapturer {
         let mut next = cursor.clone();
         next.last_row_idx = export.last_row_idx;
         next.last_meta_idx = export.last_meta_idx;
-        let captured = Self::commit(
-            store,
-            blobs,
-            policy,
-            &source,
-            cursor,
-            next,
-            &split.chunks,
-            now_wall,
-        )?;
+        let captured = self.commit(store, blobs, &source, cursor, next, &split.chunks, now_wall)?;
         Ok(CaptureOutcome {
             chunks_captured: captured,
             warnings: export.warnings,
@@ -180,12 +172,12 @@ impl TraceCapturer {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "shared commit path for JSONL and Antigravity sources"
+        reason = "commit one source and its captured chunks"
     )]
     fn commit(
+        &self,
         store: &mut TokonomiStore,
         blobs: &dyn ChunkBlobStore,
-        policy: &CapturePolicy,
         source: &CaptureSource<'_>,
         cursor: TraceCursor,
         mut next: TraceCursor,
@@ -199,7 +191,7 @@ impl TraceCapturer {
         let mut rows = Vec::with_capacity(chunks.len());
         for (offset, raw) in (0u64..).zip(chunks) {
             let seq = cursor.next_seq + offset;
-            let encoded = compress_redacted_chunk(&redact_trace_bytes(raw, &policy.redaction))?;
+            let encoded = encode_chunk(raw)?;
             let key = blob_key(&machine_id, source.tool, &cursor.source_hash, seq);
             rows.push((
                 NewLocalTraceChunk {
@@ -219,20 +211,15 @@ impl TraceCapturer {
         }
         let captured = u64::try_from(rows.len()).unwrap_or(u64::MAX);
         next.next_seq = cursor.next_seq + captured;
-        store
-            .commit_trace_capture(
-                source.saved.as_ref(),
-                &cursor,
-                &next,
-                blobs,
-                &policy.redaction,
-                &rows,
-            )
+        let committed = store
+            .commit_trace_capture_if(source.saved.as_ref(), &cursor, &next, blobs, &rows, || {
+                self.allowed.is_none_or(|f| f())
+            })
             .map_err(|err| match err {
                 StoreError::Blob(err) => TraceCaptureError::Blob(err),
                 other => TraceCaptureError::Store(other),
             })?;
-        Ok(captured)
+        Ok(if committed { captured } else { 0 })
     }
 
     pub fn sweep_retention(
@@ -271,7 +258,7 @@ mod tests {
         let blobs = LocalFsBlobStore::new(dir.path());
         let mut store = TokonomiStore::open(&db)?;
         let machine = store.local_machine_id()?;
-        let mut policy = tokonomi_integrations::config::default_capture();
+        let policy = tokonomi_integrations::config::default_capture();
         let capture = |store: &mut TokonomiStore, policy: &CapturePolicy| {
             TraceCapturer::new().capture_jsonl_file(
                 store,
@@ -305,13 +292,12 @@ mod tests {
         conn.execute_batch("DROP TRIGGER fail_insert")?;
         drop(store);
         let mut store = TokonomiStore::open(&db)?;
-        policy.redaction.extra_patterns.push("2".into());
         fs::write(&path, "1\n2\n3\n")?;
         assert_eq!(capture(&mut store, &policy)?.chunks_captured, 1);
         assert_eq!(capture(&mut store, &policy)?.chunks_captured, 0);
         assert!(
             store
-                .commit_trace_capture(Some(&saved), &saved, &saved, &blobs, &policy.redaction, &[])
+                .commit_trace_capture(Some(&saved), &saved, &saved, &blobs, &[])
                 .is_err()
         );
         let end = store.get_trace_cursor(&saved.source_path)?.ok_or("end")?;
@@ -319,11 +305,6 @@ mod tests {
         assert_eq!(end.source_hash, saved.source_hash);
         let rows = store.list_trace_chunks(None)?;
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].capture_pattern_hashes.as_deref(), Some(""));
-        assert_eq!(
-            rows[1].capture_pattern_hashes,
-            Some(tokonomi_core::model::sha256_hex(b"2"))
-        );
         assert!(matches!(
             blobs.put(&key(0), b"conflict"),
             Err(BlobError::AlreadyExists(_))
@@ -331,7 +312,7 @@ mod tests {
         assert_eq!(blobs.get(&key(0))?, Some(first));
         assert_eq!(
             decode_chunk(&blobs.get(&key(1))?.ok_or("retry")?)?,
-            b"[REDACTED]\n3\n"
+            b"2\n3\n"
         );
         Ok(())
     }

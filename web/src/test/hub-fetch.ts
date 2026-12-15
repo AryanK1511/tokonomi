@@ -40,6 +40,7 @@ function opt(query: URLSearchParams, key: string): string | undefined {
 }
 
 const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
+  ["GET", /^\/api\/v1\/progress$/, () => json(f.getProgress())],
   ["GET", /^\/api\/v1\/integrations$/, () => json(f.getIntegrations())],
   ["GET", /^\/api\/v1\/integrations\/([^/]+)$/, (m) => orNotFound(f.getIntegration(m[1]))],
   [

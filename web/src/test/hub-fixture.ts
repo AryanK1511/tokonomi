@@ -53,10 +53,6 @@ const INITIAL_CONFIG: TokonomiConfig = {
       tools: ["claude_code", "codex", "antigravity"],
       exclude_projects: ["/Users/aryank/private/taxes"],
       exclude_trace_projects: ["/Users/aryank/work/secrets-ops"],
-      redaction: {
-        enabled: true,
-        extra_patterns: ["sk-proj-[A-Za-z0-9_-]{20,}", "ghp_[A-Za-z0-9]{36}"],
-      },
     },
     machines: {
       "mach-hetzner-03": {
@@ -800,6 +796,19 @@ class HubFixture {
 
   getBilling(month = new Date().toISOString().slice(0, 7)) {
     return billingData(month, this.config);
+  }
+
+  getProgress() {
+    return {
+      machines: this.machines.map(({ machine_id, status }) => ({
+        machine_id,
+        status,
+        updated_at_us: null,
+        usage: { processed: 0, total: 0 },
+        capture: { processed: 0, total: 0 },
+        tools: {},
+      })),
+    };
   }
 
   machines: MachineSummary[] = makeInitialMachines();

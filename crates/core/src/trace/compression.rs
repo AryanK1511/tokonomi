@@ -1,7 +1,5 @@
 use crate::model::sha256_hex;
 
-use super::redaction::redact_trace_secrets;
-
 const ZSTD_LEVEL: i32 = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -11,11 +9,7 @@ pub struct EncodedChunk {
 }
 
 pub fn encode_chunk(raw: &[u8]) -> std::io::Result<EncodedChunk> {
-    compress_redacted_chunk(&redact_trace_secrets(raw))
-}
-
-pub fn compress_redacted_chunk(redacted: &[u8]) -> std::io::Result<EncodedChunk> {
-    let compressed = zstd::bulk::compress(redacted, ZSTD_LEVEL)?;
+    let compressed = zstd::bulk::compress(raw, ZSTD_LEVEL)?;
     let sha256 = sha256_hex(&compressed);
     Ok(EncodedChunk { compressed, sha256 })
 }

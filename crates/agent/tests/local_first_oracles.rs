@@ -17,7 +17,7 @@ use tokonomi_agent::syncer::{EventSyncer, JitterRng, SyncOutcome};
 use tokonomi_agent::trace_capturer::TraceCapturer;
 use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_core::blob::{BlobError, ChunkBlobStore};
-use tokonomi_core::config::{CapturePolicy, RedactionPolicy, SyncPolicy};
+use tokonomi_core::config::{CapturePolicy, SyncPolicy};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, sha256_hex};
 use tokonomi_core::trace::{CHUNK_TARGET_BYTES, blob_key, decode_chunk, encode_chunk};
 use tokonomi_store::SourceCursor;
@@ -25,8 +25,7 @@ use tokonomi_store::{NewLocalTraceChunk, TokonomiStore};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const POLICY_BASIC: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
-const POLICY_EXTRA_REDACT: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":["SECRET_ID_[0-9]+"]}}}"#;
+const POLICY_BASIC: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code","codex","antigravity"],"exclude_projects":[],"exclude_trace_projects":[]}}"#;
 
 struct FixedRng(u64);
 
@@ -173,7 +172,7 @@ fn live_config_loader_reloads_valid_changes_and_keeps_last_valid_on_error() -> T
 
 // Covers: R-LFT-11
 #[test]
-fn trace_capturer_saves_redacted_zst_chunks_locally_for_jsonl_and_antigravity_without_hub()
+fn trace_capturer_saves_lossless_zst_chunks_locally_for_jsonl_and_antigravity_without_hub()
 -> TestResult {
     let dir = TempDir::new()?;
     let mut store = TokonomiStore::open_in_memory()?;
@@ -215,9 +214,7 @@ fn trace_capturer_saves_redacted_zst_chunks_locally_for_jsonl_and_antigravity_wi
     );
     let raw_zst = blobs.get(&chunk.blob_key)?.ok_or("missing local blob")?;
     assert_eq!(sha256_hex(&raw_zst), chunk.sha256);
-    let decoded = String::from_utf8(decode_chunk(&raw_zst)?)?;
-    assert!(!decoded.contains("sk-ant-api03-1234567890abcdef"));
-    assert!(decoded.contains("[REDACTED]"));
+    assert_eq!(decode_chunk(&raw_zst)?, fs::read(&claude)?);
 
     let cursor = store
         .get_trace_cursor(&claude.to_string_lossy())?
@@ -230,7 +227,7 @@ fn trace_capturer_saves_redacted_zst_chunks_locally_for_jsonl_and_antigravity_wi
     let conn = Connection::open(&ag_db)?;
     conn.execute_batch(
         "CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
-         INSERT INTO steps VALUES (1, x'0a0568656c6c6f');",
+         INSERT INTO steps VALUES (1, x'0a0b746b735f6578616d706c65');",
     )?;
     drop(conn);
     let ag_out = capturer.capture_antigravity_db(
@@ -242,7 +239,20 @@ fn trace_capturer_saves_redacted_zst_chunks_locally_for_jsonl_and_antigravity_wi
         now,
     )?;
     assert_eq!(ag_out.chunks_captured, 1);
-    assert_eq!(store.list_trace_chunks(Some(&local_id))?.len(), 2);
+    let saved = store.list_trace_chunks(Some(&local_id))?;
+    assert_eq!(saved.len(), 2);
+    let ag = saved
+        .iter()
+        .find(|c| c.tool == Tool::Antigravity)
+        .ok_or("missing database trace")?;
+    let bytes = decode_chunk(&blobs.get(&ag.blob_key)?.ok_or("missing database blob")?)?;
+    let export = tokonomi_core::trace::export_antigravity_rows(
+        &[(1, b"\x0a\x0btks_example".to_vec())],
+        &[],
+        None,
+        None,
+    );
+    assert_eq!(bytes, export.bytes);
     Ok(())
 }
 
@@ -632,14 +642,15 @@ fn trace_syncer_uploads_only_local_unsynced_chunks_in_order_with_backfill_thrott
 
 // Covers: R-LFT-17
 #[test]
-fn trace_syncer_streams_verbatim_when_policy_matches_and_reredacts_in_memory_when_remote_is_stricter()
--> TestResult {
+fn trace_syncer_preserves_original_bytes_and_digest_on_replay() -> TestResult {
     let mut store = TokonomiStore::open_in_memory()?;
     let blobs = MemBlobStore::default();
     let local_id = store.local_machine_id()?;
 
-    let raw = b"{\"type\":\"user\",\"content\":\"ticket SECRET_ID_4242\"}\n";
-    let local_zst = encode_chunk(raw)?.compressed;
+    let raw = b"{\"type\":\"user\",\"content\":\"ticket tks_example SECRET_ID_4242\"}\n";
+    // A zstd -3 --no-check frame independent of the production encoder.
+    let local_zst = [b"\x28\xb5\x2f\xfd\x00\x58\xf1\x01\x00".as_slice(), raw].concat();
+    assert_eq!(decode_chunk(&local_zst)?, raw);
     let local_sha = sha256_hex(&local_zst);
     let hash = "2222222222222222222222222222222222222222222222222222222222222222";
     let key = blob_key(&local_id, Tool::ClaudeCode, hash, 0);
@@ -669,7 +680,6 @@ fn trace_syncer_streams_verbatim_when_policy_matches_and_reredacts_in_memory_whe
         }],
     )?;
 
-    // Case 1: Remote policy is no stricter than local -> uploaded bytes and SHA-256 match stored blob verbatim.
     let rec_same = Recorder::new(vec![Ok((200, POLICY_BASIC)), Ok((200, POLICY_BASIC))]);
     let mut hub_same = client(&rec_same)?;
     hub_same.post(AgentEndpoint::Heartbeat, "{}")?;
@@ -695,43 +705,28 @@ fn trace_syncer_streams_verbatim_when_policy_matches_and_reredacts_in_memory_whe
         Some(local_sha.as_str())
     );
 
-    // Reset sync state, then upload to a Hub requiring stricter extra_patterns.
     store.reset_local_sync_state()?;
-    let rec_strict = Recorder::new(vec![
-        Ok((200, POLICY_EXTRA_REDACT)),
-        Ok((200, POLICY_EXTRA_REDACT)),
-    ]);
-    let mut hub_strict = client(&rec_strict)?;
-    hub_strict.post(AgentEndpoint::Heartbeat, "{}")?;
-    let local_capture = CapturePolicy {
-        redaction: RedactionPolicy {
-            enabled: true,
-            extra_patterns: Vec::new(),
-        },
-        ..tokonomi_integrations::config::default_capture()
-    };
+    let replay = Recorder::new(vec![Ok((200, POLICY_BASIC)), Ok((200, POLICY_BASIC))]);
+    let mut hub = client(&replay)?;
+    hub.post(AgentEndpoint::Heartbeat, "{}")?;
     syncer.drain_once(
         &mut store,
         &blobs,
-        &mut hub_strict,
-        &local_capture,
+        &mut hub,
+        &tokonomi_integrations::config::default_capture(),
         &SyncPolicy::default(),
         false,
         Timestamp::from_second(1_765_000_000)?,
         &mut |_| {},
     )?;
-    let req_strict = rec_strict
+    let sent = replay
         .requests()
         .into_iter()
-        .find(|r| r.url.ends_with("/api/v1/agent/traces/chunks"))
-        .ok_or("expected re-redacted upload")?;
-    let uploaded_text = String::from_utf8(decode_chunk(&req_strict.body)?)?;
-    assert!(!uploaded_text.contains("SECRET_ID_4242"));
-    assert!(uploaded_text.contains("[REDACTED]"));
-    assert_eq!(
-        req_strict.header("X-Tokonomi-Sha256"),
-        Some(sha256_hex(&req_strict.body).as_str())
-    );
+        .find(|r| r.url.ends_with("/traces/chunks"))
+        .ok_or("expected replay")?;
+    assert_eq!(sent.body, local_zst);
+    assert_eq!(sent.header("X-Tokonomi-Sha256"), Some(local_sha.as_str()));
+    assert_eq!(decode_chunk(&sent.body)?, raw);
     // Local blob on disk and stored SHA-256 remain unchanged.
     assert_eq!(blobs.get(&key)?, Some(local_zst));
     assert_eq!(

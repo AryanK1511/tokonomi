@@ -10,7 +10,7 @@ use tokonomi_agent::service::{
 };
 use tokonomi_cli::cli::run_agent_with;
 
-const POLICY_CLAUDE_ONLY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[],"redaction":{"enabled":true,"extra_patterns":[]}}}"#;
+const POLICY_CLAUDE_ONLY: &str = r#"{"collection_policy":{"traces":true,"tools":["claude_code"],"exclude_projects":[],"exclude_trace_projects":[]}}"#;
 
 const CLAUDE_LINE: &str = concat!(
     r#"{"type":"assistant","sessionId":"s1","isSidechain":false,"requestId":"r1","timestamp":"2026-12-09T10:00:00Z","cwd":"/nonexistent/work/repo","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":200}}}"#,
@@ -211,7 +211,10 @@ fn run_once_enrolled_scans_all_capture_tools_and_uploads_only_policy_tools()
     );
     assert!(out.contains("watching 2 directories (1 missing)"), "{out}");
     let urls = recorder.urls.lock().map_err(|e| e.to_string())?.clone();
-    assert_eq!(path_ends_with(&urls, "/api/v1/agent/heartbeat"), 1);
+    assert!(
+        urls.first()
+            .is_some_and(|url| url.ends_with("/api/v1/agent/heartbeat"))
+    );
     assert_eq!(path_ends_with(&urls, "/api/v1/agent/ingest"), 1);
     assert_eq!(path_ends_with(&urls, "/api/v1/agent/traces/chunks"), 1);
     Ok(())
@@ -367,7 +370,12 @@ fn custom_source_heartbeat_and_usage_are_scoped_and_never_upload_raw_traces()
     ] {
         assert!(!all.contains(disallowed), "{disallowed}");
     }
-    let heartbeat: Value = serde_json::from_str(&bodies[0])?;
+    let heartbeat = bodies
+        .iter()
+        .rev()
+        .filter_map(|b| serde_json::from_str::<Value>(b).ok())
+        .find(|v| v["integrations"].is_array())
+        .ok_or("missing heartbeat inventory")?;
     let fourth = heartbeat["integrations"]
         .as_array()
         .ok_or("inventory")?
@@ -376,7 +384,11 @@ fn custom_source_heartbeat_and_usage_are_scoped_and_never_upload_raw_traces()
         .ok_or("missing fourth")?;
     assert_eq!(fourth["name"], "Fourth Studio");
     assert_eq!(fourth["capabilities"], serde_json::json!(["usage"]));
-    let ingest: Value = serde_json::from_str(&bodies[1])?;
+    let ingest = bodies
+        .iter()
+        .filter_map(|b| serde_json::from_str::<Value>(b).ok())
+        .find(|v| v["events"].is_array())
+        .ok_or("missing ingest")?;
     assert_eq!(ingest["events"][0]["provider"], "gateway");
     let store = tokonomi_store::TokonomiStore::open(&root.join("tokonomi.sqlite"))?;
     assert!(store.list_trace_chunks(None)?.is_empty());
@@ -404,7 +416,12 @@ fn failed_source_keeps_cursor_and_reports_only_a_status_code_until_recovery()
         };
         fx.run(&rec, "run", &["--once"])?;
         let bodies = rec.bodies.lock().map_err(|_| "requests")?;
-        let heartbeat: Value = serde_json::from_str(&bodies[0])?;
+        let heartbeat = bodies
+            .iter()
+            .rev()
+            .filter_map(|b| serde_json::from_str::<Value>(b).ok())
+            .find(|v| v["integrations"].is_array())
+            .ok_or("missing heartbeat inventory")?;
         assert!(!heartbeat.to_string().contains("PRIVATE_FILE"));
         Ok(heartbeat["integrations"]
             .as_array()
@@ -448,3 +465,6 @@ fn failed_source_keeps_cursor_and_reports_only_a_status_code_until_recovery()
     assert_eq!(cursor()?.ok_or("ag cursor")?.last_row_idx, Some(8));
     Ok(())
 }
+
+#[path = "contracts/concurrent.rs"]
+mod concurrent;

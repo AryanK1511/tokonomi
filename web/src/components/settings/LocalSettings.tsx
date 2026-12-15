@@ -152,6 +152,9 @@ export function LocalPrivacy({ config, update }: SettingsProps) {
     <>
       <section className="space-y-4">
         <h2 className="text-base font-semibold">Local capture</h2>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Captured and synced transcripts can contain secrets, including credentials in prompts and tool output.
+        </p>
         <div className="grid items-center gap-4 md:grid-cols-2">
           <Toggle
             label="Capture local traces"
@@ -194,19 +197,6 @@ export function LocalPrivacy({ config, update }: SettingsProps) {
             placeholder="github.com/org/usage-only"
             values={capture.exclude_trace_projects ?? []}
             onChange={(exclude_trace_projects) => setCapture({ exclude_trace_projects })}
-          />
-          <Toggle
-            label="Redact secrets in local traces"
-            checked={capture.redaction?.enabled}
-            change={(enabled) => setCapture({ redaction: { ...capture.redaction, enabled } })}
-          />
-          <StringListEditor
-            label="Extra local redaction patterns"
-            placeholder="SECRET_[0-9]+"
-            values={capture.redaction?.extra_patterns ?? []}
-            onChange={(extra_patterns) =>
-              setCapture({ redaction: { ...capture.redaction, extra_patterns } })
-            }
           />
         </div>
       </section>

@@ -59,10 +59,12 @@ describe("Settings", () => {
     edit("Reporting time zone", "America/Toronto");
     await user.click(screen.getByRole("switch", { name: "Collect local logs on this Hub" }));
     await user.click(screen.getByRole("link", { name: "Privacy & Storage" }));
+    expect(screen.getByText(/synced transcripts can contain secrets/i)).toBeVisible();
+    expect(screen.queryByText(/redact/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/redact/i)).not.toBeInTheDocument();
     edit("Trace retention (days)", "30");
     for (const name of [
       "Capture local traces",
-      "Redact secrets in local traces",
       "Sync usage",
       "Sync traces",
     ]) {
@@ -73,7 +75,6 @@ describe("Settings", () => {
     for (const [name, value] of [
       ["Exclude local projects", "private"],
       ["Exclude local traces only", "work"],
-      ["Extra local redaction patterns", "SECRET_[0-9]+"],
     ]) {
       edit(name, value);
       fireEvent.keyDown(screen.getByLabelText(name), { key: "Enter" });
@@ -89,7 +90,6 @@ describe("Settings", () => {
       watcher: { debounce_ms: 600, rescan_interval_secs: 120, wake_jump_threshold_secs: 45 },
       capture: {
         traces: false,
-        redaction: { enabled: false, extra_patterns: ["SECRET_[0-9]+"] },
         exclude_projects: ["private"],
         exclude_trace_projects: ["work"],
         trace_retention_days: 30,
@@ -105,7 +105,7 @@ describe("Settings", () => {
   it("keeps local edits after a conflict and reloads external changes on request", async () => {
     const user = userEvent.setup();
     hub.config.sync = { usage: true, traces: false };
-    hub.config.capture = { trace_retention_days: 7, redaction: { enabled: false } };
+    hub.config.capture = { trace_retention_days: 7 };
     renderAppAt("/settings?section=privacy");
     await screen.findByLabelText("Trace retention (days)");
     edit("Trace retention (days)", "14");
@@ -122,7 +122,6 @@ describe("Settings", () => {
     await waitFor(() =>
       expect(hub.config.capture).toEqual({
         trace_retention_days: null,
-        redaction: { enabled: false },
       }),
     );
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
@@ -370,8 +369,7 @@ describe("Settings", () => {
     edit("Trace retention (days)", "7");
     const id = "mach-hetzner-03";
     const original = structuredClone(hub.config.hub);
-    await user.click(screen.getByText("Hostname, exclusions and redaction"));
-    await user.click(screen.getByRole("switch", { name: "Redact secrets for " + id }));
+    await user.click(screen.getByText("Hostname and exclusions"));
     const label = "Exclude traces only for " + id;
     edit(label, "private");
     fireEvent.keyDown(screen.getByLabelText(label), { key: "Enter" });
@@ -380,7 +378,6 @@ describe("Settings", () => {
       expect(hub.config.hub.machines[id].logging).toEqual({
         ...original.machines[id].logging,
         exclude_trace_projects: ["/srv/prod-deploy", "private"],
-        redaction: { enabled: false },
       }),
     );
     expect(hub.config.hub.logging).toEqual(original.logging);

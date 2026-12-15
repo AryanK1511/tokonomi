@@ -10,7 +10,7 @@ pub enum ConfigReloadOutcome {
     RejectedKeptPrevious { error: String },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LiveConfigLoader {
     path: PathBuf,
     active_db: Option<PathBuf>,

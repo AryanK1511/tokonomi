@@ -106,8 +106,7 @@ fn policy_body() -> String {
             "traces": true,
             "tools": ["claude_code", "codex", "antigravity"],
             "exclude_projects": [],
-            "exclude_trace_projects": [],
-            "redaction": { "enabled": true, "extra_patterns": [] }
+            "exclude_trace_projects": []
         }
     })
     .to_string()
