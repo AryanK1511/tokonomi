@@ -747,6 +747,126 @@ mod tests {
         Ok(())
     }
 
+    struct Revoked {
+        reject_at: usize,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl HubTransport for Revoked {
+        fn post(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<HubResponse, String> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.reject_at {
+                return Ok(HubResponse {
+                    status: 401,
+                    body: String::new(),
+                });
+            }
+            AcceptAll::default().post(url, bearer, body)
+        }
+
+        fn post_bytes(
+            &self,
+            url: &str,
+            bearer: Option<&str>,
+            _headers: &[(&str, String)],
+            _body: &[u8],
+        ) -> Result<HubResponse, String> {
+            self.post(url, bearer, "")
+        }
+    }
+
+    // Covers: R-AUTH-24 R-AGNT-17 R-AGNT-24
+    #[test]
+    fn revoked_once_fails_after_local_capture_at_heartbeat_ingest_or_trace_upload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for reject_at in 1..=3 {
+            let dir = tempfile::TempDir::new()?;
+            let source = dir.path().join("projects");
+            std::fs::create_dir_all(source.join("work"))?;
+            let log = source.join("work/s.jsonl");
+            std::fs::write(
+                &log,
+                concat!(
+                    r#"{"type":"assistant","sessionId":"s","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m","model":"claude-opus-4","usage":{"input_tokens":7}}}"#,
+                    "\n"
+                ),
+            )?;
+            std::fs::File::open(&log)?.set_modified(std::time::UNIX_EPOCH)?;
+            let db = dir.path().join("store.sqlite");
+            let config = dir.path().join("config.json");
+            std::fs::write(
+                &config,
+                serde_json::to_vec(&serde_json::json!({
+                    "db_path": db, "sources": {"claude_code": {"projects_dirs": [source]}},
+                }))?,
+            )?;
+            let creds = tempfile::NamedTempFile::new_in(dir.path())?;
+            std::fs::write(
+                creds.path(),
+                r#"{"hub_url":"https://hub.example.com","machine_id":"m","machine_secret":"tks_test"}"#,
+            )?;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let result = run_agent_run(
+                &[
+                    "--once".into(),
+                    "--config".into(),
+                    config.to_string_lossy().into_owned(),
+                    "--credentials".into(),
+                    creds.path().to_string_lossy().into_owned(),
+                ],
+                &|| {
+                    Box::new(Revoked {
+                        reject_at,
+                        calls: Arc::clone(&calls),
+                    })
+                },
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(CliError::AgentAuth(AgentAuthError::ReEnrollRequired))
+                ),
+                "{result:?}"
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), reject_at);
+            let store = TokonomiStore::open(&db)?;
+            assert_eq!(store.list_usage_events(None)?.len(), 1);
+            assert_eq!(
+                store.list_local_unsynced_events(2)?.len(),
+                usize::from(reject_at < 3)
+            );
+            assert_eq!(store.list_local_unsynced_chunks(2)?.len(), 1);
+        }
+        Ok(())
+    }
+
+    // Covers: R-AUTH-24 R-AGNT-17
+    #[test]
+    fn revoked_watch_keeps_scanning_without_another_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(projects.join("work"))?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let client = new_client(Box::new(Revoked {
+            reject_at: 1,
+            calls: Arc::clone(&calls),
+        }))?;
+        let sources = SourcesConfig::from([(Tool::ClaudeCode, vec![projects.clone()])]);
+        let mut ctx = context(dir.path(), sources, client)?;
+        ctx.handle_watch_event(RescanReason::Startup);
+        std::fs::write(
+            projects.join("work/after.jsonl"),
+            concat!(
+                r#"{"type":"assistant","sessionId":"after","timestamp":"2026-12-09T10:00:00Z","message":{"id":"after","model":"claude-opus-4","usage":{"input_tokens":9}}}"#,
+                "\n"
+            ),
+        )?;
+        ctx.handle_watch_event(RescanReason::Periodic);
+        assert_eq!(ctx.store.list_local_unsynced_events(2)?.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
     #[test]
     fn fs_events_scan_only_the_given_paths() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::TempDir::new()?;
