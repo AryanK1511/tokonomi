@@ -134,6 +134,9 @@ impl EventSyncer {
         if self.last_contact.is_some_and(due)
             || (!inventory.is_empty() && self.last_heartbeat.is_some_and(due))
             || self.inventory_changed(&inventory)
+            // A trace-only pass gets no ingest response. Refresh before sending any
+            // queued content so stricter project or redaction rules take effect.
+            || (sync.traces && client.policy().is_some() && !store.list_local_unsynced_chunks(1)?.is_empty())
         {
             client.expire_policy();
         }

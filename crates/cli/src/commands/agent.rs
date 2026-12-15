@@ -169,9 +169,9 @@ impl AgentRunContext {
         watcher
     }
 
-    fn sync_events(&mut self) -> Result<(), AgentAuthError> {
+    fn sync_events(&mut self) -> Result<bool, AgentAuthError> {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
-            return Ok(());
+            return Ok(false);
         };
         let config = self.config.active();
         let outcome = self.syncer.drain_once(
@@ -184,15 +184,22 @@ impl AgentRunContext {
             &mut SystemJitterRng,
         );
         match outcome {
-            Ok(SyncOutcome::Synced { events_synced, .. }) => self.events_synced += events_synced,
+            Ok(SyncOutcome::Synced { events_synced, .. }) => {
+                self.events_synced += events_synced;
+                Ok(true)
+            }
+            Ok(SyncOutcome::Idle) => Ok(true),
             Ok(SyncOutcome::RetryScheduled { delay, reason }) => {
                 eprintln!("warning: event sync failed ({reason}), retry after {delay:?}");
+                Ok(false)
             }
-            Ok(SyncOutcome::Revoked) => return Err(AgentAuthError::ReEnrollRequired),
-            Ok(SyncOutcome::Idle | SyncOutcome::BackedOff { .. }) => {}
-            Err(err) => eprintln!("warning: event sync failed: {err}"),
+            Ok(SyncOutcome::Revoked) => Err(AgentAuthError::ReEnrollRequired),
+            Ok(SyncOutcome::BackedOff { .. }) => Ok(false),
+            Err(err) => {
+                eprintln!("warning: event sync failed: {err}");
+                Ok(false)
+            }
         }
-        Ok(())
     }
 
     fn sync_traces(&mut self, backfill: bool) -> Result<(), AgentAuthError> {
@@ -282,8 +289,9 @@ impl AgentRunContext {
         let stats = self.collect(changed)?;
         self.record_local_activity();
         self.sweep_retention();
-        self.sync_events()?;
-        self.sync_traces(matches!(reason, RescanReason::Startup))?;
+        if self.sync_events()? {
+            self.sync_traces(matches!(reason, RescanReason::Startup))?;
+        }
         Ok(stats.events_upserted)
     }
 }
@@ -745,6 +753,86 @@ mod tests {
             assert_eq!(ctx.chunks_uploaded, 1);
             ctx.sync_events()?;
             assert_eq!(heartbeats.load(Ordering::Relaxed), expected_heartbeats);
+        }
+        Ok(())
+    }
+
+    // Covers: R-LFT-9 R-LFT-16 R-AGNT-16
+    #[test]
+    fn trace_only_pass_refreshes_policy_and_respects_heartbeat_backoff()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct ChangedPolicy {
+            status: u16,
+            heartbeats: Arc<AtomicUsize>,
+        }
+        impl HubTransport for ChangedPolicy {
+            fn post(
+                &self,
+                url: &str,
+                bearer: Option<&str>,
+                body: &str,
+            ) -> Result<HubResponse, String> {
+                assert!(url.ends_with("/heartbeat"));
+                let mut reply = AcceptAll::default().post(url, bearer, body)?;
+                if self.heartbeats.fetch_add(1, Ordering::Relaxed) == 1 {
+                    reply.status = self.status;
+                    if self.status == 200 {
+                        reply.body = reply.body.replace(
+                            r#""exclude_trace_projects":[]"#,
+                            r#""exclude_trace_projects":["/private/repo"]"#,
+                        );
+                    }
+                }
+                Ok(reply)
+            }
+
+            fn post_bytes(
+                &self,
+                url: &str,
+                bearer: Option<&str>,
+                _: &[(&str, String)],
+                _: &[u8],
+            ) -> Result<HubResponse, String> {
+                AcceptAll::default().post(url, bearer, "")
+            }
+        }
+
+        for status in [200, 503] {
+            let dir = tempfile::TempDir::new()?;
+            let root = dir.path().join("sessions");
+            std::fs::create_dir_all(&root)?;
+            let add_session = |id: &str| -> std::io::Result<()> {
+                let file = root.join(format!("{id}.jsonl"));
+                let line = serde_json::json!({"type":"user", "sessionId":id, "cwd":"/private/repo", "message":{"content":"private prompt"}});
+                std::fs::write(&file, format!("{line}\n"))?;
+                std::fs::File::open(&file)?.set_modified(std::time::UNIX_EPOCH)
+            };
+            let heartbeats = Arc::new(AtomicUsize::new(0));
+            let client = new_client(Box::new(ChangedPolicy {
+                status,
+                heartbeats: Arc::clone(&heartbeats),
+            }))?;
+            let sources = SourcesConfig::from([(Tool::ClaudeCode, vec![root.clone()])]);
+            let mut ctx = context(dir.path(), sources, client)?;
+            add_session("first")?;
+            ctx.handle_reason(&RescanReason::Startup)?;
+            assert_eq!(ctx.chunks_uploaded, 1);
+            assert_eq!(heartbeats.load(Ordering::Relaxed), 1);
+            add_session("second")?;
+            ctx.handle_reason(&RescanReason::Periodic)?;
+            assert_eq!(
+                ctx.chunks_uploaded, 1,
+                "sent with stale policy after HTTP {status}"
+            );
+            assert_eq!(ctx.store.list_local_unsynced_chunks(1)?.len(), 1);
+            assert_eq!(heartbeats.load(Ordering::Relaxed), 2);
+            ctx.handle_reason(&RescanReason::Periodic)?;
+            let expected = if status == 503 { 1 } else { 2 };
+            assert_eq!(ctx.chunks_uploaded, expected);
+            assert_eq!(
+                heartbeats.load(Ordering::Relaxed),
+                usize::try_from(expected)? + 1
+            );
         }
         Ok(())
     }
