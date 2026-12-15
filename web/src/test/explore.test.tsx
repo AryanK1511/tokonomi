@@ -1,0 +1,234 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CatalogProvider } from "@/components/integrations/Catalog";
+import { AnalyticsPage } from "@/pages/AnalyticsPage";
+import { MachinesPage } from "@/pages/MachinesPage";
+import { ProjectsPage } from "@/pages/ProjectsPage";
+import { hubFetchMock } from "./hub-fetch";
+import { hubFixture as hub } from "./hub-fixture";
+
+const requests = vi.fn(hubFetchMock);
+
+function mount(page: "analytics" | "projects" | "machines", params = "") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  const Component = { analytics: AnalyticsPage, projects: ProjectsPage, machines: MachinesPage }[
+    page
+  ];
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/" + page + "?" + params]}>
+        <CatalogProvider>
+          <Component />
+        </CatalogProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return userEvent.setup();
+}
+
+function lastQuery(resource: string) {
+  const urls = requests.mock.calls.map(([u]) => new URL(String(u), "http://hub.test"));
+  return urls.filter((u) => u.pathname === "/api/v1/" + resource).at(-1)?.searchParams;
+}
+
+beforeEach(() => {
+  hub.reset();
+  requests.mockReset().mockImplementation(hubFetchMock);
+  vi.stubGlobal("fetch", requests);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Explore usage", () => {
+  // Covers: R-VIEW-11 R-NAV-3
+  it("switches all seven groupings without losing filters and shows exact values and shares", async () => {
+    const user = mount("analytics", "range=7d&interval=hour&machine_id=box&machine_id=dev");
+    expect(await screen.findByText("dev/tokonomi")).toBeInTheDocument();
+    expect(screen.getByText("API-equivalent value")).toBeVisible();
+    expect(screen.getByText("Tokens")).toBeVisible();
+    expect(screen.getByText("Value share")).toBeVisible();
+    expect(screen.getAllByText(/\d+(\.\d+)?%/).length).toBeGreaterThan(0);
+    for (const [name, label] of [
+      ["Model", "claude-opus-4-5"],
+      ["Subagent", "Subagent Workers"],
+      ["Machine", "workstation-nixos"],
+      ["Provider", "OpenRouter"],
+      ["Tool", "OpenAI Codex"],
+      ["Day", null],
+      ["Project", "dev/tokonomi"],
+    ] as const) {
+      await user.click(screen.getByRole("tab", { name }));
+      if (label) expect(await screen.findByText(label)).toBeVisible();
+      await waitFor(() => expect(lastQuery("attribution")?.get("by")).toBe(name.toLowerCase()));
+      const query = lastQuery("attribution")!;
+      expect(query.get("range")).toBe("7d");
+      expect(query.get("interval")).toBe("hour");
+      expect(query.getAll("machine_id")).toEqual(["box", "dev"]);
+    }
+  });
+
+  // Covers: R-VIEW-11 R-RANGE-2
+  it("narrows only the chosen dimension even when a model row names one tool", async () => {
+    const user = mount(
+      "analytics",
+      "by=model&range=7d&tool=codex&tool=claude_code&provider=gateway&subagents=only&machine_id=mach-mbp-01",
+    );
+    await user.click(await screen.findByText("claude-opus-4-5"));
+    await waitFor(() => expect(lastQuery("sessions")?.get("model")).toBe("claude-opus-4-5"));
+    const query = lastQuery("sessions")!;
+    expect(query.getAll("tool")).toEqual(["codex", "claude_code"]);
+    expect(query.get("machine_id")).toBe("mach-mbp-01");
+    expect(query.get("provider")).toBe("gateway");
+    expect(query.get("subagents")).toBe("only");
+    expect(query.get("range")).toBe("7d");
+    await user.click(screen.getByRole("tab", { name: "Subagent" }));
+    await user.click(await screen.findByText("Subagent Workers"));
+    await waitFor(() => expect(lastQuery("sessions")?.has("model")).toBe(false));
+    expect(lastQuery("sessions")?.getAll("subagents")).toEqual(["only"]);
+  });
+
+  // Covers: R-VIEW-11 R-TIME-5 R-RANGE-4
+  it("uses exact clipped bounds from a reporting day spanning a clock change", async () => {
+    hub.config.reporting_time_zone = "America/Toronto";
+    const response = hub.getAttribution("day");
+    const start_us = Date.parse("2026-11-01T04:00:00Z") * 1000 + 1001;
+    const end_us = Date.parse("2026-11-02T05:00:00Z") * 1000;
+    response.rows = [
+      { ...response.rows[0], key: "2026-11-01", label: "2026-11-01", start_us, end_us },
+    ];
+    vi.spyOn(hub, "getAttribution").mockReturnValue(response);
+    const user = mount("analytics", "by=day&range=30d&interval=hour&tool=codex&machine_id=box");
+    await user.click(await screen.findByText("2026-11-01"));
+    await waitFor(() => expect(lastQuery("sessions")?.get("since_us")).toBe(String(start_us)));
+    const query = lastQuery("sessions")!;
+    expect(query.has("range")).toBe(false);
+    expect(query.get("until_us")).toBe(String(end_us));
+    expect(query.get("tool")).toBe("codex");
+    expect(query.get("machine_id")).toBe("box");
+    expect(query.get("interval")).toBe("hour");
+  });
+
+  // Covers: R-VIEW-12 R-DRILL-1 R-STYLE-3
+  it("keeps equal project labels distinct and drills into their full keys across machines", async () => {
+    const result = hub.getAttribution("project");
+    const keys = ["git.test/org/repo", "local:dev:~/org/repo"];
+    result.rows = keys.map((key, i) => ({
+      ...result.rows[i],
+      key,
+      label: "org/repo",
+      cost_nanodollars: i ? 42 : 10_000_000_004_999_999n,
+    }));
+    vi.spyOn(hub, "getAttribution").mockReturnValue(result);
+    const user = mount("projects", "since_us=10&until_us=35&tool=codex&tool=claude_code");
+    const rows = await screen.findAllByText("org/repo");
+    expect(rows).toHaveLength(2);
+    expect(screen.getByText("$10,000,000.00")).toBeVisible();
+    for (const key of keys) {
+      const trigger = screen.getByText(key);
+      expect(trigger).toBeVisible();
+      await user.click(trigger);
+      await waitFor(() => expect(lastQuery("sessions")?.getAll("project")).toEqual([key]));
+      const query = lastQuery("sessions")!;
+      expect(query.get("since_us")).toEqual("10");
+      expect(query.get("until_us")).toEqual("35");
+      expect(query.getAll("tool")).toEqual(["codex", "claude_code"]);
+      expect(query.has("machine_id")).toBe(false);
+    }
+    expect(lastQuery("attribution")?.get("by")).toEqual("project");
+  });
+
+  // Covers: R-VIEW-11 R-NAV-4
+  it("retries a failed breakdown and distinguishes an empty selection", async () => {
+    vi.spyOn(hub, "getAttribution")
+      .mockImplementationOnce(() => {
+        throw new Error("not available");
+      })
+      .mockReturnValueOnce({
+        group_by: "project",
+        range: "7d",
+        total_tokens: 0,
+        total_cost_nanodollars: 0,
+        rows: [],
+      });
+    const user = mount("analytics", "range=7d");
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/No.*activity/i)).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Model" })).toBeVisible();
+  });
+});
+
+describe("Machines", () => {
+  // Covers: R-VIEW-13 R-RANGE-2
+  it("keeps enrollment status and telemetry visible for machines without matching activity", async () => {
+    const remote = hub.machines[1];
+    Object.assign(remote, {
+      event_count: 0,
+      total_tokens: 0,
+      cost_nanodollars: 0,
+      active_tools: [],
+    });
+    mount("machines", "range=90d&tool=codex&tool=claude_code&subagents=exclude");
+    const row = within((await screen.findByText(remote.hostname)).closest("tr")!);
+    expect(row.getByText("Online")).toBeVisible();
+    expect(row.getByText(/Linux 6\.12/)).toHaveTextContent("x86_64");
+    expect(row.getByText(/0\.4\.2/)).toBeVisible();
+    expect(row.getByText(/ago/)).toBeVisible();
+    expect(row.getByText("$0.00")).toBeVisible();
+    const query = lastQuery("machines")!;
+    expect(query.get("range")).toBe("90d");
+    expect(query.getAll("tool")).toEqual(["codex", "claude_code"]);
+    expect(query.get("subagents")).toBe("exclude");
+  });
+
+  // Covers: R-VIEW-13 R-AUTH-1 R-AUTH-8 R-AUTH-14
+  it("identifies destination and history sync defaults, revokes only after confirmation and allows re-enrollment", async () => {
+    const user = mount("machines");
+    const local = within((await screen.findByText("mbp-m4-max.local")).closest("tr")!);
+    expect(local.queryByRole("button", { name: /Revoke|Re-enroll/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Add Machine/i }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const command = await dialog.findByTestId("join-command-text");
+    expect(command.textContent).toMatch(/^tokonomi agent enroll https:\/\/.+ tkj_/);
+    expect(dialog.getByText("https://hub.tokonomi.ts.net")).toBeVisible();
+    expect(dialog.getByText(/expires in 15 minutes/i)).toBeVisible();
+    expect(dialog.getByText(/eligible prior usage and redacted transcripts/i)).toHaveTextContent(
+      /by default/i,
+    );
+    await user.click(dialog.getByRole("button", { name: "Done" }));
+    const machine = hub.machines[1];
+    const remote = within(screen.getByText(machine.hostname).closest("tr")!);
+    await user.click(remote.getByRole("button", { name: "Revoke" }));
+    const confirmation = within(await screen.findByRole("dialog"));
+    expect(confirmation.getByText(new RegExp(machine.hostname))).toBeVisible();
+    expect(machine.revoked_at).toBeNull();
+    await user.click(confirmation.getByRole("button", { name: /Confirm revoke/i }));
+    await waitFor(() => expect(remote.getByText("Revoked")).toBeVisible());
+    await user.click(remote.getByRole("button", { name: "Re-enroll" }));
+    await screen.findByTestId("join-command-text");
+    const join = requests.mock.calls.filter(([, init]) => init?.method === "POST").at(-1);
+    expect(JSON.parse(String(join?.[1]?.body))).toEqual({ machine_id: machine.machine_id });
+    expect(machine.revoked_at).not.toBeNull();
+  });
+
+  // Covers: R-VIEW-13 R-AUTH-15
+  it("keeps the machine active and surfaces a failed revocation in the confirmation", async () => {
+    const user = mount("machines");
+    const machine = hub.machines[1];
+    const remote = within((await screen.findByText(machine.hostname)).closest("tr")!);
+    await user.click(remote.getByRole("button", { name: "Revoke" }));
+    vi.spyOn(hub, "revokeMachine").mockImplementationOnce(() => {
+      throw new Error("Revoke failed");
+    });
+    await user.click(screen.getByRole("button", { name: /Confirm revoke/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Revoke failed/);
+    expect(machine.revoked_at).toBeNull();
+    expect(remote.queryByText("Revoked")).toBeNull();
+  });
+});
