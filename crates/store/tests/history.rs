@@ -58,3 +58,50 @@ fn fresh_schema_and_identity_are_installed_once() -> Result<(), Box<dyn std::err
     assert_eq!(legacy, 0);
     Ok(())
 }
+
+// Covers: R-DB-2 R-LFT-1
+#[test]
+fn concurrent_first_opens_share_identity_and_can_inspect_without_migrating()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("tokonomi ? # %25.sqlite");
+    let start = std::sync::Barrier::new(6);
+    let ids = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    TokonomiStore::open(&db)?.local_machine_id()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    assert!(ids.iter().all(|id| id == &ids[0]));
+    assert_eq!(
+        tokonomi_store::peek_local_machine_id(&db)?.as_ref(),
+        ids.first()
+    );
+    assert_eq!(
+        tokonomi_store::query_local_queue_stats(&db)?,
+        tokonomi_store::LocalQueueStats::default()
+    );
+    Ok(())
+}
+
+// Covers: R-DB-3
+#[test]
+fn a_matching_version_does_not_justify_repairing_an_incomplete_database()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("partial.sqlite");
+    drop(TokonomiStore::open(&path)?);
+    rusqlite::Connection::open(&path)?.execute_batch("DROP TABLE trace_cursors;")?;
+    let before = std::fs::read(&path)?;
+    assert!(TokonomiStore::open(&path).is_err());
+    assert_eq!(std::fs::read(&path)?, before);
+    Ok(())
+}

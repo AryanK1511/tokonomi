@@ -234,7 +234,10 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
         1
     );
     both(&mut store, &paid)?;
-    assert_eq!(store.list_local_unsynced_events(5)?, [paid.clone()]);
+    assert_eq!(
+        store.list_local_unsynced_events(5)?,
+        std::slice::from_ref(&paid)
+    );
     assert_eq!(
         store.acknowledge_local_events(std::slice::from_ref(&blank), sync_time)?,
         0
@@ -255,8 +258,14 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
     both(&mut store, &free)?;
     both(&mut store, &paid)?;
     both(&mut store, &blank)?;
-    assert_eq!(store.list_local_unsynced_events(5)?, [free.clone()]);
-    assert_eq!(hub.list_usage_events("remote")?, [free.clone()]);
+    assert_eq!(
+        store.list_local_unsynced_events(5)?,
+        std::slice::from_ref(&free)
+    );
+    assert_eq!(
+        hub.list_usage_events("remote")?,
+        std::slice::from_ref(&free)
+    );
     for id in [&local_id[..], "remote"] {
         assert_eq!(
             store.list_usage_events(Some(id))?,
