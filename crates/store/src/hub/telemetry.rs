@@ -3,8 +3,8 @@ use diesel::sql_types::{BigInt, Nullable, Text};
 use diesel::sqlite::{Sqlite, SqliteConnection};
 
 use super::HubStore;
-use crate::schema::machines;
 use crate::hub::{HubStoreError, MachineRecord, NewMachine};
+use crate::schema::machines;
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = machines)]
@@ -26,7 +26,12 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
 
 impl HubStore {
     pub fn create_machine(&self, machine: &NewMachine) -> Result<(), HubStoreError> {
-        self.insert_remote_machine(&machine.machine_id, &machine.hostname, &machine.secret_hash, machine.created_at_us)
+        self.insert_remote_machine(
+            &machine.machine_id,
+            &machine.hostname,
+            &machine.secret_hash,
+            machine.created_at_us,
+        )
     }
 
     pub fn record_machine_seen(

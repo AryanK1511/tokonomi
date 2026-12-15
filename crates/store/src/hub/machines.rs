@@ -1,8 +1,8 @@
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{join_tokens, machines};
 use crate::hub::{HubStore, HubStoreError};
+use crate::schema::{join_tokens, machines};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Queryable)]
 pub struct MachineInfo {

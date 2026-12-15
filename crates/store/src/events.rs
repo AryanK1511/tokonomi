@@ -1,44 +1,21 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
+use diesel::prelude::*;
+use diesel::sqlite::Sqlite;
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use tokonomi_core::model::{SubagentFilter, Tool, UsageEvent, merge_events};
+use serde::{Deserialize, Serialize};
+use tokonomi_core::model::{
+    BillingMethod, SubagentFilter, TokenCounts, Tool, UsageEvent, merge_events,
+};
+use tokonomi_core::num::{to_i64, to_u64};
 
-use super::connection::TokonomiStore;
-use super::schema::{limit_param, parse_tool, tokens_at};
-use super::sessions::refresh_session;
-use crate::error::StoreError;
-use tokonomi_core::num::to_i64;
-
-use super::cursors::SourceCursor;
-
-const EVENT_COLUMNS: &str = "machine_id, event_id, tool, model, session_id, is_subagent, \
-    subagent_id, project, parent_session_id, timestamp_us, input_tokens, output_tokens, \
-    thinking_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, provider, response_hash";
-
-fn row_to_event(row: &Row<'_>) -> rusqlite::Result<(String, UsageEvent)> {
-    let timestamp_us: i64 = row.get(9)?;
-    Ok((
-        row.get(0)?,
-        UsageEvent {
-            provider: row.get(16)?,
-            billing_method: None,
-            plan: None,
-            actual_spend_nanodollars: None,
-            response_hash: row.get(17)?,
-            event_id: row.get(1)?,
-            tool: parse_tool(&row.get::<_, String>(2)?)?,
-            model: row.get(3)?,
-            session_id: row.get(4)?,
-            is_subagent: row.get(5)?,
-            subagent_id: row.get(6)?,
-            project: row.get(7)?,
-            parent_session_id: row.get(8)?,
-            timestamp: Timestamp::from_microsecond(timestamp_us).unwrap_or(Timestamp::UNIX_EPOCH),
-            tokens: tokens_at(row, 10)?,
-        },
-    ))
-}
+use crate::connection::read_only;
+use crate::cursors::write_source_cursor;
+use crate::hub::{UsageQueryFilter, parse_tool};
+use crate::schema::{machines, usage_events};
+use crate::sessions::refresh_session;
+use crate::{SourceCursor, StoreError, TokonomiStore};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct QueryFilter {
@@ -49,114 +26,153 @@ pub struct QueryFilter {
     pub subagents: SubagentFilter,
 }
 
-impl TokonomiStore {
-    fn upsert_events_in_tx(
-        tx: &Transaction<'_>,
-        machine_id: &str,
-        events: &[UsageEvent],
-    ) -> Result<u64, StoreError> {
-        let mut inserted = 0u64;
-        let mut touched = BTreeSet::new();
-        for event in events {
-            let existing = tx
-                .query_row(
-                    &format!(
-                        "SELECT {EVENT_COLUMNS} FROM usage_events
-                         WHERE machine_id = ?1 AND event_id = ?2"
-                    ),
-                    params![machine_id, event.event_id],
-                    row_to_event,
-                )
-                .optional()?;
-            let (merged, reset_sync) = match existing {
-                Some((_, prev)) => {
-                    touched.insert((prev.tool.as_str().to_owned(), prev.session_id.clone()));
-                    let merged = merge_events(&prev, event);
-                    let increased = merged.tokens != prev.tokens;
-                    (merged, increased)
-                }
-                None => {
-                    inserted += 1;
-                    (event.clone(), true)
-                }
-            };
-            touched.insert((merged.tool.as_str().to_owned(), merged.session_id.clone()));
-            let t = &merged.tokens;
-            tx.execute(
-                &format!(
-                    "INSERT INTO usage_events ({EVENT_COLUMNS}, day_utc, synced_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, ?18, ?19, NULL)
-                     ON CONFLICT (machine_id, event_id) DO UPDATE SET
-                        tool = excluded.tool, model = excluded.model,
-                        session_id = excluded.session_id, is_subagent = excluded.is_subagent,
-                        subagent_id = excluded.subagent_id, project = excluded.project,
-                        parent_session_id = excluded.parent_session_id,
-                        timestamp_us = excluded.timestamp_us, day_utc = excluded.day_utc,
-                        input_tokens = excluded.input_tokens,
-                        output_tokens = excluded.output_tokens,
-                        thinking_tokens = excluded.thinking_tokens,
-                        cache_read_tokens = excluded.cache_read_tokens,
-                        cache_write_5m_tokens = excluded.cache_write_5m_tokens,
-                        cache_write_1h_tokens = excluded.cache_write_1h_tokens,
-                        provider = excluded.provider, response_hash = excluded.response_hash,
-                        synced_at = CASE WHEN ?20 THEN NULL ELSE usage_events.synced_at END"
-                ),
-                params![
-                    machine_id,
-                    merged.event_id,
-                    merged.tool.as_str(),
-                    merged.model,
-                    merged.session_id,
-                    merged.is_subagent,
-                    merged.subagent_id,
-                    merged.project,
-                    merged.parent_session_id,
-                    merged.timestamp.as_microsecond(),
-                    to_i64(t.input_tokens),
-                    to_i64(t.output_tokens),
-                    to_i64(t.thinking_tokens),
-                    to_i64(t.cache_read_tokens),
-                    to_i64(t.cache_write_5m_tokens),
-                    to_i64(t.cache_write_1h_tokens),
-                    merged.provider,
-                    merged.response_hash,
-                    merged.timestamp.strftime("%Y-%m-%d").to_string(),
-                    reset_sync,
-                ],
-            )?;
-        }
-        for (tool, session_id) in &touched {
-            refresh_session(tx, machine_id, tool, session_id)?;
-        }
-        Ok(inserted)
-    }
+#[derive(Clone, PartialEq, Insertable, Queryable, QueryableByName, Selectable)]
+#[diesel(treat_none_as_default_value = false)]
+#[diesel(table_name = usage_events)]
+#[diesel(check_for_backend(Sqlite))]
+pub(crate) struct EventRow {
+    pub(crate) machine_id: String,
+    event_id: String,
+    tool: String,
+    model: String,
+    session_id: String,
+    is_subagent: bool,
+    subagent_id: Option<String>,
+    project: Option<String>,
+    parent_session_id: Option<String>,
+    timestamp_us: i64,
+    day_utc: String,
+    input_tokens: i64,
+    output_tokens: i64,
+    thinking_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_5m_tokens: i64,
+    cache_write_1h_tokens: i64,
+    provider: Option<String>,
+    response_hash: Option<String>,
+    billing_method: Option<String>,
+    plan: Option<String>,
+    actual_spend_nanodollars: Option<String>,
+}
 
+fn event_to_row(machine_id: &str, e: &UsageEvent) -> EventRow {
+    EventRow {
+        machine_id: machine_id.to_owned(),
+        provider: e.provider.clone(),
+        billing_method: e.billing_method.map(|method| match method {
+            BillingMethod::Api => "api".to_owned(),
+            BillingMethod::Subscription => "subscription".to_owned(),
+        }),
+        plan: e.plan.clone(),
+        actual_spend_nanodollars: e.actual_spend_nanodollars.map(|n| n.to_string()),
+        response_hash: e.response_hash.clone(),
+        event_id: e.event_id.clone(),
+        tool: e.tool.as_str().to_owned(),
+        model: e.model.clone(),
+        session_id: e.session_id.clone(),
+        is_subagent: e.is_subagent,
+        subagent_id: e.subagent_id.clone(),
+        project: e.project.clone(),
+        parent_session_id: e.parent_session_id.clone(),
+        timestamp_us: e.timestamp.as_microsecond(),
+        day_utc: e.timestamp.strftime("%Y-%m-%d").to_string(),
+        input_tokens: to_i64(e.tokens.input_tokens),
+        output_tokens: to_i64(e.tokens.output_tokens),
+        thinking_tokens: to_i64(e.tokens.thinking_tokens),
+        cache_read_tokens: to_i64(e.tokens.cache_read_tokens),
+        cache_write_5m_tokens: to_i64(e.tokens.cache_write_5m_tokens),
+        cache_write_1h_tokens: to_i64(e.tokens.cache_write_1h_tokens),
+    }
+}
+
+pub(crate) fn row_to_event(r: EventRow) -> Result<UsageEvent, StoreError> {
+    Ok(UsageEvent {
+        provider: r.provider,
+        billing_method: match r.billing_method.as_deref() {
+            None => None,
+            Some("api") => Some(BillingMethod::Api),
+            Some("subscription") => Some(BillingMethod::Subscription),
+            Some(_) => return Err(StoreError::Database("invalid billing method".into())),
+        },
+        plan: r.plan,
+        actual_spend_nanodollars: r
+            .actual_spend_nanodollars
+            .map(|s| s.parse::<u64>())
+            .transpose()
+            .map_err(|e| StoreError::Database(e.to_string()))?,
+        response_hash: r.response_hash,
+        tool: parse_tool(&r.tool)?,
+        event_id: r.event_id,
+        model: r.model,
+        session_id: r.session_id,
+        is_subagent: r.is_subagent,
+        subagent_id: r.subagent_id,
+        timestamp: Timestamp::from_microsecond(r.timestamp_us).unwrap_or(Timestamp::UNIX_EPOCH),
+        tokens: TokenCounts {
+            input_tokens: to_u64(r.input_tokens),
+            output_tokens: to_u64(r.output_tokens),
+            thinking_tokens: to_u64(r.thinking_tokens),
+            cache_read_tokens: to_u64(r.cache_read_tokens),
+            cache_write_5m_tokens: to_u64(r.cache_write_5m_tokens),
+            cache_write_1h_tokens: to_u64(r.cache_write_1h_tokens),
+        },
+        project: r.project,
+        parent_session_id: r.parent_session_id,
+    })
+}
+
+pub(crate) fn upsert_events(
+    conn: &mut SqliteConnection,
+    machine: &str,
+    batch: &[UsageEvent],
+) -> Result<u64, StoreError> {
+    let mut inserted = 0;
+    let mut touched = BTreeSet::new();
+    for event in batch {
+        let prior = usage_events::table
+            .find((machine, &event.event_id))
+            .select(EventRow::as_select())
+            .first(conn)
+            .optional()?;
+        let next = match prior {
+            Some(row) => {
+                let old = row_to_event(row.clone())?;
+                let merged = event_to_row(machine, &merge_events(&old, event));
+                if row == merged {
+                    continue;
+                }
+                touched.insert((row.tool, row.session_id));
+                merged
+            }
+            None => {
+                inserted += 1;
+                event_to_row(machine, event)
+            }
+        };
+        touched.insert((next.tool.clone(), next.session_id.clone()));
+        // A changed response, even a metadata-only correction, must be uploaded again.
+        // Replacing the complete row resets synced_at. Identical replays skipped above keep it.
+        diesel::replace_into(usage_events::table)
+            .values(&next)
+            .execute(conn)?;
+    }
+    for (tool, session_id) in &touched {
+        refresh_session(conn, machine, tool, session_id)?;
+    }
+    Ok(inserted)
+}
+
+impl TokonomiStore {
     pub fn commit_local_scan_batch(
         &mut self,
         cursor: &SourceCursor,
         events: &[UsageEvent],
     ) -> Result<u64, StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let inserted = Self::upsert_events_in_tx(&tx, &self.local_machine_id, events)?;
-        tx.execute(
-            "INSERT INTO source_cursors (source_path, file_id, byte_offset, last_row_idx,
-                checkpoint_json) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (source_path) DO UPDATE SET file_id = excluded.file_id,
-                byte_offset = excluded.byte_offset, last_row_idx = excluded.last_row_idx,
-                checkpoint_json = excluded.checkpoint_json",
-            params![
-                cursor.source_path,
-                cursor.file_id,
-                to_i64(cursor.byte_offset),
-                cursor.last_row_idx,
-                cursor.checkpoint_json
-            ],
-        )?;
-        tx.commit()?;
-        Ok(inserted)
+        self.conn()?.immediate_transaction(|conn| {
+            let inserted = upsert_events(conn, &self.local_machine_id, events)?;
+            write_source_cursor(conn, cursor)?;
+            Ok(inserted)
+        })
     }
 
     pub fn ingest_remote_events(
@@ -164,48 +180,73 @@ impl TokonomiStore {
         machine_id: &str,
         events: &[UsageEvent],
     ) -> Result<u64, StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let inserted = Self::upsert_events_in_tx(&tx, machine_id, events)?;
-        tx.commit()?;
-        Ok(inserted)
+        self.conn()?
+            .immediate_transaction(|conn| upsert_events(conn, machine_id, events))
     }
 
     pub fn list_usage_events(
         &self,
         machine_id: Option<&str>,
     ) -> Result<Vec<(String, UsageEvent)>, StoreError> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM usage_events WHERE ?1 IS NULL OR machine_id = ?1
-             ORDER BY machine_id, timestamp_us, event_id"
-        ))?;
-        let rows = stmt.query_map([machine_id], row_to_event)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        use usage_events::dsl as e;
+        let mut query = e::usage_events
+            .select(EventRow::as_select())
+            .order((e::machine_id, e::timestamp_us, e::event_id))
+            .into_boxed();
+        if let Some(id) = machine_id {
+            query = query.filter(e::machine_id.eq(id));
+        }
+        query
+            .load(&mut *self.conn()?)?
+            .into_iter()
+            .map(|row| Ok((row.machine_id.clone(), row_to_event(row)?)))
+            .collect()
+    }
+
+    pub(crate) fn query_events(
+        &self,
+        filter: &UsageQueryFilter,
+        model: Option<&str>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        use usage_events::dsl as e;
+        let mut query = e::usage_events
+            .select(EventRow::as_select())
+            .order((e::timestamp_us, e::machine_id, e::event_id))
+            .into_boxed();
+        if let Some(since) = filter.since_us {
+            query = query.filter(e::timestamp_us.ge(since));
+        }
+        if let Some(until) = filter.until_us {
+            query = query.filter(e::timestamp_us.lt(until));
+        }
+        if let Some(tool) = &filter.tool {
+            query = query.filter(e::tool.eq(tool.as_str()));
+        }
+        if let Some(machine) = &filter.machine_id {
+            query = query.filter(e::machine_id.eq(machine));
+        }
+        if let Some(model) = model {
+            query = query.filter(e::model.eq(model));
+        }
+        if let Some(is_subagent) = filter.subagents.is_subagent() {
+            query = query.filter(e::is_subagent.eq(is_subagent));
+        }
+        Ok(query.load(&mut *self.conn()?)?)
     }
 
     pub fn query_local_events(&self, filter: &QueryFilter) -> Result<Vec<UsageEvent>, StoreError> {
-        let subagent = filter.subagents.is_subagent();
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM usage_events
-             WHERE machine_id = ?1
-                AND (?2 IS NULL OR timestamp_us >= ?2) AND (?3 IS NULL OR timestamp_us <= ?3)
-                AND (?4 IS NULL OR tool = ?4) AND (?5 IS NULL OR model = ?5)
-                AND (?6 IS NULL OR is_subagent = ?6)
-             ORDER BY timestamp_us, event_id"
-        ))?;
-        let rows = stmt.query_map(
-            params![
-                self.local_machine_id,
-                filter.since.map(Timestamp::as_microsecond),
-                filter.until.map(Timestamp::as_microsecond),
-                filter.tool.as_ref().map(|t| t.as_str()),
-                filter.model,
-                subagent,
-            ],
-            |r| row_to_event(r).map(|(_, e)| e),
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let range = UsageQueryFilter {
+            since_us: filter.since.map(Timestamp::as_microsecond),
+            // The CLI passes the last included instant of its date range.
+            until_us: filter.until.map(|t| t.as_microsecond().saturating_add(1)),
+            tool: filter.tool,
+            machine_id: Some(self.local_machine_id.clone()),
+            subagents: filter.subagents,
+        };
+        self.query_events(&range, filter.model.as_deref())?
+            .into_iter()
+            .map(row_to_event)
+            .collect()
     }
 
     pub fn list_local_unsynced_events(&self, limit: usize) -> Result<Vec<UsageEvent>, StoreError> {
@@ -217,18 +258,27 @@ impl TokonomiStore {
         after: Option<(Timestamp, &str)>,
         limit: usize,
     ) -> Result<Vec<UsageEvent>, StoreError> {
-        let (timestamp_us, id) = after.map_or((i64::MIN, ""), |(ts, id)| (ts.as_microsecond(), id));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM usage_events
-             WHERE machine_id = ?1 AND synced_at IS NULL
-             AND (timestamp_us, event_id) > (?2, ?3)
-             ORDER BY timestamp_us, event_id LIMIT ?4"
-        ))?;
-        let rows = stmt.query_map(
-            params![self.local_machine_id, timestamp_us, id, limit_param(limit)],
-            |r| row_to_event(r).map(|(_, e)| e),
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        use usage_events::dsl as e;
+        let mut query = e::usage_events
+            .filter(e::machine_id.eq(&self.local_machine_id))
+            .filter(e::synced_at.is_null())
+            .select(EventRow::as_select())
+            .order((e::timestamp_us, e::event_id))
+            .limit(i64::try_from(limit).unwrap_or(i64::MAX))
+            .into_boxed();
+        if let Some((timestamp, id)) = after {
+            let time = timestamp.as_microsecond();
+            query = query.filter(
+                e::timestamp_us
+                    .gt(time)
+                    .or(e::timestamp_us.eq(time).and(e::event_id.gt(id))),
+            );
+        }
+        query
+            .load(&mut *self.conn()?)?
+            .into_iter()
+            .map(row_to_event)
+            .collect()
     }
 
     pub fn acknowledge_local_events(
@@ -236,37 +286,30 @@ impl TokonomiStore {
         sent: &[UsageEvent],
         synced_at: Timestamp,
     ) -> Result<u64, StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut update = tx.prepare(
-            "UPDATE usage_events SET synced_at = ?3
-             WHERE machine_id = ?1 AND event_id = ?2 AND synced_at IS NULL
-               AND input_tokens = ?4 AND output_tokens = ?5 AND thinking_tokens = ?6
-               AND cache_read_tokens = ?7 AND cache_write_5m_tokens = ?8
-               AND cache_write_1h_tokens = ?9",
-        )?;
-        let mut acknowledged = 0;
-        for event in sent {
-            let t = &event.tokens;
-            if update.execute(params![
-                self.local_machine_id,
-                event.event_id,
-                synced_at.as_second(),
-                to_i64(t.input_tokens),
-                to_i64(t.output_tokens),
-                to_i64(t.thinking_tokens),
-                to_i64(t.cache_read_tokens),
-                to_i64(t.cache_write_5m_tokens),
-                to_i64(t.cache_write_1h_tokens),
-            ])? == 1
-            {
-                acknowledged += 1;
+        use usage_events::dsl as e;
+        self.conn()?.immediate_transaction(|conn| {
+            let mut acknowledged = 0;
+            for event in sent {
+                let pending = e::usage_events
+                    .find((&self.local_machine_id, &event.event_id))
+                    .filter(e::synced_at.is_null());
+                // A scan may have changed billing evidence while the request was in flight.
+                let current = pending
+                    .select(EventRow::as_select())
+                    .first(conn)
+                    .optional()?;
+                if current
+                    .as_ref()
+                    .is_some_and(|row| *row == event_to_row(&self.local_machine_id, event))
+                {
+                    diesel::update(pending)
+                        .set(e::synced_at.eq(synced_at.as_second()))
+                        .execute(conn)?;
+                    acknowledged += 1;
+                }
             }
-        }
-        drop(update);
-        tx.commit()?;
-        Ok(acknowledged)
+            Ok(acknowledged)
+        })
     }
 
     pub fn mark_local_events_synced(
@@ -274,20 +317,47 @@ impl TokonomiStore {
         event_ids: &[String],
         synced_at: Timestamp,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for id in event_ids {
-            tx.execute(
-                "UPDATE usage_events SET synced_at = ?3 WHERE machine_id = ?1 AND event_id = ?2",
-                params![self.local_machine_id, id, synced_at.as_second()],
-            )?;
-        }
-        tx.commit()?;
+        use usage_events::dsl as e;
+        diesel::update(
+            e::usage_events
+                .filter(e::machine_id.eq(&self.local_machine_id))
+                .filter(e::event_id.eq_any(event_ids)),
+        )
+        .set(e::synced_at.eq(synced_at.as_second()))
+        .execute(&mut *self.conn()?)?;
         Ok(())
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LocalQueueStats {
+    pub total_events: u64,
+    pub synced_events: u64,
+    pub unsynced_events: u64,
+    pub last_synced_at_secs: Option<i64>,
+}
+
+pub fn query_local_queue_stats(path: &Path) -> Result<LocalQueueStats, StoreError> {
+    use diesel::dsl::{count, count_star, max};
+    let Some(mut conn) = read_only(path)? else {
+        return Ok(LocalQueueStats::default());
+    };
+    let (total, synced, last) = usage_events::table
+        .inner_join(machines::table)
+        .filter(machines::is_local.eq(true))
+        .select((
+            count_star(),
+            count(usage_events::synced_at),
+            max(usage_events::synced_at),
+        ))
+        .first::<(i64, i64, Option<i64>)>(&mut conn)?;
+    Ok(LocalQueueStats {
+        total_events: to_u64(total),
+        synced_events: to_u64(synced),
+        unsynced_events: to_u64(total - synced),
+        last_synced_at_secs: last,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
