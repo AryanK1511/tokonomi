@@ -25,7 +25,10 @@ export function DeleteTranscripts() {
           request: { machine_id: machine.machine_id },
         }
       : kind === "project" && value.trim()
-        ? { label: "for project " + value.trim(), request: { project: value.trim() } }
+        ? {
+            label: "for project " + value.trim() + " across all machines, including subagents",
+            request: { project: value.trim() },
+          }
         : kind === "age" && Number.isSafeInteger(days) && days > 0
           ? {
               label: "older than " + days + (days === 1 ? " day" : " days"),
