@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { ModelRates, RateCard, TokonomiConfig } from "@/api/hub/config";
+import type { SettingsProps } from "@/components/settings/LocalSettings";
 import { Button, Input, Modal, Panel } from "@/components/ui/primitives";
 import { decimalAmount, exactInteger, parseAmount } from "@/lib/amounts";
 
@@ -45,7 +46,6 @@ function readRates(data: FormData, name: string) {
 }
 
 type Editor = { kind: "alias" | "price"; id?: string };
-type Change = (update: (config: TokonomiConfig) => TokonomiConfig) => void;
 
 function RateEditor({
   config,
@@ -55,7 +55,7 @@ function RateEditor({
 }: {
   config: TokonomiConfig;
   editor: Editor;
-  change: Change;
+  change: SettingsProps["update"];
   close: () => void;
 }) {
   const { id, kind } = editor;
@@ -173,8 +173,9 @@ function RateEditor({
   );
 }
 
-export function ModelPricing({ config, onChange }: { config: TokonomiConfig; onChange: Change }) {
-  const [editor, setEditor] = useState<Editor>();
+export function ModelPricing(props: SettingsProps) {
+  const [editor, setEditor] = useState<Editor & SettingsProps>();
+  const { config, update } = editor ?? props;
   const entries: Editor[] = [
     ...Object.keys(config.model_aliases ?? {}).map((id) => ({ id, kind: "alias" as const })),
     ...Object.keys(config.pricing_overrides ?? {}).map((id) => ({ id, kind: "price" as const })),
@@ -189,8 +190,8 @@ export function ModelPricing({ config, onChange }: { config: TokonomiConfig; onC
           </p>
         </div>
         <div className="flex gap-2">
-          <Button onClick={() => setEditor({ kind: "alias" })}>Add alias</Button>
-          <Button onClick={() => setEditor({ kind: "price" })}>Override rates</Button>
+          <Button onClick={() => setEditor({ ...props, kind: "alias" })}>Add alias</Button>
+          <Button onClick={() => setEditor({ ...props, kind: "price" })}>Override rates</Button>
         </div>
       </div>
       {entries.map(({ id = "", kind }) => (
@@ -198,14 +199,14 @@ export function ModelPricing({ config, onChange }: { config: TokonomiConfig; onC
           <span className="min-w-0 flex-1 break-words font-mono">
             {id} · {kind === "alias" ? "Prices as " + config.model_aliases?.[id] : "Custom rates"}
           </span>
-          <Button size="sm" onClick={() => setEditor({ id, kind })}>
+          <Button size="sm" onClick={() => setEditor({ ...props, id, kind })}>
             Edit
           </Button>
           <Button
             size="sm"
             variant="ghost"
             onClick={() =>
-              onChange((c) => {
+              update((c) => {
                 if (kind === "alias") delete c.model_aliases?.[id];
                 else delete c.pricing_overrides?.[id];
                 return c;
@@ -220,7 +221,7 @@ export function ModelPricing({ config, onChange }: { config: TokonomiConfig; onC
         <RateEditor
           config={config}
           editor={editor}
-          change={onChange}
+          change={update}
           close={() => setEditor(undefined)}
         />
       )}

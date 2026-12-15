@@ -117,8 +117,9 @@ function MappingEditor({
 
 type Editor = { kind: "subscription" | "mapping"; index: number };
 
-export function Subscriptions({ config, update }: SettingsProps) {
-  const [editor, setEditor] = useState<Editor | null>(null);
+export function Subscriptions(props: SettingsProps) {
+  const [editor, setEditor] = useState<(Editor & SettingsProps) | null>(null);
+  const { config, update } = editor ?? props;
   const { plans, meta } = useCatalog();
   const subscriptions = config.subscriptions ?? [];
   const mappings = config.usage_mappings ?? [];
@@ -130,7 +131,11 @@ export function Subscriptions({ config, update }: SettingsProps) {
       <section>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold">Subscriptions</h2>
-          <Button onClick={() => setEditor({ kind: "subscription", index: subscriptions.length })}>
+          <Button
+            onClick={() =>
+              setEditor({ ...props, kind: "subscription", index: subscriptions.length })
+            }
+          >
             Add subscription
           </Button>
         </div>
@@ -164,7 +169,7 @@ export function Subscriptions({ config, update }: SettingsProps) {
                 <div className="flex gap-2">
                   <Button
                     aria-label={"Edit " + id}
-                    onClick={() => setEditor({ kind: "subscription", index })}
+                    onClick={() => setEditor({ ...props, kind: "subscription", index })}
                   >
                     Edit
                   </Button>
@@ -194,7 +199,7 @@ export function Subscriptions({ config, update }: SettingsProps) {
       <section>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold">Usage mappings</h2>
-          <Button onClick={() => setEditor({ kind: "mapping", index: mappings.length })}>
+          <Button onClick={() => setEditor({ ...props, kind: "mapping", index: mappings.length })}>
             Add mapping
           </Button>
         </div>
@@ -219,7 +224,7 @@ export function Subscriptions({ config, update }: SettingsProps) {
               <div className="flex gap-2">
                 <Button
                   aria-label={"Edit mapping " + (index + 1)}
-                  onClick={() => setEditor({ kind: "mapping", index })}
+                  onClick={() => setEditor({ ...props, kind: "mapping", index })}
                 >
                   Edit
                 </Button>

@@ -1424,8 +1424,14 @@ class HubFixture {
     if (normalized !== "*" && normalized !== this.currentRevision()) {
       return { ok: false, latest: this.getConfig() };
     }
-    this.config = structuredClone(nextConfig);
-    this.rawJson = formatConfigJson(nextConfig);
+    // As in the Hub, omitted Agent-owned sections survive a sparse config PUT.
+    const retained = Object.fromEntries(
+      ["db_path", "sources", "watcher", "capture", "sync"]
+        .filter((key) => Object.hasOwn(this.config, key))
+        .map((key) => [key, this.config[key]]),
+    );
+    this.config = structuredClone({ ...retained, ...nextConfig });
+    this.rawJson = formatConfigJson(this.config);
     this.configVersion += 1;
     this.parseError = null;
     this.configUpdatedAt = new Date().toISOString();

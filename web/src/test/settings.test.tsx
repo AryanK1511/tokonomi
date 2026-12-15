@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hubFetchMock } from "./hub-fetch";
@@ -10,10 +10,34 @@ const edit = (name: string, value: string) =>
   fireEvent.change(screen.getByLabelText(name), { target: { value } });
 const save = () => screen.getByRole("button", { name: "Save config.json" });
 
+function mockConfigRefresh() {
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal(
+    "EventSource",
+    vi.fn(() => stream),
+  );
+  return async () => {
+    hub.config.usage_mappings = [{ tool: "codex", api: true }];
+    hub.simulateExternalConfigEdit();
+    act(() => {
+      stream.dispatchEvent(
+        new MessageEvent("config_changed", {
+          data: JSON.stringify({ type: "config_changed", revision: hub.currentRevision() }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(requests.mock.calls.filter(([url]) => String(url) === "/api/v1/config")).toHaveLength(
+        2,
+      ),
+    );
+  };
+}
+
 describe("Settings", () => {
   beforeEach(() => {
     hub.reset();
-    requests.mockClear();
+    requests.mockReset().mockImplementation(hubFetchMock);
     vi.stubGlobal("fetch", requests);
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -102,6 +126,132 @@ describe("Settings", () => {
       }),
     );
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
+  });
+
+  // Covers: R-VIEW-7 R-PAY-4
+  it("keeps malformed usage mappings editable instead of opening the subscriptions form", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings");
+    await user.click(await screen.findByRole("button", { name: "Raw JSON" }));
+    const invalid = '{"usage_mappings":{}}';
+    edit("Raw config.json editor", invalid);
+    await user.click(screen.getByRole("button", { name: "Back to settings" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/usage_mappings/);
+    expect(screen.getByLabelText("Raw config.json editor")).toHaveValue(invalid);
+    await user.click(save());
+    expect(requests.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    edit("Raw config.json editor", '{"usage_mappings":[{"provider":"example","api":true}]}');
+    await user.click(screen.getByRole("button", { name: "Back to settings" }));
+    await user.click(screen.getByRole("link", { name: "Subscriptions" }));
+    expect(screen.getByRole("button", { name: "Edit mapping 1" })).toBeVisible();
+  });
+
+  // Covers: R-VIEW-7 R-LFT-8
+  it("reads the Hub's preserved privacy policy after a sparse save without SSE", async () => {
+    const user = userEvent.setup();
+    const capture = { traces: false, exclude_projects: ["private"] };
+    hub.config.capture = capture;
+    hub.config.sync = { traces: false };
+    renderAppAt("/settings?section=privacy");
+    await user.click(await screen.findByRole("button", { name: "Raw JSON" }));
+    edit("Raw config.json editor", "{}");
+    await user.click(save());
+    await screen.findByText("Saved");
+    const put = requests.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(put?.[1]?.body).toBe("{}");
+    expect(hub.config.capture).toEqual(capture);
+    expect(screen.getByRole("switch", { name: "Capture local traces" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Sync traces" })).not.toBeChecked();
+    expect(screen.getByText("private")).toBeVisible();
+    const etag = hub.currentEtag();
+    edit("Trace retention (days)", "7");
+    await user.click(save());
+    await waitFor(() =>
+      expect(hub.config.capture).toEqual({ ...capture, trace_retention_days: 7 }),
+    );
+    const writes = requests.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(new Headers(writes[1][1]?.headers).get("If-Match")).toBe(etag);
+  });
+
+  // Covers: R-VIEW-7 R-LFT-8
+  it("offers retry without displaying an old policy if reloading after save fails", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings?section=privacy");
+    await user.click(await screen.findByRole("switch", { name: "Capture local traces" }));
+    let failed = false;
+    requests.mockImplementation((url, init) => {
+      if (String(url) === "/api/v1/config" && !init?.method && !failed) {
+        failed = true;
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return hubFetchMock(url, init);
+    });
+    await user.click(save());
+    const retry = await screen.findByRole("button", { name: /retry/i });
+    expect(hub.config.capture?.traces).toBe(false);
+    expect(screen.queryByRole("switch", { name: "Capture local traces" })).toBeNull();
+    await user.click(retry);
+    expect(await screen.findByRole("switch", { name: "Capture local traces" })).not.toBeChecked();
+    expect(requests.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  });
+
+  // Covers: R-VIEW-7 R-VIEW-18 R-CFG-15
+  it.each([
+    ["subscriptions", "Add mapping"],
+    ["subscriptions", "Edit openai"],
+    ["pricing", "Add alias"],
+    ["pricing", "Override rates"],
+  ])("keeps the opening revision across a live refresh of %s · %s", async (section, action) => {
+    const user = userEvent.setup();
+    const refresh = mockConfigRefresh();
+    const etag = hub.currentEtag();
+    renderAppAt("/settings?section=" + section);
+    await user.click(await screen.findByRole("button", { name: action }));
+    if (action === "Add mapping") edit("Tool", "opencode");
+    if (action === "Edit openai") edit("Price (USD)", "42");
+    if (action === "Add alias") {
+      edit("Recorded model ID", "version");
+      edit("Price as model ID", "base");
+    }
+    if (action === "Override rates") {
+      edit("Recorded model ID", "new_model");
+      for (const field of [
+        "Input",
+        "Output",
+        "Thinking",
+        "Cache read",
+        "Cache write · 5m",
+        "Cache write · 1h",
+      ])
+        edit(field, "1");
+    }
+    await refresh();
+    const external = structuredClone(hub.config);
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    await user.click(save());
+    const write = requests.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(new Headers(write?.[1]?.headers).get("If-Match")).toBe(etag);
+    expect(hub.config).toEqual(external);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/409 Conflict/);
+    expect(screen.getByRole("button", { name: "Discard changes" })).toBeEnabled();
+  });
+
+  // Covers: R-VIEW-7
+  it("adopts refreshed settings when cancelling a clean modal and preserves existing edits", async () => {
+    const user = userEvent.setup();
+    const refresh = mockConfigRefresh();
+    renderAppAt("/settings?section=subscriptions");
+    await user.click(await screen.findByRole("button", { name: "Add mapping" }));
+    await refresh();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Edit mapping 1" })).toBeVisible();
+    expect(save()).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Remove mapping 1" }));
+    await user.click(screen.getByRole("button", { name: "Add mapping" }));
+    await user.keyboard("{Escape}");
+    expect(save()).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Edit mapping 1" })).toBeNull();
   });
 
   // Covers: R-VIEW-7 R-VIEW-18 R-STYLE-3

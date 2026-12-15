@@ -44,7 +44,7 @@ export function SettingsPage() {
       setError("");
     },
   });
-  if (!query.data) {
+  if (!query.data || (query.isError && !draft)) {
     return query.isError ? (
       <HubUnavailableBanner error={query.error} onRetry={() => void query.refetch()} />
     ) : (
@@ -62,6 +62,7 @@ export function SettingsPage() {
   const dirty =
     draft != null &&
     (draft.config !== query.data.config || (raw != null && raw !== query.data.raw_json));
+  // Editors keep this callback with their opening config, so a refresh cannot advance their revision.
   function change(update: (c: TokonomiConfig) => TokonomiConfig) {
     setDraft({ config: update(structuredClone(config)), etag: current.etag });
     setError("");
@@ -225,7 +226,7 @@ export function SettingsPage() {
             {section === "general" && <GeneralSettings config={config} update={change} />}
             {section === "integrations" && <IntegrationsPage locked={dirty || blocked} />}
             {section === "subscriptions" && <Subscriptions config={config} update={change} />}
-            {section === "pricing" && <ModelPricing config={config} onChange={change} />}
+            {section === "pricing" && <ModelPricing config={config} update={change} />}
             {section === "privacy" && <PrivacySettings config={config} update={change} />}
           </>
         )}

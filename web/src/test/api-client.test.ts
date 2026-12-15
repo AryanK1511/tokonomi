@@ -134,6 +134,25 @@ describe("hub API HTTP contract", () => {
     },
   );
 
+  // Covers: R-VIEW-7 R-PAY-4
+  it.each([
+    { usage_mappings: [null] },
+    { usage_mappings: [{ tool: {}, api: true }] },
+    { usage_mappings: [{ provider: "", api: true }] },
+    { usage_mappings: [{ tool: "codex", subscription_id: {} }] },
+    { usage_mappings: [{ provider: "openai", subscription_id: "missing" }] },
+    { usage_mappings: [{ api: true }] },
+    { hub: { logging: { tools: {} } } },
+    { hub: { machines: { remote: null } } },
+    { hub: { machines: { remote: { hostname: {} } } } },
+    { hub: { machines: { remote: { logging: { exclude_projects: [{}] } } } } },
+    { hub: { logging: { redaction: { extra_patterns: "bad" } } } },
+    { model_aliases: { alias: {} } },
+    { pricing_overrides: { model: null } },
+  ])("rejects a raw value the settings forms cannot display safely: %j", (invalid) => {
+    expect(() => parseConfigJson(JSON.stringify(invalid))).toThrow(SyntaxError);
+  });
+
   it("surfaces 409 ConfigConflictError on stale If-Match", async () => {
     const remoteLatest = hubFixture.getConfig();
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
