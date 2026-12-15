@@ -51,7 +51,6 @@ pub struct EventSyncer {
     last_contact: Option<Instant>,
     last_heartbeat: Option<Instant>,
     advertised: Vec<InventoryItem>,
-    accounts: Vec<InventoryItem>,
 }
 
 fn portable_project(project: &str) -> bool {
@@ -73,12 +72,8 @@ impl EventSyncer {
         Self::default()
     }
 
-    pub fn set_account_inventory(&mut self, items: Vec<InventoryItem>) {
-        self.accounts = items;
-    }
-
     fn inventory_changed(&self, current: &[InventoryItem]) -> bool {
-        // Include connection and display changes immediately. A new scan time alone
+        // Include status and display changes immediately. A new scan time alone
         // can wait for the next periodic heartbeat, even during continuous uploads.
         self.advertised.len() != current.len()
             || self.advertised.iter().zip(current).any(|(prev, next)| {
@@ -136,8 +131,7 @@ impl EventSyncer {
             });
         }
 
-        let mut inventory = store.local_inventory()?;
-        inventory.extend_from_slice(&self.accounts);
+        let inventory = store.local_inventory()?;
         // Leave a minute of margin before the next five-minute rescan.
         let due = |last| now_mono.saturating_duration_since(last) >= Duration::from_secs(240);
         if self.last_contact.is_some_and(due)

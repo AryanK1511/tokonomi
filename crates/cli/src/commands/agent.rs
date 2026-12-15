@@ -180,10 +180,6 @@ impl AgentRunContext {
             return;
         };
         let config = self.config.active();
-        self.syncer.set_account_inventory(
-            tokonomi_integrations::registry::account_inventory(&self.store, &config.billing)
-                .unwrap_or_default(),
-        );
         let outcome = self.syncer.drain_once(
             &mut self.store,
             client,
@@ -405,7 +401,6 @@ fn run_agent_run(args: &[String], transport: TransportFactory<'_>) -> Result<Str
     shutdown
         .register_os_signals()
         .map_err(|e| CliError::Args(e.to_string()))?;
-    let _account_worker = super::account::worker(env.config_path, env.db_path, false);
     let report = watch(ctx, &shutdown)?;
     Ok(format!(
         "Agent stopped after {} startup, {} periodic, {} wake, {} fs scans\n",
@@ -422,15 +417,8 @@ pub(super) fn collect_local(
     db: PathBuf,
     shutdown: ShutdownSignal,
 ) -> Result<(), CliError> {
-    let mut ctx = AgentRunContext::open(
-        &db,
-        config.clone(),
-        None,
-        None,
-        Box::new(std::thread::sleep),
-    )?;
+    let mut ctx = AgentRunContext::open(&db, config, None, None, Box::new(std::thread::sleep))?;
     ctx.record_local_activity();
-    let _account_worker = super::account::worker(config, db, true);
     watch(ctx, &shutdown)?;
     Ok(())
 }

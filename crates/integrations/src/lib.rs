@@ -1,7 +1,6 @@
-//! Registered usage readers and account connections.
+//! Registered coding tool readers and integration discovery.
 //! Behavior in spec/collection.md, spec/agent.md and spec/config.md.
 
-pub mod account;
 pub mod config;
 pub mod custom;
 mod icons;

@@ -281,7 +281,7 @@ pub(crate) fn scan_files(
                 message: format!("{}: source unavailable", id.as_str()),
             });
         } else if visited.contains(&id) {
-            item.status = IntegrationStatus::Connected;
+            item.status = IntegrationStatus::Detected;
             item.last_success_us = Some(now);
         } else if sources.dirs(id).iter().any(|dir| dir.is_dir()) {
             item.status = IntegrationStatus::Detected;
