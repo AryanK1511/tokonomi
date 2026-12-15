@@ -850,3 +850,34 @@ fn trace_deletion_by_session_project_or_machine_includes_children_and_keeps_usag
     }
     Ok(())
 }
+
+// Covers: R-DRILL-4 R-STOR-34
+#[test]
+fn search_filters_the_full_session_key_before_limiting_ranked_hits() -> TestResult {
+    let dir = TempDir::new()?;
+    let blobs = MemBlobs::default();
+    let hub = indexed_hub(dir.path(), &blobs)?;
+    let filter = SearchFilter::default();
+    let all = hub.search_transcript_turns(&blobs, "flaky", &filter, 3)?;
+    assert_eq!(all.len(), 3);
+    let last = &all[2].0;
+    let scope = BTreeSet::from([(last.machine_id.clone(), last.tool, last.session_id.clone())]);
+    assert_eq!(
+        hub.search_scoped_turns(&blobs, "flaky", &filter, 1, &scope)?,
+        all[2..]
+    );
+    assert!(
+        hub.search_scoped_turns(&blobs, "flaky", &filter, 3, &BTreeSet::new())?
+            .is_empty()
+    );
+    let other_tool = BTreeSet::from([(
+        last.machine_id.clone(),
+        Tool::ClaudeCode,
+        last.session_id.clone(),
+    )]);
+    assert!(
+        hub.search_scoped_turns(&blobs, "flaky", &filter, 3, &other_tool)?
+            .is_empty()
+    );
+    Ok(())
+}
