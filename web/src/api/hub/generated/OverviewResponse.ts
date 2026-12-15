@@ -2,6 +2,6 @@
 import type { BurnPoint } from "./BurnPoint";
 import type { MachineSummary } from "./MachineSummary";
 import type { TokenCounts } from "./TokenCounts";
-import type { ToolRoiSummary } from "./ToolRoiSummary";
+import type { ToolUsageSummary } from "./ToolUsageSummary";
 
-export type OverviewResponse = { range: string, generated_at: string, total_tokens: TokenCounts, total_api_cost_nanodollars: number | bigint, total_plan_price_nanodollars: number | bigint | null, overall_roi_bps: number | bigint | null, active_machine_count: number, total_machine_count: number, session_count: number, subagent_share_bps: number, cache_hit_ratio_bps: number, by_tool: Array<ToolRoiSummary>, burn_series: Array<BurnPoint>, machines: Array<MachineSummary>, auto_review_estimates: { [key in string]: number }, unpriced_models: Array<string>, unpriced_events: number, };
+export type OverviewResponse = { range: string, generated_at: string, interval: string, since_us: number | null, until_us: number, total_tokens: TokenCounts, cost_nanodollars: number | bigint, month: string, time_zone: string, is_current_month: boolean, total_plan_price_nanodollars: string | null, overall_roi_bps: number | bigint | null, active_machine_count: number, total_machine_count: number, session_count: number, subagent_share_bps: number, cache_hit_ratio_bps: number, by_tool: Array<ToolUsageSummary>, burn_series: Array<BurnPoint>, machines: Array<MachineSummary>, auto_review_estimates: { [key in string]: number }, unpriced_models: Array<string>, unpriced_events: number, actual_spend_nanodollars: string | null, estimated_api_spend_nanodollars: string | null, unknown_billing_tokens: number | bigint, unassigned_tokens: number | bigint, unpriced_api_events: number, };
