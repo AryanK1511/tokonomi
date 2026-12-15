@@ -11,6 +11,7 @@ pub use attribution::{Collector, agent_sources, scan_into_store};
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
 struct ScannedFile<'a> {
+    collector: &'a mut Collector,
     pub store: &'a mut TokonomiStore,
     pub tool: Tool,
     pub path: &'a Path,
@@ -18,6 +19,7 @@ struct ScannedFile<'a> {
 }
 
 struct Scanner<'a> {
+    collector: &'a mut Collector,
     store: &'a mut TokonomiStore,
     hook: &'a mut dyn FnMut(ScannedFile<'_>),
     deferred: Vec<(Tool, PathBuf, Batch)>,
@@ -62,6 +64,7 @@ impl Scanner<'_> {
             Ok(None) => {
                 // Trace cursors can lag behind the usage cursor until a tail is ready.
                 (self.hook)(ScannedFile {
+                    collector: self.collector,
                     store: self.store,
                     tool,
                     path,
@@ -99,6 +102,7 @@ impl Scanner<'_> {
             .iter()
             .any(|e| e.is_subagent && e.project.is_none())
         {
+            self.collector.remember_ancestry(&batch.events);
             self.deferred.push((tool, path.to_owned(), batch));
         } else {
             self.commit(tool, path, batch, changed)?;
@@ -114,6 +118,7 @@ impl Scanner<'_> {
         changed: bool,
     ) -> Result<(), StoreError> {
         (self.hook)(ScannedFile {
+            collector: self.collector,
             store: self.store,
             tool,
             path,
@@ -248,14 +253,21 @@ fn scan_events(
     changed: Option<&[PathBuf]>,
     hook: EventHook<'_>,
 ) -> Result<ScanStats, StoreError> {
-    scan_files(store, sources, changed, &mut |file| {
-        for event in file.events {
-            hook(event);
-        }
-    })
+    scan_files(
+        &mut Collector::default(),
+        store,
+        sources,
+        changed,
+        &mut |file| {
+            for event in file.events {
+                hook(event);
+            }
+        },
+    )
 }
 
 fn scan_files(
+    collector: &mut Collector,
     store: &mut TokonomiStore,
     sources: &SourcesConfig,
     changed: Option<&[PathBuf]>,
@@ -263,6 +275,7 @@ fn scan_files(
 ) -> Result<ScanStats, StoreError> {
     let Discovery { files, mut failed } = Discovery::collect(sources, changed);
     let mut sc = Scanner {
+        collector,
         store,
         hook,
         deferred: Vec::new(),

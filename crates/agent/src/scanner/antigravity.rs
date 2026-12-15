@@ -25,6 +25,7 @@ mod tests {
         let staging = dir.path().join("replacement.db");
         let store_path = dir.path().join("store.db");
         let mut sc = Scanner {
+            collector: &mut Collector::default(),
             store: &mut TokonomiStore::open(&store_path)?,
             hook: &mut |_| {},
             deferred: Vec::new(),

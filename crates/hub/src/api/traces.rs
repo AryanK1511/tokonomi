@@ -316,7 +316,9 @@ pub(crate) async fn delete_traces_route(
 ) -> Response {
     // A null selector must not be treated as an omitted, less restrictive selector.
     let fields = match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) {
-        Ok(fields) if fields.values().any(serde_json::Value::is_null) => return bad_request("null deletion selector"),
+        Ok(fields) if fields.values().any(serde_json::Value::is_null) => {
+            return bad_request("null deletion selector");
+        }
         Ok(fields) => fields,
         Err(err) => return bad_request(err.to_string()),
     };

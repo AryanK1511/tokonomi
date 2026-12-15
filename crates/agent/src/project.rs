@@ -244,6 +244,7 @@ impl ProjectResolver {
 #[derive(Clone, Debug, Default)]
 pub struct SessionProjectTracker {
     session_projects: HashMap<String, String>,
+    parents: HashMap<String, String>,
 }
 
 impl SessionProjectTracker {
@@ -257,6 +258,12 @@ impl SessionProjectTracker {
         }
     }
 
+    pub(crate) fn record_parent(&mut self, session_id: &str, parent: Option<&str>) {
+        if let Some(id) = parent.filter(|id| !id.is_empty() && *id != session_id) {
+            self.parents.insert(session_id.to_owned(), id.to_owned());
+        }
+    }
+
     pub fn resolve_for_session(
         &mut self,
         session_id: &str,
@@ -264,18 +271,25 @@ impl SessionProjectTracker {
         cwd: Option<&Path>,
         resolver: &mut ProjectResolver,
     ) -> Option<String> {
+        self.record_parent(session_id, parent_session_id);
         if let Some(project) = resolver.resolve(cwd) {
             self.record_session_project(session_id, project.clone());
             return Some(project);
         }
 
-        if let Some(parent) = parent_session_id
-            && let Some(parent_project) = self.session_projects.get(parent).cloned()
-        {
-            self.record_session_project(session_id, parent_project.clone());
-            return Some(parent_project);
+        // Walk known parents even when their files have not been committed yet.
+        let mut current = session_id;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(parent) = self.parents.get(current) {
+            if !seen.insert(parent) {
+                break;
+            }
+            if let Some(project) = self.session_projects.get(parent).cloned() {
+                self.record_session_project(session_id, project.clone());
+                return Some(project);
+            }
+            current = parent;
         }
-
         self.session_projects.get(session_id).cloned()
     }
 

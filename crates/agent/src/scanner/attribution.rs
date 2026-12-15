@@ -23,7 +23,7 @@ pub fn agent_sources(config: &TokonomiConfig) -> SourcesConfig {
 
 /// Attributes each Usage Event and trace source to a Project at capture time, letting
 /// subagent sessions without a cwd inherit their parent session's Project.
-#[derive(Debug)]
+#[derive(Default, Debug)]
 pub struct Collector {
     resolver: ProjectResolver,
     trackers: BTreeMap<Tool, SessionProjectTracker>,
@@ -35,6 +35,7 @@ impl Collector {
         let local = store.local_machine_id()?;
         for session in store.list_sessions(Some(&local))? {
             let tracker = trackers.entry(session.tool).or_default();
+            tracker.record_parent(&session.session_id, session.parent_session_id.as_deref());
             if let (Some(project), None) = (session.project, tracker.get(&session.session_id)) {
                 tracker.record_session_project(&session.session_id, project);
             }
@@ -54,14 +55,14 @@ impl Collector {
         policy: &CapturePolicy,
     ) -> Result<ScanStats, StoreError> {
         let mut unresolved = Vec::new();
-        let stats = scan_files(store, sources, changed, &mut |file| {
-            self.attribute_batch(file.events);
+        let stats = scan_files(self, store, sources, changed, &mut |file| {
+            file.collector.attribute_batch(file.events);
             if !policy.traces || trace_format(file.tool).is_none() {
                 return;
             }
             // Children can sort before their parents. Resolve their projects before
             // applying exclusions or advancing trace cursors.
-            let Some(project) = self.trace_project(file.tool, file.path) else {
+            let Some(project) = file.collector.trace_project(file.tool, file.path) else {
                 unresolved.push((file.tool, file.path.to_owned()));
                 return;
             };
@@ -79,6 +80,19 @@ impl Collector {
             capture_trace(store, blobs, policy, project.as_deref(), tool, &path);
         }
         Ok(stats)
+    }
+
+    pub(super) fn remember_ancestry(&mut self, events: &[UsageEvent]) {
+        for event in events {
+            let tracker = self.trackers.entry(event.tool).or_default();
+            tracker.record_parent(&event.session_id, event.parent_session_id.as_deref());
+            if let Some(project) = self
+                .resolver
+                .resolve(event.project.as_deref().map(Path::new))
+            {
+                tracker.record_session_project(&event.session_id, project);
+            }
+        }
     }
 
     fn attribute_batch(&mut self, events: &mut [UsageEvent]) {
@@ -130,8 +144,8 @@ pub fn scan_into_store(
     sources: &SourcesConfig,
 ) -> Result<ScanStats, StoreError> {
     let mut collector = Collector::new(store)?;
-    scan_files(store, sources, None, &mut |file| {
-        collector.attribute_batch(file.events)
+    scan_files(&mut collector, store, sources, None, &mut |file| {
+        file.collector.attribute_batch(file.events)
     })
 }
 
