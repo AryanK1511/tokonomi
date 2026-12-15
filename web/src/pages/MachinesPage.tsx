@@ -1,308 +1,270 @@
-import {
-  Check,
-  Clock,
-  Copy,
-  KeyRound,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-  Terminal,
-} from "lucide-react";
+import { Copy, Plus } from "lucide-react";
 import { useState } from "react";
 import {
-  type CreateJoinTokenResponse,
-  type MachineSummary,
   useCreateJoinTokenMutation,
   useMachinesQuery,
   useRevokeMachineMutation,
+  type CreateJoinTokenResponse,
+  type MachineSummary,
 } from "@/api/hub/machines";
-import {
-  Button,
-  HubUnavailableBanner,
-  Modal,
-  PageHeader,
-  Panel,
-  StatusPill,
-  ToolBadge,
-} from "@/components/ui/primitives";
-import {
-  formatInteger,
-  formatRelativeTime,
-  formatApiValue,
-} from "@/lib/format";
+import { useCatalog } from "@/components/integrations/Catalog";
+import { Button, Modal, StatusPill } from "@/components/ui/primitives";
+import { useActivity } from "@/lib/activity";
+import { formatApiValue, formatInteger, formatRelativeTime } from "@/lib/format";
+import { formatTimestamp } from "@/lib/time";
 
 export function MachinesPage() {
-  const [joinModalOpen, setJoinModalOpen] = useState(false);
-  const [joinResult, setJoinResult] = useState<CreateJoinTokenResponse | null>(null);
-  const [rotateTarget, setRotateTarget] = useState<MachineSummary | null>(null);
-  const [revokeTarget, setRevokeTarget] = useState<MachineSummary | null>(null);
-  const [copiedField, setCopiedField] = useState<"command" | "token" | null>(null);
-
-  const machinesQuery = useMachinesQuery();
-
-  const createTokenMutation = useCreateJoinTokenMutation({
-    onSuccess: (res) => {
-      setJoinResult(res);
-      setJoinModalOpen(true);
-    },
-  });
-
-  const revokeMutation = useRevokeMachineMutation({
-    onSuccess: () => setRevokeTarget(null),
-  });
-
-  const handleCopy = (value: string, field: "command" | "token") => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(value);
-    }
-    setCopiedField(field);
-    window.setTimeout(() => setCopiedField(null), 1800);
-  };
-
-  if (machinesQuery.error) {
-    return (
-      <div>
-        <PageHeader
-          title="Machines"
-          subtitle="Manage enrolled agents, mint 15-minute join tokens, rotate secrets, and revoke devices"
-        />
-        <HubUnavailableBanner
-          error={machinesQuery.error as Error}
-          onRetry={() => void machinesQuery.refetch()}
-        />
-      </div>
-    );
-  }
-
-  const machines = machinesQuery.data ?? [];
-
+  const { filters, zone } = useActivity();
+  const { data, isError, refetch } = useMachinesQuery(filters);
+  const [target, setTarget] = useState<MachineSummary>();
+  const join = useCreateJoinTokenMutation();
+  const { meta } = useCatalog();
+  const host = data?.find((m) => m.machine_id === join.variables)?.hostname;
   return (
-    <div className="space-y-5">
-      <PageHeader
-        title="Machines"
-        subtitle="Enrolled fleet status, one-time join commands, secret rotation, and revocation"
-        actions={
-          <Button
-            variant="default"
-            disabled={createTokenMutation.isPending}
-            onClick={() => {
-              setRotateTarget(null);
-              createTokenMutation.mutate(undefined);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Machine
-          </Button>
-        }
-      />
-
-      {machinesQuery.isLoading ? (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {[0, 1, 2].map((i) => (
-            <Panel key={i} className="h-48 animate-pulse p-4" />
-          ))}
-        </div>
+    <>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-[var(--text-secondary)]">
+          Activity follows your filters. Status and last contact are current.
+        </p>
+        <Button variant="default" onClick={() => join.mutate(undefined)}>
+          <Plus className="size-4" /> Add machine
+        </Button>
+      </div>
+      {isError ? (
+        <p role="alert">
+          Couldn’t load machines. <Button onClick={() => refetch()}>Retry</Button>
+        </p>
+      ) : !data ? (
+        <p role="status">Loading machines…</p>
+      ) : !data.length ? (
+        <p>No machines enrolled.</p>
       ) : (
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
-          {machines.map((machine) => (
-            <Panel key={machine.machine_id} className="flex flex-col justify-between p-4">
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h2 className="font-mono text-sm font-semibold text-[var(--text-primary)]">
-                      {machine.hostname}
-                    </h2>
-                    <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                      {machine.machine_id}
+        <div className="overflow-x-auto">
+          <table aria-label="Machines" className="w-full min-w-[52rem] text-left text-[13px]">
+            <thead className="text-[var(--text-secondary)]">
+              <tr className="[&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
+                <th>Machine</th>
+                <th>Sync status</th>
+                <th>Last contact</th>
+                <th className="text-right">Tokens</th>
+                <th className="text-right">API-equivalent value</th>
+                <th className="text-right">Access</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.map((m) => (
+                <tr key={m.machine_id} className="border-y tabular-nums [&>td]:px-3 [&>td]:py-4">
+                  <th scope="row" className="max-w-72 break-all px-3 py-4 font-mono font-medium">
+                    <span>{m.hostname}</span>
+                    <div className="text-xs font-normal text-[var(--text-secondary)]">
+                      {m.machine_id}
                     </div>
-                  </div>
-                  <StatusPill status={machine.status} />
-                </div>
-
-                <dl className="mt-3.5 grid grid-cols-2 gap-y-2 border-y border-[var(--border-hairline)] py-3 font-mono text-[11px] tabular-nums">
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-muted)]">Platform</dt>
-                    <dd className="text-[var(--text-primary)]">
-                      {machine.os ?? "unknown"} · {machine.arch ?? "unknown"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-muted)]">Agent Version</dt>
-                    <dd className="text-[var(--text-primary)]">
-                      {machine.agent_version ? `v${machine.agent_version}` : "—"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-muted)]">Last Seen</dt>
-                    <dd className="text-[var(--text-primary)]">
-                      {formatRelativeTime(machine.last_seen_at)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[10px] text-[var(--text-muted)]">Est. API value · 30d</dt>
-                    <dd className="font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
-                      {formatApiValue(machine.cost_nanodollars_30d, machine.unpriced_events_30d, machine.event_count_30d)}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-1">
-                    {machine.active_tools.map((tool) => (
-                      <ToolBadge key={tool} tool={tool} machine={machine.machine_id} compact />
-                    ))}
-                  </div>
-                  <span className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
-                    {formatInteger(machine.event_count_24h)} ev / 24h
-                  </span>
-                </div>
-              </div>
-
-              <div className="mt-4 flex items-center gap-2 border-t border-[var(--border-hairline)] pt-3">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="flex-1"
-                  onClick={() => {
-                    setRotateTarget(machine);
-                    createTokenMutation.mutate(machine.machine_id);
-                  }}
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  Rotate Secret
-                </Button>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  disabled={machine.status === "revoked"}
-                  onClick={() => setRevokeTarget(machine)}
-                >
-                  <ShieldAlert className="h-3 w-3" />
-                  {machine.status === "revoked" ? "Revoked" : "Revoke"}
-                </Button>
-              </div>
-            </Panel>
-          ))}
+                    <div className="mt-1 text-xs font-normal text-[var(--text-secondary)]">
+                      {[m.os, m.arch, m.agent_version && "v" + m.agent_version]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  </th>
+                  <td>
+                    <StatusPill status={m.status} />
+                    <div className="mt-1 text-xs text-[var(--text-secondary)]">
+                      <ScanStatus machine={m} zone={zone} />
+                    </div>
+                  </td>
+                  <td className="font-mono">
+                    {m.last_seen_at ? (
+                      <time dateTime={m.last_seen_at} title={formatTimestamp(m.last_seen_at, zone)}>
+                        {formatRelativeTime(m.last_seen_at)}
+                      </time>
+                    ) : (
+                      "Never"
+                    )}
+                  </td>
+                  <td className="text-right font-mono">
+                    {formatInteger(m.total_tokens)}
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      {formatInteger(m.event_count)} {m.event_count === 1 ? "event" : "events"}
+                    </div>
+                  </td>
+                  <td className="max-w-52 text-right">
+                    <span className="font-mono">
+                      {formatApiValue(m.cost_nanodollars, m.unpriced_events, m.event_count)}
+                    </span>
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      {m.active_tools.map((tool) => meta(tool, m.machine_id).label).join(" · ")}
+                    </div>
+                  </td>
+                  <td className="text-right">
+                    {m.is_local ? (
+                      "Local"
+                    ) : (
+                      <div className="flex flex-wrap justify-end gap-1">
+                        <Button size="sm" onClick={() => join.mutate(m.machine_id)}>
+                          Re-enroll
+                        </Button>
+                        {m.status !== "revoked" && (
+                          <Button size="sm" variant="ghost" onClick={() => setTarget(m)}>
+                            Revoke
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
       <Modal
-        open={joinModalOpen}
-        onOpenChange={setJoinModalOpen}
-        title={
-          rotateTarget
-            ? `Rotate Secret · ${rotateTarget.hostname}`
-            : "Add Machine to Tokonomi Hub"
-        }
-        description={
-          rotateTarget
-            ? "Run this one-time command on the target machine to issue a fresh machine secret and re-enable sync."
-            : "Run this one-time command on your machine to enroll it with the Hub. The join token expires in 15 minutes."
-        }
+        open={!join.isIdle}
+        onOpenChange={() => join.reset()}
+        title={join.variables ? "Re-enroll " + (host ?? join.variables) : "Add machine"}
+        description="Run the one-time command in a terminal on the machine you want to connect."
       >
-        {joinResult && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-center justify-between rounded-md border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-300">
-              <span className="inline-flex items-center gap-1.5">
-                <Clock className="h-3.5 w-3.5" />
-                One-time token · expires in 15 minutes
-              </span>
-              <span className="font-mono text-[10px] opacity-80">
-                {new Date(Math.floor(joinResult.expires_at_us / 1000)).toLocaleTimeString()}
-              </span>
-            </div>
-
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                <Terminal className="h-3.5 w-3.5" />
-                Copy-paste join command
-              </label>
-              <div className="flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5">
-                <code
-                  className="flex-1 overflow-x-auto font-mono text-xs text-[var(--text-primary)]"
-                  data-testid="join-command-text"
-                >
-                  {joinResult.join_command}
-                </code>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => handleCopy(joinResult.join_command, "command")}
-                >
-                  {copiedField === "command" ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-400" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      Copy
-                    </>
-                  )}
-                </Button>
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                <KeyRound className="h-3.5 w-3.5" />
-                Raw Join Token
-              </label>
-              <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-[11px]">
-                <span className="truncate">{joinResult.join_token}</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(joinResult.join_token, "token")}
-                  className="shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  {copiedField === "token" ? "Copied" : "Copy token"}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <Button variant="default" onClick={() => setJoinModalOpen(false)}>
-                Done
-              </Button>
-            </div>
-          </div>
+        {join.isError ? (
+          <p role="alert">
+            Couldn’t create a join command.{" "}
+            <Button onClick={() => join.mutate(join.variables)}>Retry</Button>
+          </p>
+        ) : join.data ? (
+          <JoinCommand token={join.data} zone={zone} done={join.reset} />
+        ) : (
+          <p role="status">Creating command…</p>
         )}
       </Modal>
+      {target && <RevokeDialog machine={target} close={() => setTarget(undefined)} />}
+    </>
+  );
+}
 
-      <Modal
-        open={Boolean(revokeTarget)}
-        onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null);
-        }}
-        title={`Revoke ${revokeTarget?.hostname ?? "Machine"}?`}
-        description="The machine's bearer secret will immediately return 401 Unauthorized on all agent endpoints."
+function ScanStatus({ machine, zone }: { machine: MachineSummary; zone: string }) {
+  const { tools } = useCatalog();
+  if (machine.revoked_at)
+    return <span title={formatTimestamp(machine.revoked_at, zone)}>Access blocked</span>;
+  const sources = tools.flatMap((tool) =>
+    tool.machines
+      .filter((m) => m.machine_id === machine.machine_id)
+      .map((source) => ({ ...source, label: source.name ?? tool.name })),
+  );
+  if (!sources.length) return "No scan reported";
+  const allowed = sources.filter((m) => m.allowed);
+  if (!allowed.length) return "No tools allowed";
+  const errors = allowed.filter((m) => m.status === "error");
+  if (errors.length)
+    return (
+      <span title={errors.map((m) => m.label).join(", ")}>
+        {errors.length} scan {errors.length === 1 ? "error" : "errors"}
+      </span>
+    );
+  const last = Math.max(...allowed.map((m) => m.last_success_us ?? 0));
+  if (!last) return "No successful scan";
+  const iso = new Date(last / 1000).toISOString();
+  return (
+    <time dateTime={iso} title={formatTimestamp(iso, zone)}>
+      Last scan {formatRelativeTime(iso)}
+    </time>
+  );
+}
+
+function JoinCommand({
+  token,
+  zone,
+  done,
+}: {
+  token: CreateJoinTokenResponse;
+  zone: string;
+  done: () => void;
+}) {
+  const [copy, setCopy] = useState<"idle" | "success" | "failed">("idle");
+  const destination = token.join_command.split(" ")[3];
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(destination).hostname);
+  const expires = new Date(token.expires_at_us / 1000).toISOString();
+
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(token.join_command);
+      setCopy("success");
+    } catch {
+      setCopy("failed");
+    }
+  }
+
+  return (
+    <div className="space-y-4 text-sm">
+      <p>
+        Destination <code className="break-all">{destination}</code>
+      </p>
+      {loopback && (
+        <p>
+          This Hub uses a loopback address. For another machine, configure a reachable HTTPS address
+          in <code>hub.server.url</code> and generate a new command.
+        </p>
+      )}
+      <p>By default, eligible prior usage and redacted transcripts sync to this Hub.</p>
+      {token.machine_id && (
+        <p>
+          Enrollment replaces this machine’s secret and restores access. If it already has
+          credentials, append <code>--force</code> to replace them.
+        </p>
+      )}
+      <code
+        data-testid="join-command-text"
+        className="block select-all break-all rounded-md border bg-[var(--bg-canvas)] p-3 text-[13px]"
       >
-        {revokeTarget && (
-          <div className="space-y-4 text-xs">
-            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-[var(--text-secondary)]">
-              Historical usage events and sessions from{" "}
-              <code className="font-mono text-[var(--text-primary)]">
-                {revokeTarget.hostname}
-              </code>{" "}
-              remain intact. You can re-authorize it anytime with{" "}
-              <strong>Rotate Secret</strong>.
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setRevokeTarget(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                disabled={revokeMutation.isPending}
-                onClick={() => revokeMutation.mutate(revokeTarget.machine_id)}
-              >
-                {revokeMutation.isPending ? "Revoking…" : "Confirm Revoke"}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+        {token.join_command}
+      </code>
+      <p className="text-xs text-[var(--text-secondary)]">
+        Keep this command private. It expires in 15 minutes, at{" "}
+        <time dateTime={expires}>{formatTimestamp(expires, zone)}</time>.
+      </p>
+      <p>
+        After enrollment, start <code>tokonomi agent run</code> or restart the agent service.
+      </p>
+      {copy === "failed" && (
+        <p role="alert">Clipboard unavailable. Select and copy the command manually.</p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button onClick={copyCommand}>
+          <Copy className="size-3.5" /> {copy === "success" ? "Copied" : "Copy command"}
+        </Button>
+        <Button variant="default" onClick={done}>
+          Done
+        </Button>
+      </div>
     </div>
+  );
+}
+
+function RevokeDialog({ machine, close }: { machine: MachineSummary; close: () => void }) {
+  const revoke = useRevokeMachineMutation({ onSuccess: close });
+  return (
+    <Modal
+      open
+      title={"Revoke access for " + machine.hostname + "?"}
+      description="This blocks future sync with the current machine secret. Existing history stays on the Hub."
+      onOpenChange={() => {
+        if (!revoke.isPending) close();
+      }}
+    >
+      <div className="space-y-4 text-sm">
+        <code className="break-all">{machine.machine_id}</code>
+        <p>Unused join tokens for this machine can still restore access until they expire.</p>
+        {revoke.isError && <p role="alert">Revoke failed. Check the connection and try again.</p>}
+        <div className="flex justify-end gap-2">
+          <Button onClick={close} disabled={revoke.isPending}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            disabled={revoke.isPending}
+            onClick={() => revoke.mutate(machine.machine_id)}
+          >
+            {revoke.isPending ? "Revoking…" : "Confirm revoke"}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
