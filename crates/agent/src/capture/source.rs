@@ -6,9 +6,19 @@ use tokonomi_core::model::TraceFormat;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use tokonomi_core::model::Tool;
-use tokonomi_integrations::parsers::claude::is_claude_subagent_path;
+use tokonomi_integrations::parsers::{claude::is_claude_subagent_path, codex::parent_thread_id};
 
 pub fn session_id_for(tool: Tool, path: &Path) -> String {
+    if matches!(
+        tool.archive_format(),
+        Some(TraceFormat::ClaudeJsonl | TraceFormat::CodexJsonl)
+    ) {
+        return extract_jsonl_source_metadata(tool, path).session_id_for(tool, path);
+    }
+    filename_id(tool, path)
+}
+
+fn filename_id(tool: Tool, path: &Path) -> String {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -60,6 +70,21 @@ pub struct JsonlSourceMetadata {
     pub cwd: Option<String>,
 }
 
+impl JsonlSourceMetadata {
+    pub(crate) fn session_id_for(&self, tool: Tool, path: &Path) -> String {
+        self.session_id
+            .clone()
+            .or_else(|| {
+                if tool.archive_format() == Some(TraceFormat::ClaudeJsonl) {
+                    self.parent_session_id.clone()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| filename_id(tool, path))
+    }
+}
+
 fn non_empty_json_str(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
@@ -108,7 +133,7 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
                 {
                     meta.session_id = non_empty_json_str(payload.get("id"))
                         .or_else(|| non_empty_json_str(payload.get("session_id")));
-                    meta.parent_session_id = non_empty_json_str(payload.get("parent_thread_id"));
+                    meta.parent_session_id = parent_thread_id(payload).map(str::to_owned);
                     meta.cwd = non_empty_json_str(payload.get("cwd"));
                     break;
                 }

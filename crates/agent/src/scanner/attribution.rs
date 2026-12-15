@@ -23,6 +23,7 @@ pub fn agent_sources(config: &TokonomiConfig) -> SourcesConfig {
 
 /// Attributes each Usage Event and trace source to a Project at capture time, letting
 /// subagent sessions without a cwd inherit their parent session's Project.
+#[derive(Debug)]
 pub struct Collector {
     resolver: ProjectResolver,
     trackers: BTreeMap<Tool, SessionProjectTracker>,
@@ -62,7 +63,7 @@ impl Collector {
             }
             // Children can sort before their parents. Resolve their projects before
             // applying exclusions or advancing trace cursors.
-            let Some(project) = trace_project(self, file.tool, file.path) else {
+            let Some(project) = self.trace_project(file.tool, file.path) else {
                 unresolved.push((file.tool, file.path.to_owned()));
                 return;
             };
@@ -76,7 +77,7 @@ impl Collector {
             );
         })?;
         for (tool, path) in unresolved {
-            let project = trace_project(self, tool, &path);
+            let project = self.trace_project(tool, &path);
             capture_trace(store, blobs, policy, project.as_deref(), tool, &path);
         }
         Ok(stats)
@@ -96,32 +97,22 @@ impl Collector {
             );
     }
 
-    fn project(&self, tool: Tool, session: &str) -> Option<&str> {
-        self.trackers.get(&tool)?.get(session)
-    }
-
-    fn jsonl_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
-        let session_id = session_id_for(tool, path);
+    fn trace_project(&mut self, tool: Tool, path: &Path) -> Option<String> {
         let tracker = self.trackers.entry(tool).or_default();
+        if trace_format(tool) == Some(TraceFormat::AntigravityDb) {
+            return tracker.get(&session_id_for(tool, path)).map(str::to_owned);
+        }
+        let meta = extract_jsonl_source_metadata(tool, path);
+        let session_id = meta.session_id_for(tool, path);
         if let Some(project) = tracker.get(&session_id) {
             return Some(project.to_owned());
         }
-        let meta = extract_jsonl_source_metadata(tool, path);
-        let parent = meta
-            .parent_session_id
-            .as_deref()
-            .or(meta.session_id.as_deref());
-        if let Some(project) = tracker.resolve_for_session(
+        tracker.resolve_for_session(
             &session_id,
-            parent,
+            meta.parent_session_id.as_deref(),
             meta.cwd.as_deref().map(Path::new),
             &mut self.resolver,
-        ) {
-            return Some(project);
-        }
-        let owned = tracker.get(meta.session_id.as_deref()?)?.to_owned();
-        tracker.record_session_project(&session_id, owned.clone());
-        Some(owned)
+        )
     }
 }
 
@@ -132,16 +123,6 @@ pub fn scan_into_store(
 ) -> Result<ScanStats, StoreError> {
     let mut collector = Collector::new(store)?;
     scan_sources_with(store, sources, &mut |event| collector.attribute(event))
-}
-
-fn trace_project(attribution: &mut Collector, tool: Tool, path: &Path) -> Option<String> {
-    if trace_format(tool) == Some(TraceFormat::AntigravityDb) {
-        attribution
-            .project(tool, &session_id_for(tool, path))
-            .map(str::to_owned)
-    } else {
-        attribution.jsonl_project(tool, path)
-    }
 }
 
 fn capture_trace(

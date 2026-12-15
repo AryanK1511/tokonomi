@@ -104,6 +104,9 @@ impl TraceCapturer {
             &pending,
             should_flush_tail(modified_us, now_wall.as_microsecond()),
         );
+        if split.chunks.is_empty() {
+            return Ok(CaptureOutcome::default());
+        }
         let source = CaptureSource {
             tool,
             session_id: session_id_for(tool, path),
