@@ -1041,3 +1041,68 @@ fn prior_trace_history_can_retry_with_capture_and_usage_upload_disabled() -> Tes
     assert_eq!(decode_chunk(&requests[1].body)?, b"{\"type\":\"user\"}\n");
     Ok(())
 }
+
+// Covers: R-AGNT-13 R-LFT-9 R-LFT-11 R-CX-4 INV-2
+#[test]
+fn child_first_scan_inherits_parent_project_before_applying_exclusions() -> TestResult {
+    use tokonomi_agent::config::SourcesConfig;
+    use tokonomi_agent::scanner::{Collector, scan_into_store};
+    let dir = TempDir::new()?;
+    let sources = SourcesConfig::from([(Tool::Codex, vec![dir.path().to_owned()])]);
+    let blobs = MemBlobStore::default();
+    let mut capture = tokonomi_integrations::config::default_capture();
+    capture.exclude_projects.push("/work/private".into());
+    for (name, meta) in [
+        (
+            "a-child",
+            r#"{"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}"#,
+        ),
+        ("b-parent", r#"{"id":"parent","cwd":"/work/private"}"#),
+    ] {
+        let path = dir.path().join(format!("{name}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{meta}}}\n{}\n{}\n",
+                r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3}}}}"#
+            ),
+        )?;
+        fs::File::open(&path)?.set_modified(std::time::UNIX_EPOCH)?;
+    }
+    for with_traces in [false, true] {
+        let mut store = TokonomiStore::open_in_memory()?;
+        if with_traces {
+            Collector::new(&store)?
+                .scan_and_capture(&mut store, &sources, None, &blobs, &capture)?;
+        } else {
+            scan_into_store(&mut store, &sources)?;
+        }
+        let events = store.list_local_unsynced_events(10)?;
+        assert_eq!(events.len(), 2);
+        let child = events
+            .iter()
+            .find(|e| e.session_id == "child")
+            .ok_or("missing child")?;
+        assert_eq!(child.parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(
+            child.event_id,
+            compute_event_id(Tool::Codex, "child", "seq:0")
+        );
+        assert_eq!(child.project.as_deref(), Some("/work/private"));
+        assert!(store.list_trace_chunks(None)?.is_empty());
+        let recorder = Recorder::new(vec![Ok((200, POLICY_BASIC))]);
+        EventSyncer::new().drain_once(
+            &mut store,
+            &mut client(&recorder)?,
+            &capture,
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::now(),
+            &mut FixedRng(0),
+        )?;
+        assert_eq!(recorder.requests().len(), 1);
+        assert!(recorder.requests()[0].url.ends_with("/heartbeat"));
+    }
+    Ok(())
+}
