@@ -8,7 +8,7 @@ import { browserTimeZone, resolveTime } from "./time";
 export const ActivityClock = createContext(Date.now());
 
 export function clearBucket(params: URLSearchParams) {
-  for (const key of ["bucket_start_us", "frozen_since_us", "frozen_until_us"]) params.delete(key);
+  for (const key of ["bucket_start_us", "frozen_since_us", "frozen_until_us", "frozen_interval"]) params.delete(key);
   return params;
 }
 

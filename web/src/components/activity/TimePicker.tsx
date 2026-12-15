@@ -1,3 +1,4 @@
+import { clearBucket } from "@/lib/activity";
 import * as Dialog from "@radix-ui/react-dialog";
 import { CalendarDays, Check, ChevronDown, Globe2 } from "lucide-react";
 import { useRef, useState } from "react";
@@ -230,8 +231,7 @@ export function TimePicker({ params, zone, onChange }: Props) {
       : "presets";
 
   function change(values: { interval: string } | { range: string } | Window) {
-    const next = new URLSearchParams(params);
-    for (const key of ["bucket_start_us", "frozen_since_us", "frozen_until_us"]) next.delete(key);
+    const next = clearBucket(new URLSearchParams(params));
     if (!("interval" in values)) {
       for (const key of ["range", "since_us", "until_us"]) next.delete(key);
     }

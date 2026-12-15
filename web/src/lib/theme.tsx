@@ -24,14 +24,11 @@ const ThemeContext = createContext<ThemeContextValue>({
 });
 
 function readInitialTheme(): Theme {
-  if (
-    typeof window === "undefined" ||
-    typeof window.localStorage?.getItem !== "function"
-  ) {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+  } catch {
     return "dark";
   }
-  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-  return saved === "light" ? "light" : "dark";
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -44,8 +41,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } else {
       root.classList.remove("dark");
     }
-    if (typeof window.localStorage?.setItem === "function") {
+    try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Private browsing can make storage unavailable.
     }
   }, [theme]);
 

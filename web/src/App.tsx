@@ -5,16 +5,12 @@ import { useHubStream } from "@/api/hub/stream";
 import { CatalogProvider } from "@/components/integrations/Catalog";
 import { AppShell } from "@/components/layout/AppShell";
 import { ThemeProvider } from "@/lib/theme";
-import { AttributionPage } from "@/pages/AttributionPage";
+import { AnalyticsPage } from "@/pages/AnalyticsPage";
+import { ProjectsPage } from "@/pages/ProjectsPage";
 import { MachinesPage } from "@/pages/MachinesPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { SessionDetailPage } from "@/pages/SessionDetailPage";
 import { SessionsPage } from "@/pages/SessionsPage";
-import { TracesPage } from "@/pages/TracesPage";
-
-const IntegrationsPage = lazy(async () => ({
-  default: (await import("@/pages/IntegrationsPage")).IntegrationsPage,
-}));
 const SettingsPage = lazy(async () => ({
   default: (await import("@/pages/SettingsPage")).SettingsPage,
 }));
@@ -46,12 +42,11 @@ export function HubRoutes() {
         >
           <Routes>
             <Route path="/" element={<OverviewPage />} />
-            <Route path="/attribution" element={<AttributionPage />} />
+            <Route path="/analytics" element={<AnalyticsPage />} />
+            <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/sessions" element={<SessionsPage />} />
             <Route path="/sessions/:machineId/:sessionId" element={<SessionDetailPage />} />
-            <Route path="/traces" element={<TracesPage />} />
             <Route path="/machines" element={<MachinesPage />} />
-            <Route path="/integrations" element={<IntegrationsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

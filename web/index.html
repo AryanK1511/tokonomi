@@ -3,12 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tokonomi Hub — Subscription ROI & Usage Observability</title>
+    <script>
+      try {
+        if (localStorage.getItem("tokonomi-theme") === "light") document.documentElement.classList.remove("dark");
+      } catch {}
+    </script>
+    <title>Tokonomi · Coding activity</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="license" href="/third-party-notices.txt" />
   </head>
   <body
-    class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-indigo-500/25"
+    class="bg-[var(--bg-canvas)] text-[var(--text-primary)]"
   >
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>

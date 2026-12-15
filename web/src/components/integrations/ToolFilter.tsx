@@ -71,7 +71,7 @@ export function ToolFilter({
         }}
         aria-expanded={open}
         aria-label={"Filter tools · " + summary}
-        className="inline-flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 font-medium"
+        className="inline-flex h-[34px] max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 text-[13px] font-normal"
       >
         <ListFilter size={14} />
         <span className="max-w-40 truncate">{summary}</span>
