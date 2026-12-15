@@ -192,7 +192,16 @@ impl Discovery {
         for (tool, root) in sources.roots() {
             if let Some(paths) = changed {
                 for path in paths {
-                    found.visit(&sources.registry, tool, root, path);
+                    // SQLite commits can change only the write-ahead log until checkpoint.
+                    if let Some(ext @ ("db" | "sqlite")) = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .and_then(|ext| ext.strip_suffix("-wal"))
+                    {
+                        found.visit(&sources.registry, tool, root, &path.with_extension(ext));
+                    } else {
+                        found.visit(&sources.registry, tool, root, path);
+                    }
                 }
             } else {
                 found.visit(&sources.registry, tool, root, root);
@@ -358,6 +367,27 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
+
+    // Covers: R-AGNT-5 R-INT-3
+    #[test]
+    fn sqlite_wal_notifications_scan_only_the_affected_database() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for (id, name) in [("opencode", "opencode.db"), ("warp", "warp.sqlite")] {
+            let tool = Tool::literal(id);
+            let db = tmp.path().join(name);
+            File::create(&db)?;
+            File::create(tmp.path().join("opencode-beta.db"))?;
+            let wal = tmp.path().join(format!("{name}-wal"));
+            let sources = SourcesConfig::from([(tool, vec![tmp.path().to_owned()])]);
+            for paths in [vec![wal.clone()], vec![wal, db.clone()]] {
+                assert_eq!(
+                    source_files(&sources, Some(&paths)),
+                    vec![(tool, db.clone())]
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn changed_sources_filter_and_deduplicate_directory_and_file_events() -> std::io::Result<()> {
