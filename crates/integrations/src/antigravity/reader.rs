@@ -1,8 +1,8 @@
 use super::database::{open_readonly, read_antigravity_conversation_db};
-use crate::reader::{Batch, ReadResult};
+use crate::reader::{Batch, ReadResult, source_error, table_exists};
 use std::path::{Path, PathBuf};
 use tokonomi_core::{fs::file_identity, model::Tool};
-use tokonomi_store::{SourceCursor, StoreError, effective_jsonl_cursor, table_exists};
+use tokonomi_store::{SourceCursor, StoreError, effective_jsonl_cursor};
 
 fn find_summaries_db(db_path: &Path) -> Option<PathBuf> {
     if let Some(candidate) = db_path
@@ -31,8 +31,8 @@ pub(crate) fn read(_: Tool, db_path: &Path, saved: Option<&SourceCursor>) -> Rea
         file_identity(&meta).as_deref(),
         meta.len(),
     );
-    let db = open_readonly(db_path)?;
-    if !table_exists(&db, "gen_metadata")? {
+    let db = open_readonly(db_path).map_err(source_error)?;
+    if !table_exists(&db, "gen_metadata").map_err(source_error)? {
         // Trace-only databases can still supply steps. Never reset an existing usage cursor.
         if cursor.last_row_idx.is_none() && db.prepare("SELECT idx,data FROM steps LIMIT 0").is_ok()
         {

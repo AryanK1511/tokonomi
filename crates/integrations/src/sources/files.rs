@@ -114,18 +114,21 @@ pub(crate) fn snapshot(
 pub(crate) fn database(
     path: &Path,
     saved: Option<&SourceCursor>,
-    parse: impl FnOnce(&rusqlite::Connection) -> Result<Vec<UsageEvent>, StoreError>,
+    parse: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<Vec<UsageEvent>>,
 ) -> ReadResult {
     use rusqlite::{Connection, OpenFlags};
     use sha2::{Digest, Sha256};
-    let mut db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    db.busy_timeout(std::time::Duration::from_secs(2))?;
-    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
-    let tx = db.transaction()?;
-    let events = parse(&tx)?;
+    let events = (|| {
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(2))?;
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+        let tx = db.transaction()?;
+        parse(&tx)
+    })()
+    .map_err(source_error)?;
     let mut digest = Sha256::new();
     serde_json::to_writer(&mut digest, &events)?;
     let cursor = SourceCursor {
@@ -151,4 +154,16 @@ pub(crate) fn columns(
     db.prepare("SELECT name FROM pragma_table_info(?1)")?
         .query_map([table], |r| r.get(0))?
         .collect()
+}
+
+pub(crate) fn source_error(err: rusqlite::Error) -> StoreError {
+    StoreError::Other(format!("source database error: {err}"))
+}
+
+pub(crate) fn table_exists(conn: &rusqlite::Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
+        |r| r.get(0),
+    )
 }

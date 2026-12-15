@@ -1,4 +1,4 @@
-use crate::reader::ReadResult;
+use crate::reader::{ReadResult, table_exists};
 use crate::sources::usage::*;
 use serde_json::Value;
 use std::path::Path;
@@ -6,7 +6,6 @@ use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_store::SourceCursor;
 
 use rusqlite::Connection;
-use tokonomi_store::{StoreError, table_exists};
 
 pub(crate) fn accepts(path: &Path, prefix: &str) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -63,7 +62,7 @@ fn collect(
     table: &str,
     v2: bool,
     out: &mut Vec<UsageEvent>,
-) -> Result<(), StoreError> {
+) -> rusqlite::Result<()> {
     let metadata = if v2 && table_exists(db, "session_v2")? {
         "session_v2"
     } else {
@@ -135,7 +134,7 @@ pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> Rea
             }
         }
         if !known {
-            return Err(StoreError::Other("missing message table".into()));
+            return Err(rusqlite::Error::InvalidQuery);
         }
         Ok(events)
     })
