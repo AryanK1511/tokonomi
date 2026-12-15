@@ -4,7 +4,7 @@ import type {
   AttributionResponse,
   AttributionRow,
 } from "@/api/hub/attribution";
-import type { BillingResponse, PayerTotals, AccountSummary } from "@/api/hub/billing";
+import type { BillingResponse } from "@/api/hub/billing";
 import type {
   Integration,
   IntegrationSettings,
@@ -18,7 +18,7 @@ import type {
   CreateJoinTokenResponse,
   MachineSummary,
 } from "@/api/hub/machines";
-import type { BurnPoint, OverviewResponse, ToolRoiSummary } from "@/api/hub/overview";
+import type { BurnPoint, OverviewResponse, ToolUsageSummary } from "@/api/hub/overview";
 import type {
   SessionDetailResponse,
   SessionStep,
@@ -35,7 +35,6 @@ import type {
 } from "@/api/hub/traces";
 import type { TokenCounts, ToolId } from "@/api/hub/types";
 import { NANODOLLARS_PER_USD, sumTokens } from "@/lib/format";
-import { plansForProvider, resolvePlanLabel, resolvePlanPriceNanodollars } from "@/lib/plans";
 
 const USD = (dollars: number): number => Math.round(dollars * NANODOLLARS_PER_USD);
 
@@ -85,11 +84,11 @@ function makeInitialMachines(): MachineSummary[] {
       last_seen_at: new Date(now - 14_000).toISOString(),
       created_at: new Date(now - 26 * 86_400_000).toISOString(),
       revoked_at: null,
-      is_local: false,
-      event_count_24h: 418,
-      event_count_30d: 390,
-      unpriced_events_30d: 0,
-      cost_nanodollars_30d: USD(482.64),
+      is_local: true,
+      total_tokens: 4180000,
+      event_count: 390,
+      unpriced_events: 0,
+      cost_nanodollars: USD(482.64),
       active_tools: ["claude_code", "codex", "antigravity"],
     },
     {
@@ -103,10 +102,10 @@ function makeInitialMachines(): MachineSummary[] {
       created_at: new Date(now - 19 * 86_400_000).toISOString(),
       revoked_at: null,
       is_local: false,
-      event_count_24h: 264,
-      event_count_30d: 390,
-      unpriced_events_30d: 0,
-      cost_nanodollars_30d: USD(309.18),
+      total_tokens: 2640000,
+      event_count: 390,
+      unpriced_events: 0,
+      cost_nanodollars: USD(309.18),
       active_tools: ["claude_code", "codex"],
     },
     {
@@ -120,10 +119,10 @@ function makeInitialMachines(): MachineSummary[] {
       created_at: new Date(now - 41 * 86_400_000).toISOString(),
       revoked_at: null,
       is_local: false,
-      event_count_24h: 52,
-      event_count_30d: 390,
-      unpriced_events_30d: 0,
-      cost_nanodollars_30d: USD(96.42),
+      total_tokens: 520000,
+      event_count: 390,
+      unpriced_events: 0,
+      cost_nanodollars: USD(96.42),
       active_tools: ["claude_code", "antigravity"],
     },
   ];
@@ -132,6 +131,7 @@ function makeInitialMachines(): MachineSummary[] {
 function makeBurnSeries() {
   const days = 14;
   const now = new Date();
+  now.setUTCHours(0, 0, 0, 0);
   const profile: Array<[number, number, number]> = [
     [24.2, 16.1, 4.4],
     [31.8, 19.4, 6.2],
@@ -155,6 +155,9 @@ function makeBurnSeries() {
     const total = claude + codex + agy;
     return {
       bucket,
+      start_us: d.getTime() * 1000,
+      end_us: (d.getTime() + 86_400_000) * 1000,
+      by_tool_tokens: { claude_code: Math.round(claude * 340_000), codex: Math.round(codex * 340_000), antigravity: Math.round(agy * 340_000) },
       by_tool_nanodollars: { claude_code: USD(claude), codex: USD(codex), antigravity: USD(agy) },
       total_nanodollars: USD(total),
       total_tokens: Math.round(total * 340_000),
@@ -669,51 +672,21 @@ function makeIntegrations(): Integration[] {
 }
 
 function billingData(month: string, config: TokonomiConfig): BillingResponse {
-  const settings = config.billing ?? { accounts: [], assignments: [], reports: [] };
-  const personal: PayerTotals = {
-    tokens: 52800,
-    unpriced_events: 0,
-    actual_spend_nanodollars: "120000000000",
-    effective_cost_nanodollars: "10000000000",
-    api_value_nanodollars: "35250000000",
-    roi_bps: 35250,
-  };
-  const employer: PayerTotals = {
-    tokens: 21000,
-    unpriced_events: 2,
-    actual_spend_nanodollars: null,
-    effective_cost_nanodollars: null,
-    api_value_nanodollars: null,
-    roi_bps: null,
-  };
-  const accounts: AccountSummary[] = settings.accounts.map((a) => ({
-    ...a,
-    ...(a.payer === "personal" ? personal : employer),
-    reported_tokens: null,
-    unattributed_tokens: null,
-    discrepancy_tokens: null,
-    matched_responses: 0,
-    unmatched_responses: 0,
-    connection:
-      a.id === "personal"
-        ? {
-            status: "connected",
-            last_attempt_us: Date.now() * 1000,
-            last_success_us: Date.now() * 1000,
-            measurements: [
-              {
-                label: "Remaining",
-                unit: "USD",
-                value: "74.5",
-                reset_interval: "monthly",
-                reset_at: "2026-02-01T00:00:00Z",
-                month: null,
-              },
-            ],
-          }
-        : null,
+  const subscriptions = config.subscriptions.map(({ id, plan, provider, include_in_roi }) => ({
+    id, plan, provider, include_in_roi: include_in_roi !== false,
+    tokens: 52800, unpriced_events: 0, effective_cost_nanodollars: "10000000000",
+    api_value_nanodollars: "35250000000", roi_bps: 35250,
   }));
-  return { month, settings, personal, employer, unassigned_tokens: 542, accounts };
+  return {
+    month, time_zone: "UTC", is_current_month: month === new Date().toISOString().slice(0, 7),
+    subscriptions,
+    overall: {
+      tokens: 158400, unpriced_events: 0, effective_cost_nanodollars: "30000000000",
+      api_value_nanodollars: "105750000000", roi_bps: 35250,
+    },
+    actual_spend_nanodollars: "9870000000", estimated_api_spend_nanodollars: "16200000000",
+    unassigned_tokens: 542, unknown_billing_tokens: 95, unpriced_api_events: 0,
+  };
 }
 
 class HubFixture {
@@ -889,33 +862,14 @@ class HubFixture {
     const byTool = Object.keys(toolStats)
       .filter((id) => !tools.length || tools.includes(id))
       .map((tool) => {
-        const provider =
-          this.integrations.find((item) => item.id === tool)?.subscription_provider ?? "";
-        const plans = plansForProvider(bundledPlans, provider);
-        const matching = this.config.subscriptions.filter((s) => s.provider === provider);
-        const primary = matching[0];
-        const planNanoRaw = matching.reduce(
-          (sum, s) => sum + (resolvePlanPriceNanodollars(plans, s.plan, s.custom_monthly_usd) ?? 0),
-          0,
-        );
-        const planNano = matching.length ? planNanoRaw : null;
-        const apiNano = toolStats[tool].cost;
-        const roiBps = planNano && planNano > 0 ? Math.round((apiNano * 10_000) / planNano) : null;
         return {
-          tool,
-          plan_id: primary ? primary.plan : null,
-          plan_label: primary
-            ? resolvePlanLabel(plans, primary.plan, primary.custom_monthly_usd)
-            : null,
-          plan_price_nanodollars: planNano,
-          api_cost_nanodollars: apiNano,
-          roi_bps: roiBps,
+          tool, cost_nanodollars: toolStats[tool].cost,
           tokens: toolStats[tool].tokens,
           event_count: toolStats[tool].events,
           unpriced_events: tool === "claude_code" ? 7 : 0,
           session_count: toolStats[tool].sessions,
         };
-      }) satisfies ToolRoiSummary[];
+      }) satisfies ToolUsageSummary[];
 
     const totalTokens = byTool.reduce(
       (acc, t) => ({
@@ -936,12 +890,9 @@ class HubFixture {
       },
     );
 
-    const totalApi = byTool.reduce((s, t) => s + t.api_cost_nanodollars, 0);
-    const totalPlanRaw = byTool.reduce((s, t) => s + (t.plan_price_nanodollars ?? 0), 0);
-    const totalPlan = byTool.some((t) => t.plan_price_nanodollars !== null) ? totalPlanRaw : null;
-    const overallRoi =
-      totalPlan && totalPlan > 0 ? Math.round((totalApi * 10_000) / totalPlan) : null;
-
+    const totalApi = byTool.reduce((s, t) => s + t.cost_nanodollars, 0);
+    const billing = this.getBilling();
+    const points = makeBurnSeries();
     const totalInputSide =
       totalTokens.input_tokens +
       totalTokens.cache_read_tokens +
@@ -956,23 +907,39 @@ class HubFixture {
       range,
       generated_at: new Date().toISOString(),
       total_tokens: totalTokens,
-      total_api_cost_nanodollars: totalApi,
-      total_plan_price_nanodollars: totalPlan,
-      overall_roi_bps: overallRoi,
+      cost_nanodollars: totalApi,
+      since_us: points[0].start_us,
+      until_us: points[points.length - 1].end_us,
+      interval: "day",
+      month: billing.month,
+      time_zone: billing.time_zone,
+      is_current_month: billing.is_current_month,
+      actual_spend_nanodollars: billing.actual_spend_nanodollars,
+      estimated_api_spend_nanodollars: billing.estimated_api_spend_nanodollars,
+      unknown_billing_tokens: billing.unknown_billing_tokens,
+      unassigned_tokens: billing.unassigned_tokens,
+      unpriced_api_events: billing.unpriced_api_events,
+      total_plan_price_nanodollars: billing.overall.effective_cost_nanodollars,
+      overall_roi_bps: billing.overall.roi_bps,
       active_machine_count: this.machines.filter((m) => m.status === "online").length,
       total_machine_count: this.machines.length,
       session_count: byTool.reduce((s, t) => s + t.session_count, 0),
       subagent_share_bps: 3140,
       cache_hit_ratio_bps: cacheHitBps,
       by_tool: byTool,
-      burn_series: makeBurnSeries().map((point) => {
+      burn_series: points.map((point) => {
         const values = Object.fromEntries(
           Object.entries(point.by_tool_nanodollars).filter(
             ([id]) => !tools.length || tools.includes(id),
           ),
         );
+        const tokens = Object.fromEntries(Object.entries(point.by_tool_tokens).filter(
+          ([id]) => !tools.length || tools.includes(id),
+        ));
         return {
           ...point,
+          by_tool_tokens: tokens,
+          total_tokens: Object.values(tokens).reduce((n, x) => n + x, 0),
           by_tool_nanodollars: values,
           total_nanodollars: Object.values(values).reduce((n, x) => n + x, 0),
         };
@@ -1115,18 +1082,6 @@ class HubFixture {
               agy: 0,
               events: 20,
               sessions: 7,
-            },
-          ];
-        case "account":
-          return [
-            {
-              key: "personal",
-              label: "Personal plan",
-              claude: 10,
-              codex: 2,
-              agy: 4,
-              events: 50,
-              sessions: 10,
             },
           ];
         case "model":
