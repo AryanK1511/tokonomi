@@ -9,6 +9,9 @@ function resource<P extends object>(name: string) {
 
 export const hubKeys = {
   all: ["hub"] as const,
+  authStatus: ["auth-status"] as const,
+  account: resource<never>("account"),
+  browsers: resource<never>("browsers"),
   progress: resource<never>("progress"),
   integrations: resource<never>("integrations"),
   integration: resource<{ id: string }>("integration"),

@@ -1,3 +1,5 @@
+import { useAuthStatusQuery } from "@/api/hub/auth";
+import { SignIn } from "@/pages/SignIn";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
@@ -21,6 +23,7 @@ export function createAppQueryClient(): QueryClient {
       queries: {
         retry: false,
         refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
         staleTime: 10_000,
       },
     },
@@ -28,6 +31,16 @@ export function createAppQueryClient(): QueryClient {
 }
 
 export function HubRoutes() {
+  const auth = useAuthStatusQuery();
+  if (auth.isError) return <SignIn retry={() => void auth.refetch()} />;
+  if (!auth.data || auth.isFetching) return <p role="status" className="p-6">Connecting to Hub…</p>;
+  if (auth.data.status !== "signed_in") {
+    return <SignIn key={auth.data.status} setup={auth.data.status === "setup_required"} />;
+  }
+  return <Dashboard />;
+}
+
+function Dashboard() {
   const stream = useHubStream();
 
   return (

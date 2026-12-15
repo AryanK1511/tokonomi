@@ -1,3 +1,6 @@
+#[path = "contracts/dashboard.rs"]
+mod dashboard;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
@@ -91,7 +94,9 @@ impl ApiHarness {
             builder = builder.header(*k, v);
         }
         let request = builder.body(Body::from(body.unwrap_or_default()))?;
-        let Ok(response) = router(self.state.clone()).oneshot(request).await;
+        let Ok(response) = router(self.state.clone())
+            .oneshot(dashboard::authorize(&self.state, request).await?)
+            .await;
         let status = response.status();
         let resp_headers = response.headers().clone();
         let bytes = response.into_body().collect().await?.to_bytes().to_vec();
@@ -997,7 +1002,9 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
         .method("GET")
         .uri("/api/v1/stream")
         .body(Body::empty())?;
-    let Ok(response) = router(state.clone()).oneshot(req).await;
+    let Ok(response) = router(state.clone())
+        .oneshot(dashboard::authorize(&state, req).await?)
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let ct = response
         .headers()
@@ -1053,7 +1060,9 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
         .header("if-match", format!("\"{rev}\""))
         .header("content-type", "application/json")
         .body(Body::from(next_cfg.to_string()))?;
-    let Ok(put_resp) = router(state.clone()).oneshot(put_req).await;
+    let Ok(put_resp) = router(state.clone())
+        .oneshot(dashboard::authorize(&state, put_req).await?)
+        .await;
     assert_eq!(put_resp.status(), StatusCode::OK);
 
     let mut collected = String::new();
@@ -1565,7 +1574,9 @@ async fn sse_stream_emits_config_changed_when_config_json_is_edited_on_disk() ->
         .method("GET")
         .uri("/api/v1/stream")
         .body(Body::empty())?;
-    let Ok(response) = router(hub.state.clone()).oneshot(req).await;
+    let Ok(response) = router(hub.state.clone())
+        .oneshot(dashboard::authorize(&hub.state, req).await?)
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body();
 

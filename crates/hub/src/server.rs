@@ -32,13 +32,16 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let events = state.events.clone();
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            events.close_streams();
-        })
-        .await
-        .map_err(store_err)
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        events.close_streams();
+    })
+    .await
+    .map_err(store_err)
 }
 
 pub fn serve(state: HubState) -> Result<(), HubError> {

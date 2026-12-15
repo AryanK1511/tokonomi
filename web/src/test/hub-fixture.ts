@@ -674,7 +674,23 @@ function makeIntegrations(): Integration[] {
   ];
 }
 
+function makeAuth() {
+  return {
+    status: "signed_in" as "signed_in" | "setup_required" | "signed_out",
+    statusError: false,
+    loginStatus: 200,
+    setupStatus: 201,
+    account: { user_id: "u_owner", name: "Owner", email: "owner@example.test" },
+    sessions: [
+      { id: "here", browser: "Safari", os: "macOS", current: true, last_active_at_us: 1800000000000000 },
+      { id: "there", browser: "Firefox", os: "Linux", current: false, last_active_at_us: 1799999900000000 },
+      { id: "phone", browser: "Chrome", os: "Android", current: false, last_active_at_us: 1799999800000000 },
+    ],
+  };
+}
+
 class HubFixture {
+  auth = makeAuth();
   integrations = makeIntegrations();
   settings = new Map<string, IntegrationSettings>();
   getIntegrations(): IntegrationsResponse {
@@ -788,6 +804,7 @@ class HubFixture {
   parseError: string | null = null;
 
   reset(): void {
+    this.auth = makeAuth();
     this.integrations = makeIntegrations();
     this.settings.clear();
     this.machines = makeInitialMachines();

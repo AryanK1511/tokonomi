@@ -1,12 +1,12 @@
-use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post};
+use axum::{Router, middleware};
 use tokonomi_core::trace::MAX_LINE_BYTES;
 
 use crate::config::{get_config_route, put_config_route};
 use crate::enrollment::{create_join_token_route, enroll_route, revoke_machine_route};
 use crate::ingest::{heartbeat_route, ingest_route, trace_chunks_route};
-use crate::{HubState, api, sse};
+use crate::{HubState, api, browser, owner, sse};
 
 // Allow a maximum line, its LF and headroom for zstd framing and expansion.
 const TRACE_BODY_LIMIT: usize = MAX_LINE_BYTES + 1 + 1024 * 1024;
@@ -39,6 +39,24 @@ pub fn router(state: HubState) -> Router {
         )
         .route("/api/v1/traces", delete(api::delete_traces_route))
         .route("/api/v1/stream", get(sse::stream_route))
+        .route(
+            "/api/v1/config",
+            get(get_config_route).put(put_config_route),
+        )
+        .route(
+            "/api/v1/auth/account",
+            get(owner::account).patch(owner::update),
+        )
+        .route("/api/v1/auth/sessions", get(browser::list))
+        .route("/api/v1/auth/sessions/{id}", delete(browser::revoke))
+        .route("/api/v1/auth/logout", post(browser::logout))
+        .route("/api/v1/auth/status", get(browser::status))
+        .route("/api/v1/auth/setup", post(owner::setup))
+        .route("/api/v1/auth/login", post(owner::login))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            browser::guard,
+        ))
         .route("/api/v1/agent/enroll", post(enroll_route))
         .route("/api/v1/agent/heartbeat", post(heartbeat_route))
         .route("/api/v1/agent/ingest", post(ingest_route))
@@ -46,16 +64,12 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/agent/traces/chunks",
             post(trace_chunks_route).layer(DefaultBodyLimit::max(TRACE_BODY_LIMIT)),
         )
-        .route(
-            "/api/v1/config",
-            get(get_config_route).put(put_config_route),
-        )
         .fallback(api::spa_fallback_route)
         .with_state(state)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
@@ -63,6 +77,27 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokonomi_core::trace::encode_chunk;
     use tower::ServiceExt;
+
+    pub(crate) async fn owner_cookie(
+        state: &HubState,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let credentials = serde_json::json!({
+            "setup_code":state.issue_setup_code()?,
+            "name":"Test","email":"test@example.test","password":"Localpass1",
+        });
+        let setup = Request::post("/api/v1/auth/setup")
+            .header("content-type", "application/json")
+            .header("x-tokonomi-request", "1")
+            .body(Body::from(credentials.to_string()))?;
+        let response = router(state.clone()).oneshot(setup).await?;
+        assert_eq!(response.status(), 201);
+        let cookie = response.headers()["set-cookie"]
+            .to_str()?
+            .split(';')
+            .next()
+            .ok_or("cookie")?;
+        Ok(cookie.to_owned())
+    }
 
     // Covers: R-CAT-1 R-CAT-5 R-INIT-3
     #[tokio::test]
@@ -74,11 +109,16 @@ mod tests {
             Arc::new(crate::SystemClock),
             Arc::new(Mutex::new(Vec::<u8>::new())),
         )?;
+        let cookie = owner_cookie(&state).await?;
         let app = router(state);
         let get = async |path: &str| -> Result<Value, Box<dyn std::error::Error>> {
             let response = app
                 .clone()
-                .oneshot(Request::get(path).body(Body::empty())?)
+                .oneshot(
+                    Request::get(path)
+                        .header("cookie", &cookie)
+                        .body(Body::empty())?,
+                )
                 .await?;
             Ok(serde_json::from_slice(
                 &to_bytes(response.into_body(), 1024 * 1024).await?,
@@ -114,6 +154,8 @@ mod tests {
         .with_config(&path)?;
         let before = std::fs::read(&path)?;
         let request = Request::put("/api/v1/config")
+            .header("cookie", owner_cookie(&state).await?)
+            .header("x-tokonomi-request", "1")
             .header(
                 "if-match",
                 state.active_revision().ok_or("missing revision")?,

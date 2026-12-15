@@ -2,7 +2,7 @@
 
 > The self-hosted **Hub** serves the React dashboard in `web/` without Node.js in production. Its primary workflow is to identify a usage spike, find the **Sessions** that contributed and inspect the captured conversation.
 >
-> Out of scope: Built-in UI login (deployment relies on Tailscale or a reverse proxy), calibration, and external alert notifications.
+> Out of scope: Calibration and external alert notifications.
 
 ## Crate & Build Boundaries
 
@@ -24,9 +24,21 @@
 
 ---
 
+## Dashboard access
+
+- `R-SIGNIN-1` [golden, negative]: When opening a dashboard URL, the web UI shall check sign-in status before displaying cached activity, requesting protected resources or connecting to the live stream. It shall show owner setup for `setup_required`, login for `signed_out` and the requested page for `signed_in`. A failed status check shall offer retry without displaying protected data.
+- `R-SIGNIN-2` [golden, negative]: When setup is required, the dashboard shall request **Setup Code**, display name, email and password, explain how to obtain a fresh code with `tokonomi hub setup-code` and open Overview after success. If another browser completes setup first, then the dashboard shall switch to login.
+- `R-SIGNIN-3` [golden, negative]: When signing in, the dashboard shall request email and password, show the same error for unknown email and incorrect password, and distinguish rate limiting from incorrect credentials. **Forgot password?** shall explain how to run `tokonomi hub reset-password` on the host.
+- `R-SIGNIN-4` [golden, negative]: When login succeeds, the dashboard shall restore the requested local dashboard route with its query parameters and fragment, including after expiry. Missing, external or unrecognized destinations shall lead to Overview.
+- `R-SIGNIN-5` [golden, negative]: When signing out or learning that a **Browser Session** is invalid, each affected tab shall stop protected requests and streaming, discard cached dashboard data and pending results, and show login. On stream loss or network reconnection, tabs shall recheck sign-in status before resuming protected access.
+- `R-SIGNIN-6` [golden, negative]: When editing Settings → Account, the **Hub Owner** shall be able to change display name, email and password, with the current password required for email and password changes. The dashboard shall display validation failures and return to login after a successful password change.
+- `R-SIGNIN-7` [golden]: When viewing Settings → Account, the **Hub Owner** shall see active **Browser Sessions** with browser, operating system, last activity and the current session marked. The page shall support signing out here, revoking a selected session and signing out all other sessions, refreshing the list after revoking other sessions.
+
 ## Navigation and investigation
 
-- `R-NAV-1` [golden, negative]: The dashboard shall offer Overview, Analytics, Sessions, Projects and Machines as primary destinations plus Settings. Settings contains Integrations. Sessions contains transcript search and viewing.
+The dashboard behaviors below apply after sign-in.
+
+- `R-NAV-1` [golden, negative]: The dashboard shall offer Overview, Analytics, Sessions, Projects and Machines as primary destinations plus Settings. Settings includes Account and Integrations. Sessions contains transcript search and viewing.
 - `R-NAV-2` [negative, lint]: The dashboard shall provide no controls or endpoints for prompting, launching, resuming or steering coding agents. Machine enrollment, collection settings and explicit deletion of captured traces remain available.
 - `R-NAV-3` [golden]: When moving between activity pages, the dashboard shall preserve the selected range, interval and applicable filters in the URL. Reload, bookmarks and browser navigation shall restore the same selection, keeping relative ranges relative and absolute bounds fixed until changed or reset.
 - `R-NAV-4` [golden, negative]: When activity is loading, unavailable or empty, the dashboard shall distinguish those states, retain filter controls and offer retry on failure. It shall never present a previous selection’s totals as the new result.

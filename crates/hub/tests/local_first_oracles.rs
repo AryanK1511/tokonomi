@@ -1,3 +1,6 @@
+#[path = "contracts/dashboard.rs"]
+mod dashboard;
+
 use std::error::Error;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +40,7 @@ async fn send(
         builder = builder.header(*k, v);
     }
     let response = router(state.clone())
-        .oneshot(builder.body(Body::from(body))?)
+        .oneshot(dashboard::authorize(state, builder.body(Body::from(body))?).await?)
         .await?;
     let status = response.status();
     let resp_headers = response.headers().clone();
@@ -444,10 +447,14 @@ async fn hub_indexes_local_and_remote_chunks_and_emits_sse_on_external_sqlite_co
     // External commit must be detected via PRAGMA data_version and broadcast usage_updated over SSE.
     let sse_resp = router(state.clone())
         .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/v1/stream")
-                .body(Body::empty())?,
+            dashboard::authorize(
+                &state,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/stream")
+                    .body(Body::empty())?,
+            )
+            .await?,
         )
         .await?;
     assert_eq!(sse_resp.status(), StatusCode::OK);

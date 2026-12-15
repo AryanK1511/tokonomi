@@ -1,3 +1,4 @@
+import { checkAccess } from "./client";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { hubKeys } from "./keys";
@@ -96,6 +97,7 @@ export function useHubStream(): HubStreamState {
       source.addEventListener("ping", (e) => handleEvent(e as MessageEvent<string>, "ping"));
 
       source.onerror = () => {
+        window.dispatchEvent(new Event(checkAccess));
         setState((prev) => ({
           ...prev,
           status: source.readyState === EventSource.CLOSED ? "offline" : "connecting",

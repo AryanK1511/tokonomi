@@ -8,12 +8,14 @@ use tokonomi_core::model::Tool;
 use tokonomi_core::num::{to_i64, to_u64};
 
 pub use crate::StoreError as HubStoreError;
+pub use identity::{BrowserSession, Claim, Owner};
 pub use machines::{Enrollment, EnrollmentOutcome, MachineCredential, MachineInfo};
 pub use records::*;
 pub use tokonomi_core::blob::{BlobError, ChunkBlobStore, LocalFsBlobStore};
 pub use tokonomi_core::model::SubagentFilter;
 
 mod deletion;
+mod identity;
 mod indexing;
 mod machines;
 mod records;

@@ -142,6 +142,10 @@ fn once_delivers_usage_and_reports_progress_while_capture_is_blocked_then_joins(
 
 // Covers: R-PASS-1, R-PASS-2, R-PASS-5, R-HUB-9, R-LFT-7, R-PROG-4, R-PROG-5
 #[cfg(feature = "hub")]
+#[path = "../../../hub/tests/contracts/dashboard.rs"]
+mod dashboard;
+
+#[cfg(feature = "hub")]
 #[tokio::test]
 async fn embedded_collector_reloads_during_blocked_capture_and_discards_excluded_work() -> TestResult
 {
@@ -174,7 +178,10 @@ async fn embedded_collector_reloads_during_blocked_capture_and_discards_excluded
             return Err("usage blocked by capture".into());
         }
         let response = tokonomi_hub::router(hub.clone())
-            .oneshot(Request::get("/api/v1/progress").body(Body::empty())?)
+            .oneshot(
+                dashboard::authorize(&hub, Request::get("/api/v1/progress").body(Body::empty())?)
+                    .await?,
+            )
             .await?;
         let body: Value =
             serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;

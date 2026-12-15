@@ -1,3 +1,4 @@
+import { hubRequest, signedOut } from "./client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseExactJson, stringifyExactJson } from "../exact-json";
 import { HttpError } from "../http";
@@ -166,6 +167,7 @@ export async function getConfig(): Promise<HubConfigResponse> {
   const response = await fetch("/api/v1/config", {
     headers: { Accept: "application/json" },
   });
+  if (response.status === 401) window.dispatchEvent(new Event(signedOut));
   if (!response.ok) {
     throw new HttpError(response.status, `Failed to load config (${response.status})`);
   }
@@ -178,7 +180,7 @@ export async function saveConfig(
   ifMatch: string,
   raw?: string | null,
 ): Promise<HubConfigResponse> {
-  const response = await fetch("/api/v1/config", {
+  const response = await fetch("/api/v1/config", hubRequest({
     method: "PUT",
     headers: {
       Accept: "application/json",
@@ -186,7 +188,7 @@ export async function saveConfig(
       "If-Match": ifMatch,
     },
     body: raw ?? formatConfigJson(config),
-  });
+  }));
 
   if (response.status === 409) {
     let latest: HubConfigResponse | null = null;
@@ -208,6 +210,7 @@ export async function saveConfig(
     throw new ConfigConflictError("config.json was modified externally (409 Conflict)", latest);
   }
 
+  if (response.status === 401) window.dispatchEvent(new Event(signedOut));
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new HttpError(
