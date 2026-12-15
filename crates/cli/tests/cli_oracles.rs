@@ -455,6 +455,67 @@ fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dy
     Ok(())
 }
 
+// Covers: R-CLI-3 R-CFG-41 R-TIME-2 R-BILL-3
+#[test]
+fn local_calendar_uses_config_zone_while_activity_filters_leave_monthly_roi_alone()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    let claude = root.join("claude/project");
+    std::fs::create_dir_all(&claude)?;
+    let log=[
+        ("2026-11-01T03:59:59Z",1),
+        ("2026-11-01T04:00:00Z",2),
+        ("2026-12-01T04:59:59Z",4),
+        ("2026-12-01T05:00:00Z",8)
+    ].map(|(ts,count)|serde_json::json!({
+        "type":"assistant","sessionId":"one","requestId":ts,"timestamp":ts,
+        "message":{"id":ts,"role":"assistant","model":"claude-haiku-5-5","usage":{"input_tokens":count*1000000,"output_tokens":0}}
+    }).to_string()).join("\n");
+    std::fs::write(claude.join("one.jsonl"), format!("{log}\n"))?;
+    let cfg = write_config(root)?;
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg)?)?;
+    config["subscriptions"] = serde_json::json!([{"id":"one","provider":"anthropic","plan":"pro"}]);
+    config["usage_mappings"] = serde_json::json!([{"tool":"claude_code","subscription_id":"one"}]);
+    let fetcher = MockFetcher::ok_fixtures();
+    for (zone, expected) in [(None, 3_000_000), (Some("America/Toronto"), 6_000_000)] {
+        config["reporting_time_zone"] = serde_json::json!(zone);
+        std::fs::write(&cfg, serde_json::to_vec(&config)?)?;
+        let run = |filter: &[&str]| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+            let report = run_cli_with_fetcher(
+                [
+                    "tokonomi",
+                    "local",
+                    "--config",
+                    cfg.to_str().ok_or("config path")?,
+                    "--month",
+                    "2026-11",
+                    "--by",
+                    "day",
+                    "--json",
+                ]
+                .into_iter()
+                .chain(filter.iter().copied()),
+                &root.join("cache"),
+                &fetcher,
+                "2026-12-15T00:00:00Z".parse()?,
+            )?;
+            Ok(serde_json::from_str(&report)?)
+        };
+        let data = run(&[])?;
+        assert_eq!(data["total_token_count"], expected);
+        assert_eq!(data["breakdowns"][0]["key"], "2026-11-01");
+        assert_eq!(data["overall"]["roi_bps"], expected / 2000);
+        if zone.is_some() {
+            assert_eq!(data["breakdowns"][1]["key"], "2026-11-30");
+        }
+        let filtered = run(&["--tool", "codex"])?;
+        assert_eq!(filtered["total_token_count"], 0);
+        assert_eq!(filtered["overall"], data["overall"]);
+    }
+    Ok(())
+}
+
 // Covers: R-CLI-5
 #[test]
 fn pricing_auto_refresh_respects_ttl_etag_timeout_partial_updates_and_corrupt_fallback()
