@@ -18,8 +18,8 @@ export function scopedUsage(root: SessionSummary, sessionId: string): ScopedUsag
   return {
     total_tokens: row.total_tokens,
     cost_nanodollars: row.cost_nanodollars,
-    unpriced_events: root.unpriced_events,
-    event_count: root.event_count,
+    unpriced_events: row.unpriced_events,
+    event_count: row.event_count,
     includesChildren: row === root && root.subagent_count > 0,
   };
 }

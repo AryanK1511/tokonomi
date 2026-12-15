@@ -136,7 +136,7 @@ function SessionGroup({ session: s, query, showShares, params, zone, returnTo }:
                       {item.session_id}
                     </Link>
                     <span className="ml-auto whitespace-nowrap">{formatInteger(item.total_tokens)} tokens</span>
-                    <span className="text-right">{formatApiValue(item.cost_nanodollars, s.unpriced_events, s.event_count)}</span>
+                    <span className="text-right">{formatApiValue(item.cost_nanodollars, item.unpriced_events, item.event_count)}</span>
                   </li>
                 ))}
               </ul>
