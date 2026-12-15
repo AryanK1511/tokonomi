@@ -1,5 +1,5 @@
 import type { CapturePolicy, TokonomiConfig, WatcherSettings } from "@/api/hub/config";
-import { Input, Panel, Switch } from "@/components/ui/primitives";
+import { Input, Switch } from "@/components/ui/primitives";
 import { exactInteger, parseAmount } from "@/lib/amounts";
 import { StringListEditor } from "./StringListEditor";
 
@@ -9,7 +9,7 @@ const watcherFields = [
   ["wake_jump_threshold_secs", "Wake threshold (seconds)", 30],
 ] as const satisfies readonly [keyof WatcherSettings, string, number][];
 
-function Toggle({
+export function Toggle({
   label,
   checked,
   change,
@@ -26,22 +26,70 @@ function Toggle({
   );
 }
 
-export function LocalSettings({
-  config,
-  update,
-}: {
+export interface SettingsProps {
   config: TokonomiConfig;
   update: (change: (current: TokonomiConfig) => TokonomiConfig) => void;
-}) {
-  const { capture = {}, watcher = {}, sync = {} } = config;
-  const setCapture = (patch: CapturePolicy) =>
-    update((c) => ({ ...c, capture: { ...c.capture, ...patch } }));
+}
 
+const zones =
+  typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+
+export function GeneralSettings({ config, update }: SettingsProps) {
+  const { watcher = {} } = config;
   return (
-    <>
-      <Panel className="space-y-4 p-4">
+    <div className="divide-y divide-[var(--border-hairline)] [&>section]:py-6 [&>section:first-child]:pt-0">
+      <section className="space-y-4">
+        <h2 className="text-base font-semibold">Reporting &amp; Hub</h2>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="reporting-zone" className="text-xs font-medium">
+              Reporting time zone
+            </label>
+            <Input
+              id="reporting-zone"
+              className="mt-1 font-mono"
+              list="zone-names"
+              value={config.reporting_time_zone ?? ""}
+              placeholder="Automatic"
+              onChange={(e) =>
+                update((c) => ({ ...c, reporting_time_zone: e.target.value || null }))
+              }
+            />
+            <datalist id="zone-names">
+              <option value="UTC" />
+              {zones.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+            <p className="mt-2 max-w-prose text-xs leading-5 text-[var(--text-secondary)]">
+              Leave blank to use the browser time zone here and UTC in the CLI. A named zone applies
+              to both.
+            </p>
+          </div>
+          <div>
+            <label className="grid gap-1 text-xs font-medium">
+              Hub URL
+              <Input
+                className="font-mono"
+                aria-label="hub.server.url"
+                value={config.hub?.server?.url ?? "http://127.0.0.1:7742"}
+                onChange={(e) =>
+                  update((c) => ({
+                    ...c,
+                    hub: { ...c.hub, server: { ...c.hub?.server, url: e.target.value } },
+                  }))
+                }
+              />
+            </label>
+            <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">
+              Used when enrolling a remote machine.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section className="space-y-4">
         <div>
-          <h2 className="text-sm font-semibold">Local Machine</h2>
+          <h2 className="text-base font-semibold">Local collection</h2>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
             The database path and local collection setting take effect on restart. Command-line
             flags --db and --no-scan take precedence.
@@ -61,15 +109,49 @@ export function LocalSettings({
         </label>
         <Toggle
           label="Collect local logs on this Hub"
-          checked={config.hub.local_collection}
+          checked={config.hub?.local_collection}
           change={(local_collection) =>
             update((c) => ({ ...c, hub: { ...c.hub, local_collection } }))
           }
         />
-      </Panel>
+      </section>
+      <section className="space-y-3">
+        <h2 className="text-base font-semibold">File watcher</h2>
+        <div className="grid gap-4 md:grid-cols-3">
+          {watcherFields.map(([key, label, fallback]) => (
+            <label key={key} className="grid gap-1 text-xs font-medium">
+              {label}
+              <Input
+                type="number"
+                min={0}
+                step={1}
+                placeholder={String(fallback)}
+                value={String(key in watcher ? (watcher[key] ?? "") : fallback)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value && parseAmount(value, 0) == null) return;
+                  update((c) => ({
+                    ...c,
+                    watcher: { ...c.watcher, [key]: value ? exactInteger(value) : undefined },
+                  }));
+                }}
+              />
+            </label>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
 
-      <Panel className="space-y-4 p-4">
-        <h2 className="text-sm font-semibold">Local capture</h2>
+export function LocalPrivacy({ config, update }: SettingsProps) {
+  const { capture = {}, sync = {} } = config;
+  const setCapture = (patch: CapturePolicy) =>
+    update((c) => ({ ...c, capture: { ...c.capture, ...patch } }));
+  return (
+    <>
+      <section className="space-y-4">
+        <h2 className="text-base font-semibold">Local capture</h2>
         <div className="grid items-center gap-4 md:grid-cols-2">
           <Toggle
             label="Capture local traces"
@@ -123,36 +205,9 @@ export function LocalSettings({
             }
           />
         </div>
-      </Panel>
-
-      <Panel className="space-y-3 p-4">
-        <h2 className="text-sm font-semibold">File watcher</h2>
-        <div className="grid gap-4 md:grid-cols-3">
-          {watcherFields.map(([key, label, fallback]) => (
-            <label key={key} className="grid gap-1 text-xs font-medium">
-              {label}
-              <Input
-                type="number"
-                min={0}
-                step={1}
-                placeholder={String(fallback)}
-                value={String(key in watcher ? (watcher[key] ?? "") : fallback)}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  if (value && parseAmount(value, 0) == null) return;
-                  update((c) => ({
-                    ...c,
-                    watcher: { ...c.watcher, [key]: value ? exactInteger(value) : undefined },
-                  }));
-                }}
-              />
-            </label>
-          ))}
-        </div>
-      </Panel>
-
-      <Panel className="space-y-3 p-4">
-        <h2 className="text-sm font-semibold">Agent sync</h2>
+      </section>
+      <section className="space-y-3">
+        <h2 className="text-base font-semibold">Agent sync</h2>
         <p className="text-xs text-[var(--text-secondary)]">
           Only an enrolled standalone Agent uploads data. The Hub does not forward local data.
         </p>
@@ -168,7 +223,7 @@ export function LocalSettings({
             change={(traces) => update((c) => ({ ...c, sync: { ...c.sync, traces } }))}
           />
         </div>
-      </Panel>
+      </section>
     </>
   );
 }
