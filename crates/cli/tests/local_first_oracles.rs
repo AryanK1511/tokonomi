@@ -606,3 +606,62 @@ fn enroll_checks_the_configured_store_before_using_a_join_token() -> TestResult 
     terminate_and_wait(&mut hub)?;
     result
 }
+
+// Covers: R-HUB-9, R-CFG-9, R-LFT-7
+#[test]
+fn embedded_collector_uses_active_fleet_inventory_on_startup_and_reload() -> TestResult {
+    let home = TempDir::new()?;
+    let db = home.path().join("active.sqlite");
+    let mut store = TokonomiStore::open(&db)?;
+    store.create_remote_machine("m_remote", "remote", &[1; 32], 1)?;
+    store.set_inventory("m_remote", &[serde_json::from_value(json!({
+        "id": "foo", "name": "Foo", "color": "#112233", "capabilities": ["usage"], "status": "detected"
+    }))?])?;
+    let addr = free_loopback_addr()?;
+    let path = home.path().join("config.json");
+    let sources = home.path().join("logs");
+    write_claude_fixture(&sources)?;
+    let mut config = json!({
+        "hub": {"server": {"url": format!("http://{addr}")}, "logging": {"tools":["foo"]}},
+        "watcher": {"rescan_interval_secs": 1},
+        "sources": {"claude_code": {"projects_dirs": []}}
+    });
+    fs::write(&path, config.to_string())?;
+    let mut hub = tokonomi_bin(home.path())
+        .args(["hub", "serve", "--db"])
+        .arg(&db)
+        .arg("--config")
+        .arg(&path)
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let result = (|| -> TestResult {
+        wait_for_port_bound(addr, Some(&mut hub), Duration::from_secs(5))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.local_machine_record()?.last_seen_at_us.is_none() {
+            if Instant::now() >= deadline {
+                return Err("collector did not start".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        config["db_path"] = json!(home.path().join("ignored.sqlite"));
+        config["sources"]["claude_code"]["projects_dirs"] = json!([sources]);
+        fs::write(&path, config.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.list_usage_events(None)?.is_empty() {
+            if Instant::now() >= deadline {
+                return Err("collector failed to reload valid fleet policy and new sources".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    })();
+    let output = terminate_and_wait(&mut hub)?;
+    assert!(
+        result.is_ok(),
+        "{result:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!home.path().join("ignored.sqlite").exists());
+    Ok(())
+}
