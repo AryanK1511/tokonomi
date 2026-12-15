@@ -73,10 +73,7 @@ fn validate_history(
     conn: &mut SqliteConnection,
     source: &impl MigrationSource<Sqlite>,
 ) -> Result<bool, StoreError> {
-    let objects = text_column(
-        conn,
-        "SELECT name AS value FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
-    )?;
+    let objects = text_column(conn, "SELECT name AS value FROM sqlite_master")?;
     if objects.is_empty() {
         return Ok(false);
     }
@@ -107,6 +104,23 @@ fn validate_history(
     }
     if !known.starts_with(&applied) {
         return Err(StoreError::UnsupportedSchema(last.clone()));
+    }
+    for required in [
+        "machines",
+        "join_tokens",
+        "usage_events",
+        "sessions",
+        "trace_chunks",
+        "trace_fts",
+        "source_cursors",
+        "trace_cursors",
+        "integration_inventory",
+    ] {
+        if !objects.iter().any(|name| name == required) {
+            return Err(StoreError::UnsupportedSchema(format!(
+                "missing {required} table"
+            )));
+        }
     }
     Ok(true)
 }
