@@ -212,6 +212,9 @@ describe("Machines", () => {
     expect(row.getByText(/Linux 6\.12/)).toHaveTextContent("x86_64");
     expect(row.getByText(/0\.4\.2/)).toBeVisible();
     expect(row.getByText(/ago/)).toBeVisible();
+    expect(row.getByText(/no tools allowed/i)).toBeVisible();
+    const local = within(screen.getByText(hub.machines[0].hostname).closest("tr")!);
+    expect(await local.findByText(/1 scan error/i)).toHaveAttribute("title", "OpenCode");
     expect(row.getByText("$0.00")).toBeVisible();
     const query = lastQuery("machines")!;
     expect(query.get("range")).toBe("90d");
@@ -239,14 +242,36 @@ describe("Machines", () => {
     await user.click(remote.getByRole("button", { name: "Revoke" }));
     const confirmation = within(await screen.findByRole("dialog"));
     expect(confirmation.getByText(new RegExp(machine.hostname))).toBeVisible();
+    expect(confirmation.getByText(/history/i)).toBeVisible();
+    expect(confirmation.getByText(/join tokens/i)).toBeVisible();
     expect(machine.revoked_at).toBeNull();
     await user.click(confirmation.getByRole("button", { name: /Confirm revoke/i }));
     await waitFor(() => expect(remote.getByText("Revoked")).toBeVisible());
     await user.click(remote.getByRole("button", { name: "Re-enroll" }));
     await screen.findByTestId("join-command-text");
+    expect(screen.getByText("--force")).toBeVisible();
     const join = requests.mock.calls.filter(([, init]) => init?.method === "POST").at(-1);
     expect(JSON.parse(String(join?.[1]?.body))).toEqual({ machine_id: machine.machine_id });
     expect(machine.revoked_at).not.toBeNull();
+  });
+
+  // Covers: R-VIEW-13 R-CFG-33
+  it("marks a loopback destination and never leaves an old command visible after a failure", async () => {
+    hub.config.hub.server.url = "http://127.0.0.1:7742";
+    const user = mount("machines");
+    const add = await screen.findByRole("button", { name: /Add machine/i });
+    await user.click(add);
+    await screen.findByTestId("join-command-text");
+    expect(screen.getByText(/loopback/i)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    vi.spyOn(hub, "createJoinToken").mockImplementationOnce(() => {
+      throw new Error("Cannot issue command");
+    });
+    await user.click(add);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/command/i);
+    expect(screen.queryByTestId("join-command-text")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("join-command-text")).toBeVisible();
   });
 
   // Covers: R-VIEW-13 R-AUTH-15
