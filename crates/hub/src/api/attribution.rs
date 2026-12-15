@@ -140,7 +140,8 @@ pub(crate) async fn attribution_route(
 
     let mut groups: BTreeMap<String, GroupAccumulator> = BTreeMap::new();
     let mut total_tokens = 0u64;
-    let mut all_raw_events = Vec::with_capacity(events.len());
+    let total_cost_nanodollars =
+        price_events(events.iter().map(|r| &r.event), &catalog).total_cost_nanodollars;
 
     for HubUsageEvent {
         machine_id: m_id,
@@ -148,7 +149,6 @@ pub(crate) async fn attribution_route(
     } in events
     {
         total_tokens = total_tokens.saturating_add(event.tokens.total());
-        all_raw_events.push(event.clone());
 
         let (key, label, row_tool, row_machine, row_subagent) = match dim {
             AttributionDim::Provider => {
@@ -226,8 +226,6 @@ pub(crate) async fn attribution_route(
             .insert((m_id, event.tool, event.session_id.clone()));
         entry.events.push(event);
     }
-
-    let total_cost_nanodollars = price_events(&all_raw_events, &catalog).total_cost_nanodollars;
 
     let priced_groups = grouped_prices(
         groups.iter().map(|(key, acc)| (key, acc.events.as_slice())),

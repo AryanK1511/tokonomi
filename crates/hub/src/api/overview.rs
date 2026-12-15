@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use serde::Serialize;
 use tokonomi_core::billing::{ReportingMonth, spend};
-use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
+use tokonomi_core::model::{TokenCounts, Tool};
 use tokonomi_core::pricing::price_events;
 use ts_rs::TS;
 
@@ -81,8 +81,7 @@ pub(crate) async fn overview_route(
     // ROI covers the entire reporting month regardless of activity filters.
     let monthly = monthly_billing(&state, config, &catalog, &month)?.overall;
 
-    let raw_events: Vec<UsageEvent> = rows.iter().map(|r| r.event.clone()).collect();
-    let report = price_events(&raw_events, &catalog);
+    let report = price_events(rows.iter().map(|r| &r.event), &catalog);
     let machines = build_machine_summaries(
         &state,
         now_us,

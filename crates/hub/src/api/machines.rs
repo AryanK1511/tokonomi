@@ -67,17 +67,17 @@ pub(super) fn build_machine_summaries(
         .store
         .list_machine_records()
         .map_err(|e| error_response(&store_err(e)))?;
-    let mut by_machine: BTreeMap<&str, Vec<UsageEvent>> = BTreeMap::new();
+    let mut by_machine: BTreeMap<&str, Vec<&UsageEvent>> = BTreeMap::new();
     for row in rows {
         by_machine
             .entry(&row.machine_id)
             .or_default()
-            .push(row.event.clone());
+            .push(&row.event);
     }
     let prices = grouped_prices(
         by_machine
             .iter()
-            .map(|(id, events)| (id, events.as_slice())),
+            .map(|(id, events)| (id, events.iter().copied())),
         catalog,
         total_cost,
     );
@@ -120,8 +120,7 @@ pub(crate) async fn machines_route(
 ) -> Result<impl IntoResponse, Response> {
     let (scope, rows) = Activity::load(&state, raw.as_deref(), &[])?;
     let catalog = scope.config.configured_prices(state.price_catalog());
-    let events: Vec<_> = rows.iter().map(|r| r.event.clone()).collect();
-    let cost = price_events(&events, &catalog).total_cost_nanodollars;
+    let cost = price_events(rows.iter().map(|r| &r.event), &catalog).total_cost_nanodollars;
     let machines = build_machine_summaries(&state, scope.now_us, &catalog, &rows, cost)?;
     Ok(Json(MachinesResponseDto { machines }))
 }

@@ -47,7 +47,10 @@ fn auto_review_model(timestamp: Timestamp) -> &'static str {
     .unwrap_or("gpt-5")
 }
 
-pub fn price_events(events: &[UsageEvent], catalog: &impl RateLookup) -> PricingReport {
+pub fn price_events<'a>(
+    events: impl IntoIterator<Item = &'a UsageEvent>,
+    catalog: &impl RateLookup,
+) -> PricingReport {
     price_components(events, catalog).0
 }
 
@@ -87,8 +90,8 @@ impl<'c, 'm, C: RateLookup> EventPrices<'c, 'm, C> {
     }
 }
 
-fn price_components(
-    events: &[UsageEvent],
+fn price_components<'a>(
+    events: impl IntoIterator<Item = &'a UsageEvent>,
     catalog: &impl RateLookup,
 ) -> (PricingReport, BTreeMap<Tool, u128>) {
     let mut report = PricingReport::default();
@@ -161,8 +164,8 @@ pub struct GroupCost {
     pub by_tool: BTreeMap<Tool, u64>,
 }
 
-pub fn grouped_prices<'a, K: Ord + Clone + 'a>(
-    groups: impl Iterator<Item = (&'a K, &'a [UsageEvent])>,
+pub fn grouped_prices<'a, K: Ord + Clone + 'a, E: IntoIterator<Item = &'a UsageEvent>>(
+    groups: impl Iterator<Item = (&'a K, E)>,
     catalog: &impl RateLookup,
     total: u64,
 ) -> BTreeMap<K, GroupCost> {

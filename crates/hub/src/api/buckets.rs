@@ -84,7 +84,7 @@ impl Activity {
         catalog: &ConfiguredPrices,
         total: u64,
     ) -> Result<Vec<BurnPointDto>, Response> {
-        let mut groups = BTreeMap::<(i64, i64), Vec<UsageEvent>>::new();
+        let mut groups = BTreeMap::<(i64, i64), Vec<&UsageEvent>>::new();
         let mut bounds = (0, 0);
         for row in rows {
             let time = row.event.timestamp.as_microsecond();
@@ -93,10 +93,12 @@ impl Activity {
                     .bounds(row.event.timestamp)
                     .map_err(|_| bad_request("interval outside supported dates"))?;
             }
-            groups.entry(bounds).or_default().push(row.event.clone());
+            groups.entry(bounds).or_default().push(&row.event);
         }
         let prices = grouped_prices(
-            groups.iter().map(|(key, events)| (key, events.as_slice())),
+            groups
+                .iter()
+                .map(|(key, events)| (key, events.iter().copied())),
             catalog,
             total,
         );
