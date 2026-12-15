@@ -194,6 +194,17 @@ fn tokonomi_local_scans_renders_deterministic_summary_and_supports_no_scan()
     assert!(out1.contains("claude_code") || out1.contains("Claude"));
     assert!(out1.contains("codex") || out1.contains("Codex"));
     assert!(out1.contains("unpriced-beta-model"));
+    assert!(out1.contains("API-equivalent value"));
+    for label in [
+        "subscription",
+        "roi",
+        "estimated api spend",
+        "unassigned",
+        "actual spend",
+        "reported charges",
+    ] {
+        assert!(!out1.to_lowercase().contains(label), "{out1}");
+    }
 
     let out2 = run_cli_with_fetcher(
         ["tokonomi", "local", "--config", &cfg_str, "--no-scan"],
@@ -207,7 +218,7 @@ fn tokonomi_local_scans_renders_deterministic_summary_and_supports_no_scan()
 
 // Covers: R-CLI-2
 #[test]
-fn tokonomi_local_json_outputs_exact_nanodollars_roi_and_breakdowns()
+fn tokonomi_local_json_outputs_exact_nanodollars_and_breakdowns()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let cache_dir = dir.path().join("cache");
@@ -408,10 +419,10 @@ fn cli_has_no_account_command() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// Covers: R-CFG-41 R-BILL-8
+// Covers: R-CLI-2 R-CFG-43 R-BILL-9
 #[test]
-fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dyn std::error::Error>>
-{
+fn tokonomi_local_ignores_retired_settings_and_counts_both_tools()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let cache_dir = dir.path().join("cache");
     seed_sample_sources(dir.path())?;
@@ -437,28 +448,38 @@ fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dy
         "2026-12-09T13:00:00Z".parse()?,
     )?;
     let val: serde_json::Value = serde_json::from_str(&json_str)?;
-    assert_eq!(
-        val["overall"]["effective_cost_nanodollars"],
-        20_000_000_000_u64
+    for key in [
+        "overall",
+        "subscriptions",
+        "estimated_api_spend_usd",
+        "estimated_api_spend_nanodollars",
+        "unknown_billing_tokens",
+        "unassigned_tokens",
+    ] {
+        assert!(val.get(key).is_none(), "{key}: {val}");
+    }
+    assert!(val["actual_spend_nanodollars"].is_null());
+    assert!(
+        val["cost_nanodollars"]
+            .as_u64()
+            .is_some_and(|cost| cost > 0)
     );
-    assert_eq!(val["overall"]["api_value_nanodollars"], 51_000_000);
-    assert_eq!(val["overall"]["roi_bps"], 25);
     let rows = val["breakdowns"].as_array().ok_or("breakdowns")?;
     for tool in ["claude_code", "codex"] {
         let row = rows
             .iter()
             .find(|r| r["key"] == tool)
             .ok_or("missing tool usage")?;
-        assert!(row["plan_price_nanodollars"].is_null());
-        assert!(row["roi_bps"].is_null());
+        assert!(row.get("plan_price_nanodollars").is_none());
+        assert!(row.get("roi_bps").is_none());
     }
     Ok(())
 }
 
-// Covers: R-CLI-3 R-CFG-41 R-TIME-2 R-BILL-3
+// Covers: R-CLI-3 R-TIME-2 R-BILL-9
 #[test]
-fn local_calendar_uses_config_zone_while_activity_filters_leave_monthly_roi_alone()
--> Result<(), Box<dyn std::error::Error>> {
+fn local_calendar_uses_config_zone_and_filters_all_totals() -> Result<(), Box<dyn std::error::Error>>
+{
     let dir = TempDir::new()?;
     let root = dir.path();
     let claude = root.join("claude/project");
@@ -475,8 +496,6 @@ fn local_calendar_uses_config_zone_while_activity_filters_leave_monthly_roi_alon
     std::fs::write(claude.join("one.jsonl"), format!("{log}\n"))?;
     let cfg = write_config(root)?;
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg)?)?;
-    config["subscriptions"] = serde_json::json!([{"id":"one","provider":"anthropic","plan":"pro"}]);
-    config["usage_mappings"] = serde_json::json!([{"tool":"claude_code","subscription_id":"one"}]);
     let fetcher = MockFetcher::ok_fixtures();
     for (zone, expected) in [(None, 3_000_000), (Some("America/Toronto"), 6_000_000)] {
         config["reporting_time_zone"] = serde_json::json!(zone);
@@ -505,13 +524,12 @@ fn local_calendar_uses_config_zone_while_activity_filters_leave_monthly_roi_alon
         let data = run(&[])?;
         assert_eq!(data["total_token_count"], expected);
         assert_eq!(data["breakdowns"][0]["key"], "2026-11-01");
-        assert_eq!(data["overall"]["roi_bps"], expected / 2000);
         if zone.is_some() {
             assert_eq!(data["breakdowns"][1]["key"], "2026-11-30");
         }
         let filtered = run(&["--tool", "codex"])?;
         assert_eq!(filtered["total_token_count"], 0);
-        assert_eq!(filtered["overall"], data["overall"]);
+        assert_eq!(filtered["cost_nanodollars"], 0);
     }
     Ok(())
 }

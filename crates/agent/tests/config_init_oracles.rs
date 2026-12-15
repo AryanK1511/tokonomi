@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
-use std::time::{Duration, SystemTime};
 use tokonomi_core::model::Tool;
 
 use proptest::prelude::*;
@@ -11,20 +10,11 @@ use tokonomi_agent::init::{
     CreateOutcome, build_initial_config, create_config_no_clobber, initial_config_json,
 };
 use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
-use tokonomi_integrations::config::{SourcesSection, TokonomiConfig, parse_tokonomi_config};
+use tokonomi_integrations::config::{SourcesSection, parse_tokonomi_config};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const ORCA: &str = "Library/Application Support/orca/agy-sessions";
-
-fn subs_for(config: &TokonomiConfig, provider: &str) -> Vec<String> {
-    config
-        .subscriptions
-        .iter()
-        .filter(|s| s.provider == provider)
-        .map(|s| s.plan.clone())
-        .collect()
-}
 
 fn write_claude_account(home: &Path, body: &str) -> TestResult {
     fs::write(home.join(".claude.json"), body)?;
@@ -48,14 +38,6 @@ fn write_codex_log(
     }
     fs::write(&path, lines.join("\n") + "\n")?;
     Ok(path)
-}
-
-fn set_mtime(path: &Path, time: SystemTime) -> TestResult {
-    fs::File::options()
-        .write(true)
-        .open(path)?
-        .set_modified(time)?;
-    Ok(())
 }
 
 fn dir_entries(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
@@ -207,14 +189,12 @@ fn disabled_tools_resolve_to_no_folders_even_with_dirs_listed() -> TestResult {
     Ok(())
 }
 
-fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_json::Value {
+fn expected_initial_config(h: &Path) -> serde_json::Value {
     serde_json::json!({
         "db_path": h.join(".local/share/tokonomi/tokonomi.sqlite"),
         "sources": {},
-        "usage_mappings": [],
         "reporting_time_zone": null,
         "watcher": { "debounce_ms": 300, "rescan_interval_secs": 300, "wake_jump_threshold_secs": 30 },
-        "subscriptions": subscriptions,
         "capture": {
             "traces": true,
             "exclude_projects": [],
@@ -235,9 +215,9 @@ fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_
     })
 }
 
-// Covers: R-INIT-9, R-INIT-20
+// Covers: R-INIT-9
 #[test]
-fn initial_config_writes_absolute_defaults_and_inferred_subscriptions() -> TestResult {
+fn initial_config_writes_absolute_defaults_independent_of_accounts() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
     write_claude_account(h, r#"{"oauthAccount":{"organizationType":"claude_pro"}}"#)?;
@@ -247,13 +227,7 @@ fn initial_config_writes_absolute_defaults_and_inferred_subscriptions() -> TestR
         &[codex_line("2026-12-10T10:00:00Z", "plus")],
     )?;
 
-    let raw = expected_initial_config(
-        h,
-        serde_json::json!([
-            { "id": "anthropic", "provider": "anthropic", "plan": "pro" },
-            { "id": "openai", "provider": "openai", "plan": "plus" }
-        ]),
-    );
+    let raw = expected_initial_config(h);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&initial_config_json(h))?,
         raw
@@ -261,15 +235,12 @@ fn initial_config_writes_absolute_defaults_and_inferred_subscriptions() -> TestR
     let expected = parse_tokonomi_config(&raw.to_string())?;
     assert_eq!(build_initial_config(h), expected);
     assert_eq!(parse_tokonomi_config(&initial_config_json(h))?, expected);
-    assert!(subs_for(&expected, "google").is_empty());
 
     let empty_home = TempDir::new()?;
     let bare = build_initial_config(empty_home.path());
     assert_eq!(
         bare,
-        parse_tokonomi_config(
-            &expected_initial_config(empty_home.path(), serde_json::json!([])).to_string()
-        )?
+        parse_tokonomi_config(&expected_initial_config(empty_home.path()).to_string())?
     );
     assert!(!empty_home.path().join(".claude/projects").exists());
     Ok(())
@@ -357,174 +328,9 @@ fn deleted_config_mid_run_keeps_last_valid_config_and_is_not_recreated() -> Test
     Ok(())
 }
 
-// Covers: R-INIT-16, R-INIT-17
-#[test]
-fn claude_plan_inferred_from_organization_type_with_tier_refining_max() -> TestResult {
-    let cases: [(Option<&str>, Option<&str>); 13] = [
-        (
-            Some(r#"{"oauthAccount":{"organizationType":"claude_pro"}}"#),
-            Some("pro"),
-        ),
-        (
-            Some(
-                r#"{"oauthAccount":{"organizationType":" Claude_Max ","organizationRateLimitTier":"default_claude_max_5x"}}"#,
-            ),
-            Some("max"),
-        ),
-        (
-            Some(
-                r#"{"oauthAccount":{"organizationType":"claude_max","organizationRateLimitTier":" DEFAULT_CLAUDE_MAX_20X "}}"#,
-            ),
-            Some("ultra"),
-        ),
-        (
-            Some(
-                r#"{"oauthAccount":{"organizationType":"claude_max","organizationRateLimitTier":"max_20x"}}"#,
-            ),
-            Some("ultra"),
-        ),
-        (
-            Some(
-                r#"{"oauthAccount":{"organizationType":"claude_pro","organizationRateLimitTier":"default_claude_max_20x"}}"#,
-            ),
-            Some("pro"),
-        ),
-        (
-            Some(
-                r#"{"oauthAccount":{"organizationType":"claude_max","organizationRateLimitTier":"default_claude_ai"}}"#,
-            ),
-            None,
-        ),
-        (
-            Some(r#"{"oauthAccount":{"organizationType":"claude_max"}}"#),
-            None,
-        ),
-        (
-            Some(
-                r#"{"oauthAccount":{"organizationType":"unknown","organizationRateLimitTier":"default_claude_max_20x"}}"#,
-            ),
-            None,
-        ),
-        (
-            Some(r#"{"oauthAccount":{"organizationType":"claude_team"}}"#),
-            None,
-        ),
-        (Some(r#"{"oauthAccount":{"organizationType":""}}"#), None),
-        (Some(r#"{"numStartups":3}"#), None),
-        (Some("{ not json"), None),
-        (None, None),
-    ];
-    for (body, expected) in cases {
-        let home = TempDir::new()?;
-        if let Some(body) = body {
-            write_claude_account(home.path(), body)?;
-        }
-        let config = build_initial_config(home.path());
-        let want: Vec<String> = expected.map(str::to_owned).into_iter().collect();
-        assert_eq!(subs_for(&config, "anthropic"), want, "case {body:?}");
-        assert!(subs_for(&config, "openai").is_empty(), "case {body:?}");
-        assert!(subs_for(&config, "google").is_empty(), "case {body:?}");
-    }
-    Ok(())
-}
-
-// Covers: R-INIT-18
-#[test]
-fn codex_plan_comes_from_latest_token_count_timestamp_not_file_mtime_or_path() -> TestResult {
-    let home = TempDir::new()?;
-    let h = home.path();
-    let resumed = write_codex_log(
-        h,
-        "2026/11/28/rollout-resumed.jsonl",
-        &[codex_line("2026-11-28T16:09:45Z", "prolite")],
-    )?;
-    let current = write_codex_log(
-        h,
-        "2026/12/10/rollout-current.jsonl",
-        &[
-            codex_line("2026-12-11T09:00:00.500Z", "plus"),
-            codex_line("2026-12-10T08:00:00Z", "prolite"),
-        ],
-    )?;
-    write_codex_log(
-        h,
-        "2026/12/12/notes.txt",
-        &[codex_line("2026-12-12T23:59:59Z", "go")],
-    )?;
-    set_mtime(
-        &current,
-        SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000),
-    )?;
-    set_mtime(&resumed, SystemTime::now())?;
-
-    let config = build_initial_config(h);
-    assert_eq!(subs_for(&config, "openai"), vec!["plus"]);
-    assert!(subs_for(&config, "anthropic").is_empty());
-    Ok(())
-}
-
-// Covers: R-INIT-18, R-INIT-19, R-INIT-20
-#[test]
-fn codex_plan_type_mapping_skips_ambiguous_and_unknown_values() -> TestResult {
-    let cases = [
-        ("free", Some("free")),
-        ("go", Some("go")),
-        ("plus", Some("plus")),
-        (" PLUS ", Some("plus")),
-        ("business", Some("business")),
-        ("team", Some("business")),
-        ("prolite", Some("pro_100")),
-        ("pro", None),
-        ("unknown", None),
-        ("", None),
-        ("enterprise", None),
-        ("edu", None),
-    ];
-    for (plan_type, expected) in cases {
-        let home = TempDir::new()?;
-        write_codex_log(
-            home.path(),
-            "2026/12/10/rollout.jsonl",
-            &[codex_line("2026-12-10T10:00:00Z", plan_type)],
-        )?;
-        let config = build_initial_config(home.path());
-        let want: Vec<String> = expected.map(str::to_owned).into_iter().collect();
-        assert_eq!(subs_for(&config, "openai"), want, "plan_type {plan_type:?}");
-        assert!(subs_for(&config, "google").is_empty());
-    }
-    Ok(())
-}
-
-// Covers: R-INIT-19
-#[test]
-fn codex_inference_skips_garbage_and_logs_without_plan_type() -> TestResult {
-    let home = TempDir::new()?;
-    let h = home.path();
-    write_codex_log(
-        h,
-        "2026/12/10/rollout-noise.jsonl",
-        &[
-            "{ not json".to_owned(),
-            r#"{"timestamp":"2026-12-10T10:00:00Z","type":"session_meta","payload":{"id":"cx"}}"#.to_owned(),
-            r#"{"timestamp":"2026-12-10T10:00:01Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#.to_owned(),
-        ],
-    )?;
-    let bad_utf8 = h.join(".codex/sessions/2026/12/10/rollout-binary.jsonl");
-    fs::write(&bad_utf8, [0xff, 0xfe, 0x00, b'\n'])?;
-    assert!(subs_for(&build_initial_config(h), "openai").is_empty());
-
-    write_codex_log(
-        h,
-        "2026/12/09/rollout-ok.jsonl",
-        &[codex_line("2026-12-09T10:00:00Z", "go")],
-    )?;
-    assert_eq!(subs_for(&build_initial_config(h), "openai"), vec!["go"]);
-    Ok(())
-}
-
 // Covers: R-INIT-21
 #[test]
-fn inference_ignores_auth_json_and_writes_no_other_account_values() -> TestResult {
+fn initializer_ignores_auth_json_and_writes_no_other_account_values() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
     write_claude_account(
@@ -537,11 +343,6 @@ fn inference_ignores_auth_json_and_writes_no_other_account_values() -> TestResul
         r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-leak-me","tokens":{"id_token":"x.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIn19.y"}}"#,
     )?;
 
-    let config = build_initial_config(h);
-    assert!(
-        subs_for(&config, "openai").is_empty(),
-        "auth.json must never be read for plan inference"
-    );
     let json = initial_config_json(h);
     for secret in ["leak-me", "Leaky Name", "Leak Org", "sk-"] {
         assert!(!json.contains(secret), "initial config leaked `{secret}`");
@@ -549,6 +350,8 @@ fn inference_ignores_auth_json_and_writes_no_other_account_values() -> TestResul
 
     let source = include_str!("../src/init.rs");
     for forbidden in [
+        ".claude.json",
+        "initial_subscriptions",
         "auth.json",
         "find-generic-password",
         "Keychain",

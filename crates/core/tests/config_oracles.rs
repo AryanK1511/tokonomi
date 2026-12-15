@@ -1,14 +1,11 @@
-use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokonomi_core::model::Tool;
 use tokonomi_integrations::config::{
-    CollectionPolicy, ConfigError, HubConfig, bundled_plan_catalog, default_tokonomi_config_json,
-    parse_tokonomi_config, parse_usd_nanodollars,
+    CollectionPolicy, ConfigError, HubConfig, default_tokonomi_config_json, parse_tokonomi_config,
 };
 
 fn default_config() -> Value {
     json!({
-        "subscriptions": [],
         "hub": {
             "local_collection": true,
             "server": { "url": "http://127.0.0.1:7742" },
@@ -34,140 +31,6 @@ fn with(path: &[&str], value: Value) -> String {
     }
     *slot = value;
     config.to_string()
-}
-
-fn catalog_price(provider: &str, plan: &str) -> Option<u64> {
-    bundled_plan_catalog()
-        .into_iter()
-        .find(|p| p.provider == provider && p.plan == plan)
-        .map(|p| p.monthly_nanodollars)
-}
-
-const USD: u64 = 1_000_000_000;
-
-// Covers: R-CFG-1
-#[test]
-fn bundled_plan_catalog_has_exact_nanodollar_prices() {
-    let expected: &[(&str, &str, u64)] = &[
-        ("anthropic", "free", 0),
-        ("anthropic", "pro", 20 * USD),
-        ("anthropic", "max", 100 * USD),
-        ("anthropic", "ultra", 200 * USD),
-        ("openai", "free", 0),
-        ("openai", "go", 8 * USD),
-        ("openai", "plus", 20 * USD),
-        ("openai", "pro_100", 100 * USD),
-        ("openai", "pro_200", 200 * USD),
-        ("openai", "pro_500", 500 * USD),
-        ("openai", "business", 25 * USD),
-        ("google", "free", 0),
-        ("google", "ai_pro", 19_990_000_000),
-        ("google", "ai_ultra_5x", 99_990_000_000),
-        ("google", "ai_ultra_20x", 199_990_000_000),
-        ("google", "enterprise", 30 * USD),
-    ];
-    let catalog = bundled_plan_catalog();
-    assert_eq!(catalog.len(), expected.len());
-    for (provider, plan, price) in expected {
-        assert_eq!(
-            catalog_price(provider, plan),
-            Some(*price),
-            "{provider}/{plan}"
-        );
-    }
-}
-
-// Covers: R-CFG-2 R-PAY-1
-#[test]
-fn monthly_price_uses_catalog_unless_explicitly_overridden() -> Result<(), ConfigError> {
-    let config = parse_tokonomi_config(&with(
-        &["subscriptions"],
-        json!([
-            {"id":"first","provider":"anthropic","plan":"max"},
-            {"id":"second","provider":"anthropic","plan":"max","price_usd":0},
-            {"id":"other","provider":"mistral","plan":"custom","price_usd":15}
-        ]),
-    ))?;
-    let prices: Vec<_> = config.subscriptions.iter().map(|s| s.price()).collect();
-    assert_eq!(prices, [100 * USD, 0, 15 * USD]);
-    Ok(())
-}
-
-// Covers: R-CFG-4
-#[test]
-fn price_usd_accepts_only_plain_non_negative_decimals() {
-    for (literal, expected) in [
-        ("0", 0),
-        ("20", 20 * USD),
-        ("19.99", 19_990_000_000),
-        ("0.000000001", 1),
-        ("100.5", 100_500_000_000),
-        ("18446744073.709551615", u64::MAX),
-    ] {
-        assert_eq!(parse_usd_nanodollars(literal), Ok(expected), "{literal}");
-    }
-    for literal in [
-        "\"19.99\"",
-        "-5",
-        "1e2",
-        "1E2",
-        "19.9999999999",
-        "18446744074",
-        "18446744073.709551616",
-        "",
-        "abc",
-    ] {
-        assert!(parse_usd_nanodollars(literal).is_err(), "{literal}");
-    }
-
-    let parsed = parse_hub_config(&with(
-        &["subscriptions"],
-        json!([{ "id": "one", "provider": "google", "plan": "ai_pro", "price_usd": 19.99 }]),
-    ));
-    assert_eq!(
-        parsed.map(|c| c.subscriptions[0].price()),
-        Ok(19_990_000_000)
-    );
-    for raw in [r#""19.99""#, "-1", "1e2", "1.0000000001"] {
-        let text = default_config().to_string().replace(
-            r#""subscriptions":[]"#,
-            &format!(r#""subscriptions":[{{"id":"one","provider":"openai","plan":"plus","price_usd":{raw}}}]"#),
-        );
-        assert!(parse_hub_config(&text).is_err(), "{raw}");
-    }
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
-    // Covers: R-CFG-2 R-CFG-4
-    #[test]
-    fn price_usd_round_trips_integer_math(whole in 0u64..1_000_000, frac in 0u64..1_000_000_000) {
-        let literal = format!("{whole}.{frac:09}");
-        prop_assert_eq!(parse_usd_nanodollars(&literal), Ok(whole * USD + frac));
-        let text = format!(r#"{{"subscriptions":[{{"id":"one","provider":"openai","plan":"plus","price_usd":{literal}}}]}}"#);
-        prop_assert_eq!(parse_tokonomi_config(&text).map(|c| c.subscriptions[0].price()), Ok(whole * USD + frac));
-    }
-}
-
-// Covers: R-CFG-5
-#[test]
-fn unknown_or_annual_plan_requires_explicit_price() {
-    for entry in [
-        json!({ "id": "one", "provider": "anthropic", "plan": "pro", "period":"annual" }),
-        json!({ "id": "one", "provider": "anthropic", "plan": "mega" }),
-        json!({ "id": "one", "provider": "mistral", "plan": "pro" }),
-    ] {
-        let err = parse_hub_config(&with(&["subscriptions"], json!([entry.clone()])));
-        let message = err.err().map(|e| e.message).unwrap_or_default();
-        assert!(message.contains("one"), "{entry}: {message}");
-    }
-    assert!(
-        parse_hub_config(&with(
-            &["subscriptions"],
-            json!([{ "id": "one", "provider": "mistral", "plan": "pro", "price_usd": 15 }]),
-        ))
-        .is_ok()
-    );
 }
 
 // Covers: R-CFG-6
@@ -292,7 +155,10 @@ fn default_config_text_parses_to_hub_defaults() -> Result<(), Box<dyn std::error
     assert_eq!(value["hub"], default_config()["hub"]);
     let config = parse_hub_config(&text)?;
     assert_eq!(config.server_url, "http://127.0.0.1:7742");
-    assert!(config.subscriptions.is_empty() && config.machines.is_empty());
+    assert!(config.machines.is_empty());
+    for key in ["usage_mappings", "subscriptions"] {
+        assert!(value.get(key).is_none());
+    }
     Ok(())
 }
 

@@ -110,11 +110,10 @@ The catalog returns `integrations`, each with display metadata, capabilities and
 
 - `R-CAT-5` [golden, negative]: When the web UI sends `PUT /api/v1/integrations/{id}` with `If-Match`, `enabled`, optional `dirs` and optional custom `manifest`, the Hub shall validate the definition and source settings before replacing either on the Local Machine, reject built-in redefinition, enforce the config conflict rules and preserve unrelated settings.
 
-## Monthly subscriptions and spending
+## Usage and charges
 
-- `R-ACCT-1` [golden, negative]: When attributing usage, the **Hub** shall distinguish **Tool**, **Provider**, **Model**, **Billing Method** and **Subscription Attribution** per event, preserve unknowns and apply `R-BILL-5` without deriving a provider from a model name.
-- `R-ACCT-4` [golden, proptest]: When several **Machines** or **Tools** share a **Subscription**, the **Hub** shall count its monthly fee once across the combined usage, applying `include_in_roi` once per subscription ID.
-- `R-ACCT-5` [golden, negative]: When serving `GET /api/v1/billing`, the **Hub** shall return a summary per **Subscription** and an overall summary for `month=YYYY-MM` in the **Reporting Time Zone**, defaulting to the current month. Each summary includes **Effective Cost**, attributed **API-Equivalent Value** and nullable ROI. The response separates reported charges, **Estimated API Spend**, unknown billing and unassigned usage. Invalid months return `400`.
+- `R-ACCT-1` [golden, negative]: When reporting usage, the **Hub** shall distinguish **Tool**, **Provider** and **Model** per event and preserve unknowns without deriving a provider from a model name.
+- `R-ACCT-6` [negative]: The **Hub** shall return `404` for `GET /api/v1/billing` and omit plan detection, subscription information and billing methods from integration and session responses.
 
 ## Shared activity filters
 
@@ -126,8 +125,8 @@ The catalog returns `integrations`, each with display metadata, capabilities and
 
 ## Hub pricing, overview and attribution API (`API`)
 
-- `R-API-11` [golden, lint]: The **Hub** shall initialize its active **Price Catalog** from the **Cached Catalog** or an empty catalog when unavailable, allow replacing it at runtime without restarting, and compute all API-equivalent costs, subscription plan totals, ROI basis points, and percentage shares across HTTP endpoints strictly in integer `u64`/`u128` arithmetic without floating-point operations.
-- `R-API-12` [golden, negative]: When serving `GET /api/v1/overview`, the **Hub** shall return filtered tokens, **API-Equivalent Value** (`cost_nanodollars`), separate actual charges and estimated API spend, unpriced counts and models, auto-review estimates, per-tool and machine summaries and a time series with token and value totals per bucket. The monthly ROI summary follows `R-ACCT-5` independently of activity filters.
+- `R-API-11` [golden, lint]: The **Hub** shall initialize its active **Price Catalog** from the **Cached Catalog** or an empty catalog when unavailable, allow replacing it at runtime without restarting, and compute all API-equivalent costs, **Reported Charges**, and percentage shares across HTTP endpoints strictly in integer `u64`/`u128` arithmetic without floating-point operations.
+- `R-API-12` [golden, negative]: When serving `GET /api/v1/overview`, the **Hub** shall return filtered tokens, **API-Equivalent Value** (`cost_nanodollars`), **Reported Charges** (`actual_spend_nanodollars`) under `R-BILL-1`, unpriced counts and models, auto-review estimates, per-tool and machine summaries and a time series with token and value totals per bucket. The same range and filters shall apply to every total under `R-BILL-9`.
 - `R-API-13` [golden, negative]: When serving `GET /api/v1/attribution`, the **Hub** shall group matching usage by `project` (default), `machine`, `tool`, `model`, `provider`, `subagent` or `day` and return tokens, integer API-equivalent cost, shares in basis points and per-tool contributions. Unknown values remain in the totals. Unknown groupings or query parameters return `400`.
 - `R-DRILL-1` [golden, differential]: When grouping or filtering **Projects**, the **Hub** shall use the normalized Git origin across worktrees and **Machines**, otherwise a path scoped to its **Machine**, otherwise an Unattributed group. Equal display names shall not combine distinct keys.
 

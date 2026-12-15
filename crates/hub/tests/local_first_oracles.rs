@@ -140,7 +140,8 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
       "db_path": "/tmp/custom.sqlite",
       "sources": { "claude_code": { "projects_dirs": ["/tmp/claude"] } },
       "watcher": { "debounce_ms": 450, "rescan_interval_secs": 300, "wake_jump_threshold_secs": 30 },
-      "subscriptions": [],
+      "subscriptions": [{"id":"personal","provider":"anthropic","plan":"pro"}],
+      "usage_mappings": [{"tool":"claude_code","subscription_id":"personal"}],
       "capture": {
         "traces": true,
         "exclude_projects": ["github.com/local/keep-me"],
@@ -177,10 +178,11 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     assert_eq!(got["config"]["capture"]["trace_retention_days"], json!(120));
     assert_eq!(got["config"]["sync"]["traces"], json!(false));
 
-    // Update subscriptions via PUT /api/v1/config and verify Agent-owned fields are preserved.
+    for key in ["subscriptions", "usage_mappings"] {
+        assert!(got["config"].get(key).is_none());
+    }
     let mut updated = got["config"].clone();
-    updated["subscriptions"] =
-        json!([{ "id": "anthropic", "provider": "anthropic", "plan": "max" }]);
+    updated["reporting_time_zone"] = json!("America/Toronto");
     let (status, _, _) = send(
         &state,
         Method::PUT,
@@ -198,7 +200,10 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     assert_eq!(on_disk["db_path"], json!("/tmp/custom.sqlite"));
     assert_eq!(on_disk["capture"]["trace_retention_days"], json!(120));
     assert_eq!(on_disk["sync"]["traces"], json!(false));
-    assert_eq!(on_disk["subscriptions"][0]["plan"], json!("max"));
+    assert_eq!(on_disk["reporting_time_zone"], "America/Toronto");
+    for key in ["subscriptions", "usage_mappings"] {
+        assert!(on_disk.get(key).is_none());
+    }
 
     // Unknown key in PUT must return 400 and leave config unchanged.
     let mut bad = serde_json::from_str::<Value>(&default_tokonomi_config_json())?;
@@ -226,7 +231,7 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     Ok(())
 }
 
-// Covers: R-LFT-8 R-VIEW-7 R-TIME-1 R-PAY-3
+// Covers: R-LFT-8 R-VIEW-7 R-TIME-1 R-CFG-43
 #[tokio::test]
 async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> TestResult {
     let dir = TempDir::new()?;
@@ -253,9 +258,6 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
     // Update every editable section that Settings exposes for full Config <-> UI parity.
     let mut updated = initial["config"].clone();
     updated["reporting_time_zone"] = json!("America/Toronto");
-    updated["subscriptions"] =
-        json!([{"id":"anthropic","provider":"anthropic","plan":"pro","include_in_roi":false}]);
-    updated["usage_mappings"] = json!([{"tool":"claude_code","subscription_id":"anthropic"}]);
     updated["db_path"] = json!("/tmp/reconfigured.sqlite");
     updated["watcher"] = json!({
         "debounce_ms": 600,
@@ -325,14 +327,6 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
         json!("/tmp/reconfigured.sqlite")
     );
     assert_eq!(reloaded["config"]["reporting_time_zone"], "America/Toronto");
-    assert_eq!(
-        reloaded["config"]["subscriptions"][0]["include_in_roi"],
-        false
-    );
-    assert_eq!(
-        reloaded["config"]["usage_mappings"],
-        updated["usage_mappings"]
-    );
     assert_eq!(reloaded["config"]["watcher"]["debounce_ms"], json!(600));
     assert_eq!(
         reloaded["config"]["watcher"]["rescan_interval_secs"],
@@ -361,8 +355,6 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
 
     // Partial PUT omitting Agent-owned fields preserves them.
     let partial = json!({
-        "subscriptions": updated["subscriptions"],
-        "usage_mappings": updated["usage_mappings"],
         "reporting_time_zone": updated["reporting_time_zone"],
         "hub": reloaded["config"]["hub"]
     });

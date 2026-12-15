@@ -52,7 +52,10 @@ describe("reporting windows", () => {
     check("today", "2026-03-09T04:00:00Z", "2026-03-09T14:30:00Z");
     check("yesterday", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z");
     check("this_month", "2026-03-01T05:00:00Z", "2026-03-09T14:30:00Z");
+    check("this_year", "2026-01-01T05:00:00Z", "2026-03-09T14:30:00Z");
     check("previous_month", "2026-02-01T05:00:00Z", "2026-03-01T05:00:00Z");
+    const january = resolve("range=this_year", Date.parse("2027-01-01T03:00:00Z"));
+    expect(january.since_us).toBe(us("2026-01-01T05:00:00Z"));
     const sunday = Date.parse("2026-03-08T23:30:00Z");
     expect(resolve("range=this_week", sunday).since_us).toBe(us("2026-03-02T05:00:00Z"));
     const fall = resolve("range=yesterday", Date.parse("2026-11-02T08:00:00Z"));

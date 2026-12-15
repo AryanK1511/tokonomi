@@ -13,44 +13,20 @@ The service that served a model response, when known. The **Model** name alone d
 _Avoid_: Model developer, billing vendor
 
 **Model**:
-The named model that generated a response, independent of the **Tool**, **Provider** and **Subscription**.
+The named model that generated a response, independent of the **Tool** and **Provider**.
 _Avoid_: Provider, model family
 
-**Billing Method**:
-How a **Usage Event** was paid for, either through a **Subscription** or through API billing. The method is unknown when the available information cannot distinguish the two.
-_Avoid_: Provider, authentication method
-
-**Subscription**:
-One instance of a free or fixed-price plan that covers AI usage across one or more **Tools** and **Machines**.
-_Avoid_: Billing account, payer, account connection
-
-**Subscription Attribution**:
-The link between recorded usage and the **Subscription** that covered it. Usage is unassigned when no single **Subscription** can be identified.
-_Avoid_: Payer assignment, account ownership
-
-**Actual Spend**:
-Charges a **Provider** reports for coding activity, including charges recorded in a **Tool**'s local logs.
-_Avoid_: API cost, estimated cost
-
-**Effective Cost**:
-The monthly price of a **Subscription**, or one twelfth of its annual price.
-_Avoid_: Actual spend, payment amount
+**Reported Charges**:
+The sum of explicit charges recorded by a **Tool** for the selected **Usage Events**. A recorded zero is a known amount. Missing charges contribute no amount.
+_Avoid_: Total spend, estimated cost
 
 **API-Equivalent Value**:
 The estimated price of recorded token usage at the applicable **Rate Cards**, independent of what the user paid.
 _Avoid_: Actual spend, savings
 
-**Estimated API Spend**:
-The **API-Equivalent Value** of usage identified as API-billed for which no actual charge is available.
-_Avoid_: Actual spend, total API-equivalent value
-
 **Reporting Time Zone**:
 The time zone that defines calendar boundaries and displayed timestamps for activity from all **Machines** in a dashboard view. It comes from the browser unless the user selects an override.
 _Avoid_: Machine time, server time
-
-**Subscription ROI**:
-The ratio of a **Subscription**’s **API-Equivalent Value** for a calendar month to its full monthly **Effective Cost**, using usage to date for the current month. Overall ROI divides the combined value of included **Subscriptions** by their combined cost, counting each **Subscription** once.
-_Avoid_: Personal ROI, employer ROI
 
 **Integration**:
 A way for Tokonomi to collect activity from a coding **Tool** on a **Machine**. A built-in **Integration** ships with Tokonomi, and a declarative **Integration** uses user-defined source and field mappings.
@@ -149,20 +125,16 @@ The long-lived, revocable credential an **Agent** uses to authenticate to a remo
 _Avoid_: API key, agent token
 
 **Tokonomi Config**:
-The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, subscriptions, **Capture Policy**, **Sync Policy**, and optional **Hub** server, local collection, and fleet logging overrides, editable by people, AI tools, and the web UI.
+The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, **Capture Policy**, **Sync Policy**, and optional **Hub** server, local collection, and fleet logging overrides, editable by people, AI tools, and the web UI.
 _Avoid_: Hub Config, hub.json, local config, hub.toml
 
 **Initial Config**:
-The **Tokonomi Config** the CLI writes when none exists: the defaults, with an absolute `db_path` and an empty `sources` object that inherits default folders, plus subscriptions inferred from local Claude Code and Codex files.
+The **Tokonomi Config** the CLI writes when none exists: the defaults, with an absolute `db_path` and an empty `sources` object that inherits default folders.
 _Avoid_: Bootstrap config, generated config, seed config
 
 **Revision**:
 The lowercase hex SHA-256 digest of the **Tokonomi Config** file bytes, used as its `ETag`.
 _Avoid_: Version, etag value
-
-**Plan Catalog**:
-The compiled-in collection of provider subscription plans and their monthly prices in integer nanodollars.
-_Avoid_: Plan table, subscription list
 
 **Capture Policy**:
 The local logging rules in **Tokonomi Config** (`capture`) that govern what the **Agent** saves into the local **Tokonomi Store** and **Trace Archive** while offline or unenrolled: traces toggle, **Project** exclusions and an optional trace retention window. Which Tools are captured at all is set per Tool in `sources`.

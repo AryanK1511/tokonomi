@@ -1,13 +1,13 @@
-# Tokonomi Specification — Config: Tokonomi Config, Plans & Policies
+# Tokonomi Specification — Config: Tokonomi Config & Policies
 
-> Scope: the **Tokonomi Config** file (`config.json`) as the single source of settings for the **Agent**, `tokonomi local`, and the **Hub**; creating the **Initial Config** and inferring subscriptions; the tool-keyed `sources` section; the **Plan Catalog** and subscription pricing; and **Capture Policy**, **Sync Policy** and **Collection Policy** resolution and enforcement, including **Project** exclusion.
+> Scope: the **Tokonomi Config** file (`config.json`) as the single source of settings for the **Agent**, `tokonomi local`, and the **Hub**; creating the **Initial Config**; the tool-keyed `sources` section; and **Capture Policy**, **Sync Policy** and **Collection Policy** resolution and enforcement, including **Project** exclusion.
 >
-> Deferred: per-month subscription history from Codex `plan_type`, Antigravity plan detection, a `tokonomi init` command, and DB-backend settings.
+> Deferred: a `tokonomi init` command and DB-backend settings.
 
 ## Crate Boundaries
 
-- `crates/core` owns config validation, the **Plan Catalog**, policy resolution and **Project** exclusions. `crates/integrations` supplies source defaults and plan detection for each **Tool**.
-- **`crates/agent` (`tokonomi-agent`)**: the config initializer (builds the **Initial Config**, reads `~/.claude.json` and Codex session logs, no-clobber file creation), `*` folder expansion in the source resolver, live config reload, and `EventSyncer` **Project** exclusion.
+- `crates/core` owns config validation, policy resolution and **Project** exclusions. `crates/integrations` supplies source defaults for each **Tool**.
+- **`crates/agent` (`tokonomi-agent`)**: the config initializer (builds the **Initial Config**, no-clobber file creation), `*` folder expansion in the source resolver, live config reload, and `EventSyncer` **Project** exclusion.
 - **`crates/cli` (`tokonomi-cli`)**: runs the config initializer before loading config, reports creation and failure on `stderr`, and resolves `config.db_path` for Hub commands.
 - **`crates/hub` (`tokonomi-hub`)**: reads and writes the **Tokonomi Config** over `/api/v1/config`, resolves **Collection Policies**, and creates a default config under the same no-clobber rule.
 
@@ -24,8 +24,6 @@ The default file is `~/.config/tokonomi/config.json`. Omitted `hub.logging.tools
     "rescan_interval_secs": 300,
     "wake_jump_threshold_secs": 30
   },
-  "subscriptions": [],
-  "usage_mappings": [],
   "reporting_time_zone": null,
   "capture": {
     "traces": true,
@@ -70,7 +68,7 @@ Example source overrides with absolute paths under `<home>`
 
 ## Config File Parsing & Reload (`LFT`)
 
-- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `subscriptions`, `usage_mappings`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1`, `R-INIT-3` and `R-INIT-4`; if any unknown key, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, invalid subscription, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
+- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1`, `R-INIT-3` and `R-INIT-4`. If any unknown key, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
 - `R-LFT-7` [golden, negative]: While running, the standalone **Agent** and embedded collector shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each usage or **Trace** pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then each collector shall keep the last valid config active and continue scanning.
 - `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks, accepting valid updates to every section (including `db_path`, `sources`, `watcher`, `capture`, `sync`, and `hub.local_collection`) while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) when omitted and rejecting unknown keys.
 
@@ -96,52 +94,16 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 
 - `R-INIT-7` [golden]: When `tokonomi local`, any `tokonomi agent` subcommand, or `tokonomi hub serve` runs without `--config` and `~/.config/tokonomi/config.json` does not exist, the CLI shall create that file with the **Initial Config** before loading configuration and then load the created file.
 - `R-INIT-8` [negative]: Where `--config <path>` is passed or the command is `tokonomi pricing update`, the CLI shall create no **Tokonomi Config** file.
-- `R-INIT-9` [golden]: The config initializer shall write the defaults above with an absolute `<home>/.local/share/tokonomi/tokonomi.sqlite` path, `sources` set to `{}` to inherit manifest defaults, and inferred **Subscriptions** in `anthropic`, `openai` order under `R-INIT-16` through `R-INIT-20`. The resulting file shall pass `R-LFT-6`.
+- `R-INIT-9` [golden]: The config initializer shall write the defaults above with an absolute `<home>/.local/share/tokonomi/tokonomi.sqlite` path and `sources` set to `{}` to inherit manifest defaults. The resulting file shall pass `R-LFT-6`.
 - `R-INIT-10` [golden, negative]: The config initializer shall create the file by writing a temporary file in the target directory and hard-linking it to the target path; if the target path exists at link time, then the config initializer shall remove its temporary file, leave the existing file byte-for-byte unchanged, and load the existing file.
 - `R-INIT-11` [golden]: When the config initializer creates the file, the CLI shall write exactly one line `tokonomi: created config at <path>` to `stderr` and nothing to `stdout`; where the file already exists, the CLI shall write no such line.
 - `R-INIT-12` [negative]: If `tokonomi local` or a `tokonomi agent` subcommand cannot create the config directory or file, then the CLI shall write one line naming the path and the OS error to `stderr`, continue with the **Initial Config** held in memory, and leave its exit status unaffected by the failure.
 - `R-INIT-13` [negative]: If `tokonomi hub serve` cannot create the config directory or file, then the CLI shall exit with a non-zero status and write the path and the OS error to `stderr`.
 - `R-INIT-14` [golden]: If the **Tokonomi Config** file is deleted while the **Agent** is running, then the **Agent** shall keep the last valid config active and shall not recreate the file.
 - `R-INIT-15` [golden]: When `tokonomi hub serve` runs without `--db`, the CLI shall open `config.db_path` where set, otherwise `~/.local/share/tokonomi/tokonomi.sqlite`.
+- `R-INIT-21` [negative, lint]: The config initializer shall read no macOS Keychain item, `<home>/.codex/auth.json`, `<home>/.claude.json` or session logs and shall send no network request.
 
-## Subscription Inference (`INIT`)
-
-- `R-INIT-16` [golden]: When building the **Initial Config**, the config initializer shall read `oauthAccount.organizationType` and `oauthAccount.organizationRateLimitTier` from `<home>/.claude.json`, trim and lowercase both, and add `{ "id": "anthropic", "provider": "anthropic", "plan": "pro" }` for `claude_pro`, `{ "id": "anthropic", "provider": "anthropic", "plan": "max" }` for `claude_max` with a tier matching `(?:^|_)max_5x$`, and `{ "id": "anthropic", "provider": "anthropic", "plan": "ultra" }` for `claude_max` with a tier matching `(?:^|_)max_20x$`.
-- `R-INIT-17` [golden, negative]: If `<home>/.claude.json` is missing, unreadable, or invalid JSON, lacks `oauthAccount`, or holds an `organizationType` other than `claude_pro` or `claude_max`, or `claude_max` with a tier matching neither `max_5x` nor `max_20x`, then the config initializer shall add no `anthropic` subscription and continue without error.
-- `R-INIT-18` [golden]: When building the **Initial Config**, the config initializer shall take `payload.rate_limits.plan_type` from the `payload.type = "token_count"` line with the greatest parsed top-level `timestamp` across every `*.jsonl` file under `<home>/.codex/sessions`, independent of file modification time and path order, trim and lowercase it, and add a **Subscription** with `id` and `provider` both set to `openai` and with plan `free`, `go`, or `plus` for the same value, `business` for `business` or `team`, and `pro_100` for `prolite`.
-- `R-INIT-19` [golden, negative]: If no Codex `token_count` line carries a `plan_type`, or the selected value is `pro`, `unknown`, empty, or absent from `R-INIT-18`, then the config initializer shall add no `openai` subscription; the config initializer shall skip unreadable files and unparseable lines without error.
-- `R-INIT-20` [golden]: The config initializer shall add no `google` subscription.
-- `R-INIT-21` [negative, lint]: The config initializer shall read no macOS Keychain item and no `<home>/.codex/auth.json`, send no network request, and write no value from `<home>/.claude.json` or Codex session logs other than the inferred `provider` and `plan` to the config file, `stdout`, or `stderr`.
-
-## Plan Catalog & Subscription Pricing (`CFG`)
-
-- `R-CFG-1` [golden]: The **Plan Catalog** shall ship compiled into `tokonomi-core` with these monthly prices in integer nanodollars: `anthropic` (`free` 0, `pro` 20_000_000_000, `max` 100_000_000_000, `ultra` 200_000_000_000), `openai` (`free` 0, `go` 8_000_000_000, `plus` 20_000_000_000, `pro_100` 100_000_000_000, `pro_200` 200_000_000_000, `pro_500` 500_000_000_000, `business` 25_000_000_000), and `google` (`free` 0, `ai_pro` 19_990_000_000, `ai_ultra_5x` 99_990_000_000, `ai_ultra_20x` 199_990_000_000, `enterprise` 30_000_000_000).
-- `R-CFG-2` [golden, proptest]: When resolving a **Subscription** price, the pricing engine shall use its explicit `price_usd` when present, including zero, and otherwise use the monthly **Plan Catalog** price for its provider and plan.
-- `R-CFG-4` [golden, proptest, negative]: When parsing `price_usd`, the config parser shall accept only a non-negative JSON number without an exponent and with at most nine fractional digits, convert it using integer arithmetic and reject values exceeding `u64` nanodollars.
-- `R-CFG-5` [negative]: If `price_usd` is missing for an annual plan or a plan absent from the **Plan Catalog**, then the parser shall reject the file with an error naming the **Subscription**.
-- `R-CFG-41` [golden]: When `tokonomi local` computes **Subscription ROI**, the CLI shall use the local `subscriptions` and `usage_mappings` with the same pricing rules as the **Hub**.
-
-## Subscriptions and attribution
-
-A configuration with an annual plan and a separate API-funded source can use the following entries. Prices cover the entire stated period in USD.
-
-```json
-{
-  "subscriptions": [
-    { "id": "work", "provider": "anthropic", "plan": "custom", "period": "annual", "price_usd": 1200, "include_in_roi": false }
-  ],
-  "usage_mappings": [
-    { "tool": "claude_code", "subscription_id": "work" },
-    { "tool": "opencode", "provider": "anthropic", "api": true }
-  ]
-}
-```
-
-- `R-PAY-1` [golden, negative]: The config parser shall accept one `subscriptions` array of entries with unique `id` following the **Integration** ID grammar, nonblank `provider` and `plan`, optional `period` (`monthly` by default or `annual`), optional `price_usd` and optional boolean `include_in_roi`. It shall reject duplicate IDs, invalid fields, payer labels and a separate `billing` object.
-- `R-PAY-2` [golden]: When reporting across **Machines**, the **Hub** shall apply its own **Subscriptions** and mappings to the combined usage and leave each **Machine**’s local settings unchanged.
-- `R-PAY-3` [golden, negative]: When a **Subscription** is created, inferred or loaded without `include_in_roi`, the **Hub** and CLI shall treat it as `true` and preserve an explicit `false` across edits, saves and reloads.
-- `R-PAY-4` [golden, negative]: The parser shall accept a mapping with one or more nonblank selectors (`tool`, `provider`, `machine_id`) and exactly one target (`api: true` or an existing `subscription_id`). It shall reject empty selectors, missing or conflicting targets and dangling references.
-- `R-PAY-5` [differential, negative]: When evaluating mappings, the **Hub** and CLI shall require equality on every specified selector and use the matching rule with the most selectors. If equally specific matches disagree, then they shall leave the assignment unresolved regardless of array order.
+- `R-CFG-43` [golden, negative]: When loading an existing **Tokonomi Config**, the parser shall ignore the retired top-level keys `subscriptions` and `usage_mappings`. The **Agent** and **Hub** shall omit both keys from config responses and newly written files. All other unknown keys remain subject to `R-CFG-9`.
 
 ## Reporting time zone
 

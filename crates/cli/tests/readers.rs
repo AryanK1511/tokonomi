@@ -201,9 +201,9 @@ fn warp_counts_only_individual_generation_metadata() -> TestResult {
     Ok(())
 }
 
-// Covers: R-INT-8 R-BILL-1 R-BILL-5 INV-2
+// Covers: R-INT-8 R-BILL-1 INV-2
 #[test]
-fn opencode_switches_provider_and_model_per_response_without_guessing_billing() -> TestResult {
+fn opencode_switches_provider_and_model_per_response_without_inventing_charges() -> TestResult {
     use tokonomi_core::model::{Tool, compute_event_id};
     let home = tempfile::tempdir()?;
     let dir = home.path().join(".local/share/opencode/storage/message/s");
@@ -245,7 +245,6 @@ fn opencode_switches_provider_and_model_per_response_without_guessing_billing() 
             .ok_or("response identity")?;
         assert_eq!(event.provider.as_deref(), provider);
         assert_eq!(event.model, model);
-        assert_eq!(event.billing_method, None);
         assert_eq!(event.actual_spend_nanodollars, None);
     }
     Ok(())

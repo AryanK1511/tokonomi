@@ -42,18 +42,17 @@ describe("Activity and tools", () => {
   });
 
   // Covers: R-STYLE-3 R-VIEW-5
-  it("preserves exact large amounts, tiny charges and absent estimates on Overview", async () => {
+  it("preserves exact large amounts, tiny reported charges on Overview", async () => {
     const summary = hub.getOverview();
     summary.unpriced_events = 0;
     summary.cost_nanodollars = 10_000_000_004_999_999n;
     summary.actual_spend_nanodollars = "1";
-    summary.estimated_api_spend_nanodollars = null;
     const overview = vi.spyOn(hub, "getOverview").mockReturnValue(summary);
     try {
       renderAppAt("/");
       expect(await screen.findByText("$10,000,000.00")).toBeVisible();
       expect(screen.getByText("$0.000000001")).toBeVisible();
-      expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0);
+      expect(screen.queryByText("Unavailable")).toBeNull();
     } finally {
       overview.mockRestore();
     }
@@ -63,7 +62,7 @@ describe("Activity and tools", () => {
   it("searches the tool catalog and sends repeated selections across reports", async () => {
     const user = userEvent.setup();
     renderAppAt("/");
-    await screen.findByRole("heading", { name: "Subscription ROI" });
+    await screen.findByRole("heading", { name: "Usage over time" });
     await user.click(button(/Filter tools/));
     const search = screen.getByRole("textbox", { name: "Search tools" });
     await user.type(search, "studio");

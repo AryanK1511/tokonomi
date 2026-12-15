@@ -1173,9 +1173,9 @@ async fn server_shuts_down_cleanly_on_shutdown_signal() -> TestResult {
     Ok(())
 }
 
-// Covers: R-API-12 R-BILL-3 R-BILL-8
+// Covers: R-API-12 R-BILL-9 R-BILL-1
 #[tokio::test]
-async fn overview_keeps_monthly_roi_independent_of_filtered_activity() -> TestResult {
+async fn overview_filters_usage_and_charges_together_ignoring_old_settings() -> TestResult {
     let hub = ApiHarness::new(Some(json!({
         "subscriptions": [{"id":"shared","provider":"openai","plan":"plus"}],
         "usage_mappings": [{"tool":"codex","subscription_id":"shared"}]
@@ -1183,7 +1183,7 @@ async fn overview_keeps_monthly_roi_independent_of_filtered_activity() -> TestRe
     hub.state
         .set_price_catalog(fixed_catalog("m", 10_000_000, 0));
     let (_, secret) = hub.enroll_with_meta("box", None, None, None).await?;
-    let events = json!([
+    let mut events = json!([
         event_json(
             Tool::Codex,
             "a",
@@ -1221,6 +1221,7 @@ async fn overview_keeps_monthly_roi_independent_of_filtered_activity() -> TestRe
             false
         )?
     ]);
+    events[1]["actual_spend_nanodollars"] = json!(27);
     assert_eq!(hub.ingest(&secret, events).await?.0, StatusCode::OK);
     for (range, cost) in [("24h", 20_000_000_000u64), ("30d", 70_000_000_000)] {
         let (status, _, ov) = hub
@@ -1228,25 +1229,41 @@ async fn overview_keeps_monthly_roi_independent_of_filtered_activity() -> TestRe
             .await?;
         assert_eq!(status, StatusCode::OK, "{ov}");
         assert_eq!(ov["cost_nanodollars"], cost);
-        assert_eq!(ov["overall_roi_bps"], 15_000);
+        let expected = if range == "24h" {
+            Value::Null
+        } else {
+            json!("27")
+        };
+        assert_eq!(ov["actual_spend_nanodollars"], expected);
+        for key in [
+            "overall_roi_bps",
+            "total_plan_price_nanodollars",
+            "estimated_api_spend_nanodollars",
+            "unknown_billing_tokens",
+            "unassigned_tokens",
+            "unpriced_api_events",
+            "is_current_month",
+        ] {
+            assert!(ov.get(key).is_none(), "{key} in {ov}");
+        }
         let tools = ov["by_tool"].as_array().ok_or("by_tool")?;
         assert!(tools.iter().any(|row| row["tool"] == "codex"));
         for row in tools {
-            assert!(row["plan_price_nanodollars"].is_null());
-            assert!(row["roi_bps"].is_null());
+            assert!(row.get("plan_price_nanodollars").is_none());
+            assert!(row.get("roi_bps").is_none());
         }
     }
     Ok(())
 }
 
-// Covers: R-API-12 R-BILL-7
+// Covers: R-API-12 R-BILL-1
 #[tokio::test]
-async fn overview_without_subscriptions_has_no_roi() -> TestResult {
+async fn empty_overview_has_no_reported_charges() -> TestResult {
     let bare = ApiHarness::new(None)?;
     let (status, _, ov) = bare.json_req("GET", "/api/v1/overview", &[], None).await?;
     assert_eq!(status, StatusCode::OK, "{ov}");
-    assert_eq!(ov["total_plan_price_nanodollars"], Value::Null);
-    assert_eq!(ov.get("overall_roi_bps"), Some(&Value::Null));
+    assert!(ov["actual_spend_nanodollars"].is_null());
+    assert_eq!(ov["cost_nanodollars"], 0);
     assert_eq!(
         ov["generated_at"],
         json!(Timestamp::from_microsecond(T0)?.to_string())

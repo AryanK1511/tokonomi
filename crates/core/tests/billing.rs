@@ -1,23 +1,5 @@
-use proptest::prelude::*;
 use serde_json::json;
-use tokonomi_core::billing::monthly_share;
 use tokonomi_integrations::config::parse_tokonomi_config;
-
-proptest! {
-    // Covers: R-BILL-2 R-BILL-4 INV-4
-    #[test]
-    fn annual_allocation_matches_calendar_remainder_distribution(price in any::<u64>()) {
-        let mut total = 0u128;
-        for i in 0..12 {
-            let expected = price / 12 + u64::from(u64::from(i) < price % 12);
-            prop_assert_eq!(monthly_share(price, 12, i), Some(expected));
-            total += u128::from(expected);
-        }
-        prop_assert_eq!(total, u128::from(price));
-        prop_assert_eq!(monthly_share(price, 12, 12), None);
-        prop_assert_eq!(monthly_share(price, 1, 0), Some(price));
-    }
-}
 
 // Covers: R-MAN-4 R-LFT-6
 #[test]
@@ -34,62 +16,21 @@ fn rejects_invalid_aliases_and_rates() {
     }
 }
 
-// Covers: R-PAY-1 R-LFT-6
+// Covers: R-CFG-43 R-LFT-6 R-CFG-9
 #[test]
-fn subscriptions_require_unique_ids_and_reject_obsolete_billing_fields() {
-    let plan = json!({"id":"one","provider":"openai","plan":"plus"});
-    for invalid in [
-        json!({"billing":{}}),
-        json!({"subscriptions":[plan,plan]}),
-        json!({"subscriptions":[{"provider":"openai","plan":"plus"}]}),
-    ] {
-        assert!(
-            parse_tokonomi_config(&invalid.to_string()).is_err(),
-            "{invalid}"
-        );
-    }
-    for (key, value) in [
-        ("id", json!("bad id")),
-        ("provider", json!(" ")),
-        ("plan", json!("")),
-        ("period", json!("quarterly")),
-        ("include_in_roi", json!("false")),
-        ("payer", json!("personal")),
-        ("custom_monthly_usd", json!(20)),
-    ] {
-        let mut invalid = plan.clone();
-        invalid[key] = value;
-        assert!(
-            parse_tokonomi_config(&json!({"subscriptions":[invalid]}).to_string()).is_err(),
-            "{invalid}"
-        );
-    }
-}
-
-// Covers: R-PAY-4
-#[test]
-fn mappings_require_selectors_and_one_existing_target() {
-    let parse = |rule| {
-        parse_tokonomi_config(
-            &json!({
-                "subscriptions":[{"id":"one","provider":"openai","plan":"plus"}],
-                "usage_mappings":[rule]
-            })
-            .to_string(),
-        )
-    };
-    for rule in [
-        json!({"api":true}),
-        json!({"tool":"codex"}),
-        json!({"provider":" ","api":true}),
-        json!({"tool":"codex","api":false}),
-        json!({"tool":"codex","subscription_id":"missing"}),
-        json!({"tool":"codex","subscription_id":"one","api":true}),
-    ] {
-        assert!(parse(rule.clone()).is_err(), "{rule}");
-    }
-    assert!(parse(json!({"tool":"codex","provider":"openai","subscription_id":"one"})).is_ok());
-    assert!(parse(json!({"machine_id":"m_test","api":true})).is_ok());
+fn retired_config_keys_have_no_effect_and_other_unknown_keys_still_fail()
+-> Result<(), Box<dyn std::error::Error>> {
+    let plain = json!({"reporting_time_zone":"America/Toronto"});
+    let mut legacy = plain.clone();
+    legacy["subscriptions"] = json!([{"id":"old","provider":"unknown","plan":"retired"}]);
+    legacy["usage_mappings"] = json!([{"tool":"codex","subscription_id":"missing"}]);
+    assert_eq!(
+        parse_tokonomi_config(&legacy.to_string())?,
+        parse_tokonomi_config(&plain.to_string())?
+    );
+    legacy["unexpected"] = json!(true);
+    assert!(parse_tokonomi_config(&legacy.to_string()).is_err());
+    Ok(())
 }
 
 // Covers: INV-4

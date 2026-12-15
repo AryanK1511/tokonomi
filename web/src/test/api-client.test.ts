@@ -87,11 +87,10 @@ describe("hub API HTTP contract", () => {
     expect(point.total_nanodollars).toBe(18_446_744_073_709_551_615n);
   });
 
-  // Covers: R-VIEW-7 R-VIEW-18 R-STYLE-3
+  // Covers: R-VIEW-7 R-STYLE-3
   it("preserves exact prices and large counts through editing and a stale save", async () => {
     const payload = `{
       "config": {
-        "subscriptions":[{"id":"one","provider":"openai","plan":"plus","price_usd":0.000000001}],
         "watcher":{"debounce_ms":9007199254740993},
         "pricing_overrides":{"m":{"base":{"input_micro_per_mtok":18446744073709551615,
           "output_micro_per_mtok":0,"thinking_micro_per_mtok":0,"cache_read_micro_per_mtok":0,
@@ -107,18 +106,16 @@ describe("hub API HTTP contract", () => {
       .mockResolvedValueOnce(new Response('{"revision":"saved"}'));
     globalThis.fetch = fetchMock;
     const { config, etag } = await getConfig();
-    expect(config.subscriptions[0].price_usd).toBe("0.000000001");
     expect(config.watcher?.debounce_ms).toBe(9007199254740993n);
     const draft = structuredClone(config);
-    draft.subscriptions[0].price_usd = "18446744073.709551615";
+    draft.reporting_time_zone = "America/Toronto";
     await expect(saveConfig(draft, etag)).rejects.toMatchObject({
       latest: {
         revision: "next",
-        raw_json: expect.stringContaining('"price_usd": 0.000000001'),
+        raw_json: expect.stringContaining('"input_micro_per_mtok": 18446744073709551615'),
       },
     });
     const saved = await saveConfig(draft, '"next"');
-    expect(saved.raw_json).toContain('"price_usd": 18446744073.709551615');
     expect(saved.raw_json).toContain('"input_micro_per_mtok": 18446744073709551615');
     expect(saved.raw_json).toContain('"debounce_ms": 9007199254740993');
     expect(saved.raw_json).toContain('"__proto__": "m"');
@@ -126,22 +123,8 @@ describe("hub API HTTP contract", () => {
     expect(fetchMock.mock.calls[2][1].body).toBe(saved.raw_json);
   });
 
-  it.each(['"25"', "-1", "1e-9", "0.0000000001", "18446744073.709551616"])(
-    "does not coerce an invalid raw monthly price %s into a valid override",
-    (price) => {
-      const text = `{"subscriptions":[{"id":"one","provider":"openai","plan":"plus","price_usd":${price}}]}`;
-      expect(() => parseConfigJson(text)).toThrow(/non-negative USD/);
-    },
-  );
-
-  // Covers: R-VIEW-7 R-PAY-4
+  // Covers: R-VIEW-7
   it.each([
-    { usage_mappings: [null] },
-    { usage_mappings: [{ tool: {}, api: true }] },
-    { usage_mappings: [{ provider: "", api: true }] },
-    { usage_mappings: [{ tool: "codex", subscription_id: {} }] },
-    { usage_mappings: [{ provider: "openai", subscription_id: "missing" }] },
-    { usage_mappings: [{ api: true }] },
     { hub: { logging: { tools: {} } } },
     { hub: { machines: { remote: null } } },
     { hub: { machines: { remote: { hostname: {} } } } },

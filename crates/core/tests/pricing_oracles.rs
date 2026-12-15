@@ -6,8 +6,8 @@ use proptest::prelude::*;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::pricing::{
     CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, RateCard, TierMode,
-    compute_roi_bps, format_usd_from_nanodollars, lookup_rate_card, merge_source_catalogs,
-    parse_litellm_catalog, parse_models_dev_catalog, price_events, price_tokens,
+    format_usd_from_nanodollars, lookup_rate_card, merge_source_catalogs, parse_litellm_catalog,
+    parse_models_dev_catalog, price_events, price_tokens,
 };
 
 fn ts(secs: i64) -> Timestamp {
@@ -223,20 +223,6 @@ fn unpriced_models_are_reported_without_failing_query() {
     assert_eq!(report.unpriced_events, 2);
     assert!(report.unpriced_models.contains("gpt-6.2-sol"));
     assert_eq!(report.cost_by_tool.get(&Tool::Codex), Some(&0));
-}
-
-// Covers: R-PR-4
-proptest! {
-    #[test]
-    fn roi_bps_integer_calculation_and_zero_plan_none(
-        cost in 0u64..1_000_000_000_000,
-        plan in 1u64..1_000_000_000_000,
-    ) {
-        prop_assert_eq!(compute_roi_bps(cost, 0), None);
-        let expected = u64::try_from((u128::from(cost) * 10_000) / u128::from(plan))
-            .unwrap_or(u64::MAX);
-        prop_assert_eq!(compute_roi_bps(cost, plan), Some(expected));
-    }
 }
 
 // Covers: R-PR-5

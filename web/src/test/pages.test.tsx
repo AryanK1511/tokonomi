@@ -72,35 +72,45 @@ it("uses the local brand typefaces, saves the selected theme and preserves filte
   expect(document.documentElement).not.toHaveClass("dark");
 });
 
-// Covers: R-VIEW-5 R-VIEW-6 R-VIEW-8 R-STYLE-3
-it("distinguishes spend, subscription fees, unpriced models and excluded plans as the ROI month changes", async () => {
+// Covers: R-VIEW-5 R-VIEW-8 R-STYLE-3
+it("shows model-rate value and available charges without subscription accounting", async () => {
   const user = userEvent.setup();
-  hub.config.subscriptions[1].include_in_roi = false;
   renderAppAt("/");
   expect(await screen.findByRole("heading", { name: "Usage over time" })).toBeVisible();
-  expect(await screen.findByRole("heading", { name: "Subscription ROI" })).toBeVisible();
-  for (const name of [
-    "Actual spend",
-    "Estimated API spend",
-    "API-equivalent value",
-    "Effective cost",
-    "Excluded",
-    "Month to date",
-  ]) {
-    expect((await screen.findAllByText(name))[0]).toBeVisible();
-  }
+  expect(await screen.findByText("API-equivalent value", { selector: "dt" })).toBeVisible();
+  expect(screen.getByText("Reported charges")).toBeVisible();
+  expect(screen.getByText("$9.87")).toBeVisible();
+  expect(screen.queryByText(/unknown billing|unassigned tokens|subscription ROI|estimated API spend|effective cost/i)).toBeNull();
+  expect(calls("billing")).toHaveLength(0);
   expect(screen.getByText(/claude-experimental-preview-202612/)).toBeVisible();
   expect(screen.getByText(/12 codex-auto-review/i)).toBeVisible();
-  expect(screen.getByText(/unknown billing/i)).toHaveTextContent(/unassigned/i);
   expect(screen.getByTestId("sse-indicator")).toBeVisible();
   const activityCalls = calls("overview").length;
-  await user.click(button("Previous month"));
-  expect(await screen.findByText("Completed month")).toBeVisible();
-  const month = calls("billing").at(-1)?.get("month");
-  expect(month).toMatch(/^\d{4}-\d{2}$/);
-  expect(calls("overview")).toHaveLength(activityCalls);
   await user.selectOptions(screen.getByRole("combobox", { name: /interval/i }), "hour");
-  expect(calls("billing").at(-1)?.get("month")).toBe(month);
+  await waitFor(() => expect(calls("overview").length).toBeGreaterThan(activityCalls));
+  expect(calls("billing")).toHaveLength(0);
+});
+
+// Covers: R-BILL-1 R-VIEW-5
+it.each([null, "0"])("distinguishes missing charges from a recorded zero (%s)", async (amount) => {
+  const report = hub.getOverview();
+  const overview = vi.spyOn(hub, "getOverview").mockReturnValue({
+    ...report,
+    actual_spend_nanodollars: amount,
+  });
+  try {
+    renderAppAt("/");
+    await screen.findByText("Tokens", { selector: "dt" });
+    if (amount === null) {
+      expect(screen.queryByText("Reported charges")).toBeNull();
+      expect(screen.queryByText("Unavailable")).toBeNull();
+    } else {
+      expect(screen.getByText("Reported charges")).toBeVisible();
+      expect(screen.getByText("$0.00")).toBeVisible();
+    }
+  } finally {
+    overview.mockRestore();
+  }
 });
 
 // Covers: R-VIEW-2 R-VIEW-8 R-VIEW-9 R-VIEW-10 R-NAV-3 R-DRILL-3
@@ -231,13 +241,7 @@ it("discloses the scope of a project deletion and leaves transcripts intact on c
   expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 });
 
-it("shows initial file progress separately from overlapping billing counts, then stops polling", async () => {
-  const report = hub.getOverview();
-  vi.spyOn(hub, "getOverview").mockReturnValue({
-    ...report,
-    unknown_billing_tokens: 24845033,
-    unassigned_tokens: 24845033,
-  });
+it("shows initial file progress and stops polling on completion", async () => {
   const scan = vi.spyOn(hub, "getInitialScan").mockReturnValue({
     status: "scanning", total_files: 80, checked_files: 20, imported_events: 1200, skipped_files: 0,
   });
@@ -247,7 +251,6 @@ it("shows initial file progress separately from overlapping billing counts, then
   expect(bar).toHaveAttribute("value", "20");
   expect(screen.getByText("25%")).toBeVisible();
   expect(screen.getByText(/20 of 80 files checked/)).toHaveTextContent("1,200 new usage events imported");
-  expect(await screen.findByText(/unknown billing/)).toHaveTextContent(/^24,845,033 unassigned tokens with unknown billing$/);
   scan.mockReturnValue({
     status: "complete", total_files: 80, checked_files: 80, imported_events: 2810, skipped_files: 0,
   });

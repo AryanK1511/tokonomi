@@ -884,17 +884,13 @@ fn trace_archive_uses_recorded_session_ids_even_when_filenames_differ() -> TestR
 // Covers: R-SYNC-1 R-SYNC-2 R-SYNC-3 R-LFT-9 R-LFT-15
 #[test]
 fn offline_history_retries_preserve_each_response_and_exclude_local_context() -> TestResult {
-    use tokonomi_core::model::BillingMethod;
     let dir = TempDir::new()?;
     let path = dir.path().join("db");
     let mut first = make_event(Tool::Codex, "s", "1", None)?;
     first.provider = Some("openai".into());
     first.model = "gpt-5".into();
-    first.billing_method = Some(BillingMethod::Subscription);
-    first.plan = Some("plus".into());
     let mut second = make_event(Tool::Codex, "s", "2", None)?;
     second.provider = Some("openrouter".into());
-    second.billing_method = Some(BillingMethod::Api);
     second.actual_spend_nanodollars = Some(0);
     let mut expected = [first, second];
     expected.sort_by(|a, b| a.event_id.cmp(&b.event_id));
@@ -955,6 +951,11 @@ fn offline_history_retries_preserve_each_response_and_exclude_local_context() ->
         .collect();
     assert_eq!(ingests.len(), 2);
     assert_eq!(ingests[0].body, ingests[1].body);
+    let wire: Value = serde_json::from_slice(&ingests[0].body)?;
+    for event in wire["events"].as_array().ok_or("events")? {
+        assert!(event.get("billing_method").is_none());
+        assert!(event.get("plan").is_none());
+    }
     assert_eq!(
         serde_json::from_slice::<Value>(&ingests[0].body)?,
         serde_json::json!({"events":expected})

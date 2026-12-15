@@ -39,6 +39,7 @@ describe("activity time picker", () => {
       "Yesterday",
       "This week",
       "This month",
+      "This year",
       "Previous month",
       "All time",
     ]) {

@@ -199,16 +199,13 @@ fn trace_cursor_rotates_source_hash_on_first_sight_truncation_or_replacement() {
 
 // Covers: R-STOR-7 R-STOR-26 R-STOR-38
 #[test]
-fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() -> TestResult {
-    use tokonomi_core::model::BillingMethod;
+fn local_and_remote_replay_preserve_explicit_charges_and_requeue_only_changes() -> TestResult {
     let mut store = TokonomiStore::open_in_memory()?;
     let local_id = store.local_machine_id()?;
     store.create_remote_machine("remote", "build", &[2; 32], 100)?;
     let blank = make_event("paid", 12)?;
     let paid = UsageEvent {
         provider: Some("anthropic".into()),
-        billing_method: Some(BillingMethod::Api),
-        plan: Some("pro".into()),
         actual_spend_nanodollars: Some(u64::MAX),
         response_hash: Some("hash".into()),
         ..blank.clone()
@@ -216,8 +213,6 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
     let free = UsageEvent {
         timestamp: Timestamp::from_second(blank.timestamp.as_second() + 1)?,
         actual_spend_nanodollars: Some(0),
-        billing_method: Some(BillingMethod::Subscription),
-        plan: Some("team".into()),
         ..paid.clone()
     };
     let cursor = SourceCursor::default();
@@ -278,20 +273,16 @@ fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() 
 
 // Covers: R-STOR-26 R-STOR-38
 #[test]
-fn sparse_billing_replay_uses_independent_field_times_across_restart_and_sync() -> TestResult {
-    use tokonomi_core::model::{BillingMethod, merge_events};
+fn sparse_charge_replay_uses_independent_field_times_across_restart_and_sync() -> TestResult {
+    use tokonomi_core::model::merge_events;
     use tokonomi_store::hub::HubStore;
 
     let mut original = make_event("sparse", 10)?;
     original.provider = Some("anthropic".into());
-    original.plan = Some("pro".into());
-    original.billing_method = Some(BillingMethod::Subscription);
     original.actual_spend_nanodollars = Some(10);
     let correction = UsageEvent {
         timestamp: Timestamp::from_second(original.timestamp.as_second() + 1)?,
         provider: Some("openai".into()),
-        plan: Some("team".into()),
-        billing_method: Some(BillingMethod::Api),
         actual_spend_nanodollars: Some(20),
         ..original.clone()
     };
@@ -303,9 +294,7 @@ fn sparse_billing_replay_uses_independent_field_times_across_restart_and_sync() 
         assert_eq!(event.timestamp, sparse.timestamp);
         assert_eq!(event.tokens.input_tokens, 10);
         assert_eq!(event.actual_spend_nanodollars, Some(20));
-        assert_eq!(event.billing_method, Some(BillingMethod::Api));
         assert_eq!(event.provider.as_deref(), Some("openai"));
-        assert_eq!(event.plan.as_deref(), Some("team"));
     };
     let events = [&original, &correction, &sparse];
     for [a, b, c] in [
@@ -347,7 +336,5 @@ fn sparse_billing_replay_uses_independent_field_times_across_restart_and_sync() 
     let mixed = merge_events(&merge_events(&original, &partial), &correction);
     assert_eq!(mixed.provider.as_deref(), Some("custom"));
     assert_eq!(mixed.actual_spend_nanodollars, Some(0));
-    assert_eq!(mixed.plan.as_deref(), Some("team"));
-    assert_eq!(mixed.billing_method, Some(BillingMethod::Api));
     Ok(())
 }

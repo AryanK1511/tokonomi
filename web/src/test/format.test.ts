@@ -1,17 +1,14 @@
-import { hubFixture } from "./hub-fixture";
 import { describe, expect, it } from "vitest";
 import {
   formatApiValue,
   formatDuration,
   formatPercentFromBps,
-  formatRoi,
   formatTokens,
   formatUsdFromNanodollars,
   NANODOLLARS_PER_USD,
   shortProjectName,
   sumTokens,
 } from "@/lib/format";
-import { plansForProvider } from "@/lib/plans";
 
 describe("format helpers", () => {
   it("formats exact nanodollar values into USD strings", () => {
@@ -31,18 +28,11 @@ describe("format helpers", () => {
     expect(formatApiValue(0, 0, 3)).toBe("$0.00");
   });
 
-  it("formats basis point ROI and handles null unconfigured plans", () => {
-    expect(formatRoi(null)).toBe("—");
-    expect(formatRoi(10_000)).toBe("1.00×");
-    expect(formatRoi(25_714)).toBe("2.57×");
+  it("formats percentage shares from basis points", () => {
     expect(formatPercentFromBps(8245)).toBe("82.5%");
   });
 
-  it("rounds displayed ROI ties to even without converting the basis points to a double", () => {
-    for (const bps of [35_250n, 35_250]) expect(formatRoi(bps)).toBe("3.52×");
-    for (const bps of [35_350n, 35_350]) expect(formatRoi(bps)).toBe("3.54×");
-    expect(formatRoi(35_251)).toBe("3.53×");
-    expect(formatRoi(18_446_744_073_709_551_615n)).toBe("1844674407370955.16×");
+  it("sums token counts beyond the safe integer range", () => {
     expect(
       sumTokens({
         input_tokens: 9_007_199_254_740_991,
@@ -77,24 +67,5 @@ describe("format helpers", () => {
         cache_write_1h_tokens: 60,
       }),
     ).toBe(210);
-  });
-});
-
-describe("bundled plan catalog", () => {
-  // Covers: R-VIEW-18 R-STYLE-3
-  it("uses the Hub catalog for each provider and retains exact price strings", () => {
-    const { plans } = hubFixture.getIntegrations();
-    const price = (provider: string, id: string) =>
-      plansForProvider(plans, provider).find((plan) => plan.id === id)?.monthlyUsd;
-    expect(plansForProvider(plans, "anthropic")).toHaveLength(4);
-    expect(price("anthropic", "ultra")).toBe("200");
-    expect(price("openai", "plus")).toBe("20");
-    expect(price("google", "ai_ultra_20x")).toBe("199.99");
-    expect(price("anthropic", "free")).toBe("0");
-    expect(price("anthropic", "missing")).toBeUndefined();
-    expect(
-      plansForProvider([{ provider: "m", plan: "tiny", monthly_nanodollars: 1 }], "m")[0]
-        .monthlyUsd,
-    ).toBe("0.000000001");
   });
 });

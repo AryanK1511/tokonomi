@@ -318,10 +318,9 @@ fn collection_and_inventory_have_no_provider_account_workers() -> ResultTest {
     Ok(())
 }
 
-// Covers: R-INT-8 R-CX-1 R-CX-4 R-CX-5 R-BILL-5 R-SYNC-2
+// Covers: R-INT-8 R-CX-1 R-CX-4 R-CX-5 R-SYNC-2
 #[test]
-fn codex_carries_turn_metadata_across_checkpoint_but_never_reuses_plan_evidence() -> ResultTest {
-    use tokonomi_core::model::BillingMethod;
+fn codex_carries_turn_metadata_across_checkpoint_without_importing_plans() -> ResultTest {
     let prefix = concat!(
         r#"{"type":"session_meta","payload":{"id":"child","model_provider":"openai","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_nickname":"Scout"}}}}}"#,
         "\n",
@@ -348,15 +347,14 @@ fn codex_carries_turn_metadata_across_checkpoint_but_never_reuses_plan_evidence(
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].provider.as_deref(), Some("openai"));
     assert_eq!(events[0].model, "gpt-5");
-    assert_eq!(events[0].plan.as_deref(), Some("business"));
-    assert_eq!(events[0].billing_method, Some(BillingMethod::Subscription));
     for event in &events[1..] {
         assert_eq!(event.provider.as_deref(), Some("openrouter"));
         assert_eq!(event.model, "other");
-        assert_eq!(event.plan, None);
-        assert_eq!(event.billing_method, None);
     }
     for (seq, event) in events.iter().enumerate() {
+        let record = serde_json::to_value(event)?;
+        assert!(record.get("billing_method").is_none());
+        assert!(record.get("plan").is_none());
         assert_eq!(
             event.event_id,
             compute_event_id(Tool::Codex, "child", &format!("seq:{seq}"))
@@ -369,10 +367,9 @@ fn codex_carries_turn_metadata_across_checkpoint_but_never_reuses_plan_evidence(
     Ok(())
 }
 
-// Covers: R-BILL-1 R-BILL-5 R-SYNC-2 R-INT-8
+// Covers: R-BILL-1 R-SYNC-2 R-INT-8
 #[test]
 fn claude_only_reports_explicit_response_charges_and_keeps_zero() -> ResultTest {
-    use tokonomi_core::model::BillingMethod;
     let mut log = String::new();
     for (n,evidence) in [
         json!({"provider":"anthropic","billing_method":"api","actual_spend_nanodollars":0}),
@@ -390,13 +387,13 @@ fn claude_only_reports_explicit_response_charges_and_keeps_zero() -> ResultTest 
     assert_eq!(events.len(), 4);
     for (e, provider, charge) in [(&events[0], "anthropic", 0), (&events[1], "bedrock", 136)] {
         assert_eq!(e.provider.as_deref(), Some(provider));
-        assert_eq!(e.billing_method, Some(BillingMethod::Api));
+        let record = serde_json::to_value(e)?;
+        assert!(record.get("billing_method").is_none());
+        assert!(record.get("plan").is_none());
         assert_eq!(e.actual_spend_nanodollars, Some(charge));
     }
     for e in &events[2..] {
         assert_eq!(e.provider, None);
-        assert_eq!(e.billing_method, None);
-        assert_eq!(e.plan, None);
         assert_eq!(e.actual_spend_nanodollars, None);
     }
     Ok(())

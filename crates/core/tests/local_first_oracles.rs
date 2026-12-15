@@ -44,7 +44,6 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
             "antigravity": { "enabled": false }
           },
           "watcher": { "debounce_ms": 500 },
-          "subscriptions": [{ "id": "anthropic", "provider": "anthropic", "plan": "max" }],
           "capture": {
             "traces": false,
             "exclude_projects": ["github.com/org/secret"],
@@ -79,17 +78,13 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
     assert_eq!(custom.hub.server_url, "https://hub.example.com");
     assert!(!custom.hub.local_collection);
 
-    // Negative cases: unknown key, invalid tool, bad hub URL, bad plan, retention = 0.
+    // Negative cases: unknown key, invalid tool, bad hub URL, retention = 0.
     let bad_cases = [
         (r#"{"unknown_top": 1}"#, "unknown_top"),
         (r#"{"sources":{"cursor":{}}}"#, "cursor"),
         (
             r#"{"hub":{"server":{"url":"http://remote.example.com:7742"}}}"#,
             "url",
-        ),
-        (
-            r#"{"subscriptions":[{"id":"unknown","provider":"unknown","plan":"tier"}]}"#,
-            "unknown",
         ),
         (
             r#"{"capture":{"trace_retention_days":0}}"#,

@@ -28,7 +28,7 @@ fn inventory_item(id: &str) -> Value {
     json!({"id":id,"name":"Fourth Studio","color":"#2694B8","capabilities":["usage"],"status":"detected","last_success_us":T0,"error":null})
 }
 
-// Covers: R-CAT-1 R-CAT-3 R-CAT-4 R-DISC-4 R-CFG-9 R-VIEW-1 R-VIEW-3 R-INT-1 R-INT-3
+// Covers: R-ACCT-6 R-CAT-1 R-CAT-3 R-CAT-4 R-DISC-4 R-CFG-9 R-VIEW-1 R-VIEW-3 R-INT-1 R-INT-3
 #[tokio::test]
 async fn authenticated_inventory_is_data_only_and_only_its_machine_can_use_it() -> TestResult {
     let hub = ApiHarness::new(Some(json!({"logging":{"tools":["codex"]}})))?;
@@ -78,6 +78,14 @@ async fn authenticated_inventory_is_data_only_and_only_its_machine_can_use_it() 
         .json_req("GET", "/api/v1/integrations", &[], None)
         .await?;
     assert_eq!(code, StatusCode::OK);
+    assert!(catalog.get("plans").is_none());
+    assert!(
+        catalog["integrations"]
+            .as_array()
+            .ok_or("integrations")?
+            .iter()
+            .all(|item| item.get("subscription_provider").is_none())
+    );
     for (id, color) in [
         ("claude_code", "#D97757"),
         ("codex", "#10B981"),

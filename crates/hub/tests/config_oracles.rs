@@ -255,7 +255,7 @@ async fn put_config_with_matching_if_match_writes_atomically_and_activates() -> 
     let hub = Hub::new()?;
     let rev = hub.file_revision()?;
     let mut next = default_config();
-    next["subscriptions"] = json!([{ "id": "anthropic", "provider": "anthropic", "plan": "max" }]);
+    next["reporting_time_zone"] = json!("America/Toronto");
     let reply = hub.put_config(Some(&rev), next.to_string()).await?;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(hub.file_json()?, next);
@@ -311,9 +311,8 @@ async fn put_config_with_invalid_body_returns_400_and_changes_nothing() -> TestR
     let rev = hub.file_revision()?;
     let mut bad_url = default_config();
     bad_url["hub"]["server"]["url"] = json!("http://0.0.0.0:7742");
-    let mut bad_plan = default_config();
-    bad_plan["subscriptions"] =
-        json!([{ "id": "anthropic", "provider": "anthropic", "plan": "mega" }]);
+    let mut bad_zone = default_config();
+    bad_zone["reporting_time_zone"] = json!("Unknown/Invalid");
     let mut obsolete = default_config();
     obsolete["hub"]["logging"]["redaction"] = json!({"enabled":true});
     let mut unknown_key = default_config();
@@ -321,7 +320,7 @@ async fn put_config_with_invalid_body_returns_400_and_changes_nothing() -> TestR
     for body in [
         "{not json".to_owned(),
         bad_url.to_string(),
-        bad_plan.to_string(),
+        bad_zone.to_string(),
         obsolete.to_string(),
         unknown_key.to_string(),
     ] {
@@ -403,7 +402,7 @@ fn watcher_reloads_changed_file_within_two_seconds_without_requests() -> TestRes
 #[tokio::test]
 async fn enrollment_adds_missing_machine_entry_and_keeps_existing_ones() -> TestResult {
     let mut initial = default_config();
-    initial["subscriptions"] = json!([{ "id": "openai", "provider": "openai", "plan": "plus" }]);
+    initial["reporting_time_zone"] = json!("America/Toronto");
     let hub = Hub::with_config(&initial)?;
     let (machine_id, _) = hub.enroll_new("laptop").await?;
     let mut expected = initial.clone();

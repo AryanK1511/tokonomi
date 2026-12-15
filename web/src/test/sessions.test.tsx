@@ -253,11 +253,11 @@ it("separates a reported zero from a missing charge and retries only the failed 
   const timeline = screen.getByRole("region", { name: "Activity timeline" });
   const [first, second] = within(timeline).getAllByRole("listitem");
   await user.click(first.querySelector("summary")!);
-  expect(first).toHaveTextContent("Actual spend$0.00");
+  expect(first).toHaveTextContent("Reported charges$0.00");
   expect(first).not.toHaveTextContent("Estimated API spend");
   await user.click(second.querySelector("summary")!);
-  expect(second).toHaveTextContent("Actual spendUnavailable");
-  expect(second).toHaveTextContent("Estimated API spend$");
+  expect(second).not.toHaveTextContent("Reported charges");
+  expect(second).not.toHaveTextContent("Estimated API spend");
   await user.click(retry);
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/traces/sessions/"))).toHaveLength(

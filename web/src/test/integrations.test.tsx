@@ -213,16 +213,17 @@ describe("Integrations", () => {
     expect(JSON.stringify(hub.getIntegrations())).not.toContain("/synthetic");
   });
 
-  // Covers: R-VIEW-7 R-STYLE-3
-  it("preserves the draft after a rejected save and keeps a nanodollar override exact", async () => {
+  // Covers: R-VIEW-7
+  it("preserves the draft and its model aliases after a rejected save", async () => {
     const user = userEvent.setup();
     renderAppAt("/settings");
     await screen.findByLabelText("hub.server.url");
     const before = structuredClone(hub.config);
     input("hub.server.url", "invalid");
-    await user.click(screen.getByRole("link", { name: "Subscriptions" }));
-    await user.click(button("Edit anthropic"));
-    input("Price (USD)", "0.000000001");
+    await user.click(screen.getByRole("link", { name: "Pricing" }));
+    await user.click(button("Add alias"));
+    input("Recorded model ID", "snapshot");
+    input("Price as model ID", "model");
     await user.click(button("Apply to draft"));
     await user.click(screen.getByRole("link", { name: "General" }));
     await user.click(button("Save config.json"));
@@ -234,10 +235,10 @@ describe("Integrations", () => {
     await user.click(button("Format JSON"));
     expect(
       (screen.getByLabelText("Raw config.json editor") as HTMLTextAreaElement).value,
-    ).toContain('"price_usd": 0.000000001');
+    ).toContain('"snapshot": "model"');
     await user.click(button("Save config.json"));
     await waitFor(() => expect(hub.config.hub.server.url).toBe("https://example.test"));
-    expect(hub.getConfig().raw_json).toContain('"price_usd": 0.000000001');
+    expect(hub.getConfig().raw_json).toContain('"snapshot": "model"');
   });
 
   // Covers: R-VIEW-7
@@ -273,13 +274,13 @@ describe("Integrations", () => {
     await user.click(button("Apply to draft"));
     expect(hub.config.model_aliases).toBeUndefined();
     expect(hub.config.pricing_overrides).toBeUndefined();
-    const originalSubscriptions = structuredClone(hub.config.subscriptions);
+    const originalSources = structuredClone(hub.config.sources);
     await user.click(button("Save config.json"));
     await waitFor(() => expect(hub.config.model_aliases).toEqual({ snapshot: "model" }));
     expect(hub.config.pricing_overrides?.model.base.input_micro_per_mtok).toBe(1250001);
     expect(hub.config.pricing_overrides?.model.base.output_micro_per_mtok).toBe(
       18446744073709551615n,
     );
-    expect(hub.config.subscriptions).toEqual(originalSubscriptions);
+    expect(hub.config.sources).toEqual(originalSources);
   });
 });

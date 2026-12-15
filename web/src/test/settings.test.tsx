@@ -17,7 +17,7 @@ function mockConfigRefresh() {
     vi.fn(() => stream),
   );
   return async () => {
-    hub.config.usage_mappings = [{ tool: "codex", api: true }];
+    hub.config.model_aliases = { external: "model" };
     hub.simulateExternalConfigEdit();
     act(() => {
       stream.dispatchEvent(
@@ -50,6 +50,7 @@ describe("Settings", () => {
     const etag = hub.currentEtag();
     renderAppAt("/settings");
     await screen.findByLabelText("Database path");
+    expect(screen.queryByRole("link", { name: "Subscriptions" })).toBeNull();
     expect(screen.getByText(/take effect on restart/)).toBeVisible();
     expect(screen.getByLabelText("Debounce (ms)")).toHaveValue(300);
     edit("Database path", "/new/store.sqlite");
@@ -127,22 +128,22 @@ describe("Settings", () => {
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
   });
 
-  // Covers: R-VIEW-7 R-PAY-4
-  it("keeps malformed usage mappings editable instead of opening the subscriptions form", async () => {
+  // Covers: R-VIEW-7
+  it("keeps malformed model aliases editable until corrected", async () => {
     const user = userEvent.setup();
     renderAppAt("/settings");
     await user.click(await screen.findByRole("button", { name: "Raw JSON" }));
-    const invalid = '{"usage_mappings":{}}';
+    const invalid = '{"model_aliases":{"snapshot":{}}}';
     edit("Raw config.json editor", invalid);
     await user.click(screen.getByRole("button", { name: "Back to settings" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/usage_mappings/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/model aliases/i);
     expect(screen.getByLabelText("Raw config.json editor")).toHaveValue(invalid);
     await user.click(save());
     expect(requests.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
-    edit("Raw config.json editor", '{"usage_mappings":[{"provider":"example","api":true}]}');
+    edit("Raw config.json editor", '{"model_aliases":{"snapshot":"model"}}');
     await user.click(screen.getByRole("button", { name: "Back to settings" }));
-    await user.click(screen.getByRole("link", { name: "Subscriptions" }));
-    expect(screen.getByRole("button", { name: "Edit mapping 1" })).toBeVisible();
+    await user.click(screen.getByRole("link", { name: "Pricing" }));
+    expect(screen.getByText(/snapshot · Prices as model/)).toBeVisible();
   });
 
   // Covers: R-VIEW-7 R-LFT-8
@@ -194,10 +195,8 @@ describe("Settings", () => {
     expect(requests.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   });
 
-  // Covers: R-VIEW-7 R-VIEW-18 R-CFG-15
+  // Covers: R-VIEW-7 R-CFG-15
   it.each([
-    ["subscriptions", "Add mapping"],
-    ["subscriptions", "Edit openai"],
     ["pricing", "Add alias"],
     ["pricing", "Override rates"],
   ])("keeps the opening revision across a live refresh of %s · %s", async (section, action) => {
@@ -206,8 +205,6 @@ describe("Settings", () => {
     const etag = hub.currentEtag();
     renderAppAt("/settings?section=" + section);
     await user.click(await screen.findByRole("button", { name: action }));
-    if (action === "Add mapping") edit("Tool", "opencode");
-    if (action === "Edit openai") edit("Price (USD)", "42");
     if (action === "Add alias") {
       edit("Recorded model ID", "version");
       edit("Price as model ID", "base");
@@ -239,88 +236,18 @@ describe("Settings", () => {
   it("adopts refreshed settings when cancelling a clean modal and preserves existing edits", async () => {
     const user = userEvent.setup();
     const refresh = mockConfigRefresh();
-    renderAppAt("/settings?section=subscriptions");
-    await user.click(await screen.findByRole("button", { name: "Add mapping" }));
+    renderAppAt("/settings?section=pricing");
+    await user.click(await screen.findByRole("button", { name: "Add alias" }));
     await refresh();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(await screen.findByRole("button", { name: "Edit mapping 1" })).toBeVisible();
+    expect(await screen.findByText(/external · Prices as model/)).toBeVisible();
     expect(save()).toBeDisabled();
     expect(screen.queryByRole("alert")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Remove mapping 1" }));
-    await user.click(screen.getByRole("button", { name: "Add mapping" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Add alias" }));
     await user.keyboard("{Escape}");
     expect(save()).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Edit mapping 1" })).toBeNull();
-  });
-
-  // Covers: R-VIEW-7 R-VIEW-18 R-STYLE-3
-  it("saves a shared annual subscription and its mapping with an unsaved preference", async () => {
-    const user = userEvent.setup();
-    const app = renderAppAt("/settings");
-    await screen.findByLabelText("Database path");
-    edit("Database path", "/path/db");
-    await user.click(screen.getByRole("link", { name: "Subscriptions" }));
-    await user.click(screen.getByRole("button", { name: "Add subscription" }));
-    edit("Subscription ID", "shared");
-    edit("Provider", "openai");
-    edit("Plan", "plus");
-    edit("Period", "annual");
-    edit("Price (USD)", "18446744073.709551615");
-    const include = screen.getByRole("switch", { name: "Include in ROI" });
-    expect(include).toBeChecked();
-    await user.click(include);
-    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    await user.click(screen.getByRole("button", { name: "Add mapping" }));
-    edit("Assign usage to", "shared");
-    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/at least one/i);
-    edit("Tool", "codex");
-    edit("Provider", "openai");
-    edit("Machine ID", "mach-linux-02");
-    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    expect(hub.config.subscriptions).toHaveLength(3);
-    await user.click(save());
-    await waitFor(() => expect(hub.config.db_path).toEqual("/path/db"));
-    expect(hub.config.subscriptions.at(-1)).toEqual({
-      id: "shared",
-      provider: "openai",
-      plan: "plus",
-      period: "annual",
-      price_usd: "18446744073.709551615",
-      include_in_roi: false,
-    });
-    expect(hub.config.usage_mappings).toEqual([
-      { tool: "codex", provider: "openai", machine_id: "mach-linux-02", subscription_id: "shared" },
-    ]);
-    expect(hub.getConfig().raw_json).toContain('"price_usd": 18446744073.709551615');
-    app.unmount();
-    renderAppAt("/settings?section=subscriptions");
-    await user.click(await screen.findByRole("button", { name: "Edit shared" }));
-    expect(screen.getByRole("switch", { name: "Include in ROI" })).not.toBeChecked();
-    expect(screen.getByLabelText("Price (USD)")).toHaveValue("18446744073.709551615");
-  });
-
-  // Covers: R-VIEW-18 R-VIEW-7
-  it("keeps default inclusion, zero prices, and API mappings distinct", async () => {
-    const user = userEvent.setup();
-    renderAppAt("/settings?section=subscriptions");
-    await user.click(await screen.findByRole("button", { name: "Edit openai" }));
-    expect(screen.getByRole("switch", { name: "Include in ROI" })).toBeChecked();
-    edit("Price (USD)", "1e-9");
-    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/decimal/);
-    edit("Price (USD)", "0");
-    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    await user.click(screen.getByRole("button", { name: "Add mapping" }));
-    edit("Provider", "openai");
-    edit("Assign usage to", "api");
-    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    await user.click(save());
-    await waitFor(() =>
-      expect(hub.config.usage_mappings).toEqual([{ provider: "openai", api: true }]),
-    );
-    expect(hub.config.subscriptions[1].price_usd).toBe("0");
-    expect(hub.config.subscriptions[1].include_in_roi).toBe(true);
+    expect(screen.queryByText(/external · Prices as model/)).toBeNull();
   });
 
   // Covers: R-VIEW-17
