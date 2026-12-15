@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Undo2, X } from "lucide-react";
 import { useOverviewQuery, type BurnPoint, type OverviewResponse } from "@/api/hub/overview";
 import { useSessionsQuery } from "@/api/hub/sessions";
+import { scanning, useInitialScanQuery } from "@/api/hub/initial-scan";
+import { InitialScan } from "@/components/activity/InitialScan";
 import { SubscriptionROI } from "@/components/activity/SubscriptionROI";
 import type { Measure } from "@/api/hub/types";
 import { UsageChart } from "@/components/activity/UsageChart";
@@ -67,10 +69,13 @@ function Metrics({ data }: { data: OverviewResponse }) {
             {formatInteger(count)} codex-auto-review events estimated at {model} rates.
           </p>
         ))}
-        {(data.unknown_billing_tokens > 0 || data.unassigned_tokens > 0) && (
+        {data.unassigned_tokens > 0 && (
           <p>
-            {formatInteger(data.unknown_billing_tokens)} tokens with unknown billing ·{" "}
             {formatInteger(data.unassigned_tokens)} unassigned tokens
+            {data.unknown_billing_tokens > 0 &&
+              (BigInt(data.unknown_billing_tokens) === BigInt(data.unassigned_tokens)
+                ? " with unknown billing"
+                : `, including ${formatInteger(data.unknown_billing_tokens)} with unknown billing`)}
           </p>
         )}
       </div>
@@ -135,6 +140,8 @@ const rangeKeys = ["range", "since_us", "until_us"];
 export function OverviewPage() {
   const { filters, params, setParams, zone } = useActivity();
   const { data, error, refetch } = useOverviewQuery(filters);
+  const { data: scan, isError: scanError } = useInitialScanQuery();
+  const importing = !scanError && scanning(scan);
   const [previous, setPrevious] = useState<URLSearchParams>();
   const measure = params.get("measure") === "cost" ? "cost" : "tokens";
   const selected = data?.burn_series.find(
@@ -172,6 +179,7 @@ export function OverviewPage() {
 
   return (
     <>
+      {scan && !scanError && <InitialScan scan={scan} />}
       {data && !error && <Metrics data={data} />}
       <section className="overview-group" aria-labelledby="usage">
         <div className="page-line">
@@ -215,7 +223,9 @@ export function OverviewPage() {
           />
         ) : (
           <p role="status" className="empty-activity">
-            No activity in this range. Try a wider time range or fewer filters.
+            {importing
+              ? "Usage will appear here as matching files are imported."
+              : "No activity in this range. Try a wider time range or fewer filters."}
           </p>
         )}
       </section>

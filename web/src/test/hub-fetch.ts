@@ -54,6 +54,7 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
       return json(body, status);
     },
   ],
+  ["GET", /^\/api\/v1\/initial-scan$/, () => json(f.getInitialScan())],
   ["GET", /^\/api\/v1\/billing$/, (_, q) => json(f.getBilling(opt(q, "month")))],
   [
     "GET",

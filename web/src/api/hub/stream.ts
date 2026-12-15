@@ -29,6 +29,7 @@ export function useHubStream(): HubStreamState {
     const source = new EventSource("/api/v1/stream");
 
     source.onopen = () => {
+      void queryClient.invalidateQueries({ queryKey: hubKeys.initialScan() });
       setState((prev) => ({
         ...prev,
         status: "connected",

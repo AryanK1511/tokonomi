@@ -351,8 +351,10 @@ pub(super) fn collect_local(
     config: PathBuf,
     db: PathBuf,
     shutdown: ShutdownSignal,
+    scan: tokonomi_core::scan::InitialScan,
 ) -> Result<(), CliError> {
     let mut ctx = AgentRunContext::open(&db, config, None, None, Box::new(std::thread::sleep))?;
+    ctx.collector.report_initial_scan(scan);
     ctx.record_local_activity();
     watch(ctx, &shutdown)?;
     Ok(())

@@ -174,6 +174,56 @@ pub(crate) fn upsert_events(
 }
 
 impl TokonomiStore {
+    pub fn reconcile_local_projects(
+        &self,
+        mut resolve: impl FnMut(&str) -> Option<String>,
+    ) -> Result<(), StoreError> {
+        use crate::schema::{sessions as s, trace_chunks as t, usage_events as e};
+        let local = &self.local_machine_id;
+        let projects = e::table
+            .filter(e::machine_id.eq(local))
+            .select(e::project)
+            .union(t::table.filter(t::machine_id.eq(local)).select(t::project))
+            .load::<Option<String>>(&mut *self.conn()?)?;
+        let mut corrections = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for path in projects.into_iter().flatten() {
+            if let Some(origin) = resolve(&path)
+                && origin != path
+            {
+                corrections.entry(origin).or_default().push(path);
+            }
+        }
+        if corrections.is_empty() {
+            return Ok(());
+        }
+        self.conn()?.immediate_transaction(|conn| {
+            for (origin, paths) in corrections {
+                diesel::update(
+                    e::table
+                        .filter(e::machine_id.eq(local))
+                        .filter(e::project.eq_any(&paths)),
+                )
+                .set((e::project.eq(&origin), e::synced_at.eq(None::<i64>)))
+                .execute(conn)?;
+                diesel::update(
+                    s::table
+                        .filter(s::machine_id.eq(local))
+                        .filter(s::project.eq_any(&paths)),
+                )
+                .set(s::project.eq(&origin))
+                .execute(conn)?;
+                diesel::update(
+                    t::table
+                        .filter(t::machine_id.eq(local))
+                        .filter(t::project.eq_any(&paths)),
+                )
+                .set(t::project.eq(&origin))
+                .execute(conn)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn commit_local_scan_batch(
         &mut self,
         cursor: &SourceCursor,
@@ -373,11 +423,8 @@ mod tests {
     use super::*;
     use tokonomi_core::model::TokenCounts;
 
-    // Covers: R-ST-1, R-ST-5
-    #[test]
-    fn acknowledgements_count_only_unchanged_unsynced_events() -> Result<(), StoreError> {
-        let mut store = TokonomiStore::open_in_memory()?;
-        let sent = ["a", "b", "changed", "synced"].map(|id| UsageEvent {
+    fn event(id: &str) -> UsageEvent {
+        UsageEvent {
             provider: None,
             billing_observed_us: None,
             billing_method: None,
@@ -394,7 +441,60 @@ mod tests {
             tokens: TokenCounts::default(),
             project: None,
             parent_session_id: None,
-        });
+        }
+    }
+
+    #[test]
+    fn project_corrections_only_requeue_changed_local_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let local = store.local_machine_id()?;
+        store.create_remote_machine("remote", "other", &[1; 32], 0)?;
+        let path = "~/worktrees/topic";
+        let origin = "github.com/team/app";
+        let mut old = event("a");
+        old.project = Some(path.into());
+        old.tokens.input_tokens = 42;
+        let mut nested = event("b");
+        nested.project = Some(format!("{path}/src"));
+        let batch = [old, nested, event("c")];
+        store.commit_local_scan_batch(&SourceCursor::default(), &batch)?;
+        store.ingest_remote_events("remote", &batch)?;
+        store.mark_local_events_synced(
+            &["a".into(), "b".into(), "c".into()],
+            Timestamp::UNIX_EPOCH,
+        )?;
+        let resolve = |project: &str| {
+            Path::new(project)
+                .starts_with(path)
+                .then(|| origin.to_owned())
+        };
+        store.reconcile_local_projects(resolve)?;
+        let changed = store.list_local_unsynced_events(3)?;
+        assert_eq!(changed.len(), 2);
+        assert!(changed.iter().all(|e| e.project.as_deref() == Some(origin)));
+        let sessions = store.list_sessions(Some(&local))?;
+        assert_eq!(sessions[0].project.as_deref(), Some(origin));
+        assert_eq!(sessions[0].tokens.input_tokens, 42);
+        assert_eq!(sessions[0].event_count, 3);
+        assert_eq!(
+            store.list_sessions(Some("remote"))?[0].project.as_deref(),
+            Some(path)
+        );
+        assert_eq!(
+            store.acknowledge_local_events(&changed, Timestamp::UNIX_EPOCH)?,
+            2
+        );
+        store.reconcile_local_projects(resolve)?;
+        assert!(store.list_local_unsynced_events(3)?.is_empty());
+        Ok(())
+    }
+
+    // Covers: R-ST-1, R-ST-5
+    #[test]
+    fn acknowledgements_count_only_unchanged_unsynced_events() -> Result<(), StoreError> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let sent = ["a", "b", "changed", "synced"].map(event);
         let cursor = SourceCursor::default();
         store.commit_local_scan_batch(&cursor, &sent)?;
         let mut changed = sent[2].clone();

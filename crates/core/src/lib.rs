@@ -12,4 +12,5 @@ pub mod num;
 pub mod pricing;
 pub mod protobuf;
 pub mod redact;
+pub mod scan;
 pub mod trace;

@@ -4,6 +4,7 @@ import type {
   AttributionResponse,
   AttributionRow,
 } from "@/api/hub/attribution";
+import type { ScanProgress } from "@/api/hub/initial-scan";
 import type { BillingResponse } from "@/api/hub/billing";
 import type {
   Integration,
@@ -798,6 +799,7 @@ class HubFixture {
     return { revision: this.currentRevision(), status: 200 };
   }
 
+  getInitialScan(): ScanProgress | null { return null; }
   getBilling(month = new Date().toISOString().slice(0, 7)) {
     return billingData(month, this.config);
   }

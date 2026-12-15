@@ -230,3 +230,39 @@ it("discloses the scope of a project deletion and leaves transcripts intact on c
   await user.click(dialog.getByRole("button", { name: "Cancel" }));
   expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 });
+
+it("shows initial file progress separately from overlapping billing counts, then stops polling", async () => {
+  const report = hub.getOverview();
+  vi.spyOn(hub, "getOverview").mockReturnValue({
+    ...report,
+    unknown_billing_tokens: 24845033,
+    unassigned_tokens: 24845033,
+  });
+  const scan = vi.spyOn(hub, "getInitialScan").mockReturnValue({
+    status: "scanning", total_files: 80, checked_files: 20, imported_events: 1200, skipped_files: 0,
+  });
+  renderAppAt("/");
+  const bar = await screen.findByRole("progressbar", { name: "Local files checked" });
+  expect(bar).toHaveAttribute("max", "80");
+  expect(bar).toHaveAttribute("value", "20");
+  expect(screen.getByText("25%")).toBeVisible();
+  expect(screen.getByText(/20 of 80 files checked/)).toHaveTextContent("1,200 new usage events imported");
+  expect(await screen.findByText(/unknown billing/)).toHaveTextContent(/^24,845,033 unassigned tokens with unknown billing$/);
+  scan.mockReturnValue({
+    status: "complete", total_files: 80, checked_files: 80, imported_events: 2810, skipped_files: 0,
+  });
+  expect(await screen.findByText("Local scan complete", {}, { timeout: 2000 })).toBeVisible();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByText(/80 of 80 files checked/)).toHaveTextContent("2,810 new usage events imported");
+});
+
+it("keeps discovery indeterminate and reports an interrupted import", async () => {
+  const counts = { total_files: 0, checked_files: 0, imported_events: 0, skipped_files: 0 };
+  const scan = vi.spyOn(hub, "getInitialScan").mockReturnValue({ ...counts, status: "discovering" });
+  renderAppAt("/");
+  expect(await screen.findByRole("progressbar")).not.toHaveAttribute("value");
+  expect(screen.getByText("Finding local usage files…")).toBeVisible();
+  scan.mockReturnValue({ ...counts, total_files: 50, checked_files: 12, status: "failed" });
+  expect(await screen.findByText("Local scan stopped early", {}, { timeout: 2000 })).toBeVisible();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});

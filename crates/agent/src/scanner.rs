@@ -70,9 +70,17 @@ impl Scanner<'_> {
                     path,
                     events: &mut [],
                 });
+                if let Some(scan) = &self.collector.initial_scan {
+                    scan.checked(Some(0));
+                }
                 return Ok(Some(ScanStats::default()));
             }
-            Err(_) => return Ok(None),
+            Err(_) => {
+                if let Some(scan) = &self.collector.initial_scan {
+                    scan.checked(None);
+                }
+                return Ok(None);
+            }
         };
         if registry.manifest(tool).is_some() && !batch.warnings.is_empty() {
             // Report record locations locally without logging a filename, field or raw value.
@@ -124,9 +132,14 @@ impl Scanner<'_> {
             path,
             events: &mut batch.events,
         });
-        if changed {
+        let inserted = if changed {
             self.store
-                .commit_local_scan_batch(&batch.cursor, &batch.events)?;
+                .commit_local_scan_batch(&batch.cursor, &batch.events)?
+        } else {
+            0
+        };
+        if let Some(scan) = &self.collector.initial_scan {
+            scan.checked(Some(inserted));
         }
         Ok(())
     }
@@ -283,6 +296,10 @@ fn scan_files(
     hook: &mut dyn FnMut(ScannedFile<'_>),
 ) -> Result<ScanStats, StoreError> {
     let Discovery { files, mut failed } = Discovery::collect(sources, changed);
+    if let Some(scan) = &collector.initial_scan {
+        scan.discovered(files.len());
+    }
+    collector.prepare_projects(store, &files)?;
     let mut sc = Scanner {
         collector,
         store,

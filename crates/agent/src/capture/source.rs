@@ -33,6 +33,7 @@ pub struct JsonlSourceMetadata {
     pub session_id: Option<String>,
     pub parent_session_id: Option<String>,
     pub cwd: Option<String>,
+    pub origin: Option<String>,
 }
 
 impl JsonlSourceMetadata {
@@ -100,6 +101,15 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
                         .or_else(|| non_empty_json_str(payload.get("session_id")));
                     meta.parent_session_id = parent_thread_id(payload).map(str::to_owned);
                     meta.cwd = non_empty_json_str(payload.get("cwd"));
+                    meta.origin = payload
+                        .pointer("/git/repository_url")
+                        .and_then(Value::as_str)
+                        .and_then(crate::project::normalize_remote_url)
+                        .filter(|origin| {
+                            !origin.contains(['?', '#', '@', '\\'])
+                                && !origin.contains(char::is_whitespace)
+                                && !tokonomi_core::redact::contains_secret(origin)
+                        });
                     break;
                 }
             }
@@ -145,6 +155,7 @@ mod tests {
                 session_id: Some("s-1".to_owned()),
                 parent_session_id: None,
                 cwd: Some("/work/app".to_owned()),
+                origin: None,
             }
         );
 
@@ -158,6 +169,7 @@ mod tests {
                 session_id: None,
                 parent_session_id: Some("parent-sess".to_owned()),
                 cwd: None,
+                origin: None,
             }
         );
 
@@ -172,6 +184,7 @@ mod tests {
                 session_id: Some("cx-1".to_owned()),
                 parent_session_id: Some("cx-parent".to_owned()),
                 cwd: Some("/work/cx".to_owned()),
+                origin: None,
             }
         );
 

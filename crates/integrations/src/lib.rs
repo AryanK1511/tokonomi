@@ -6,6 +6,7 @@ pub mod custom;
 mod icons;
 pub mod parsers;
 mod sources;
+pub mod t3;
 pub(crate) use sources::files as reader;
 pub mod registry;
 pub(crate) use registry::tools;

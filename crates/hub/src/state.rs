@@ -13,6 +13,7 @@ use crate::{AuditWriter, Clock, HubError, store_err};
 
 #[derive(Clone)]
 pub struct HubState {
+    pub initial_scan: tokonomi_core::scan::InitialScan,
     pub(crate) store: Arc<HubStore>,
     pub(crate) blobs: Arc<dyn ChunkBlobStore>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -46,6 +47,7 @@ impl HubState {
             parse_config(&default_tokonomi_config_json()).map_err(store_err)?;
         let data_version = store.data_version().map_err(store_err)?;
         Ok(Self {
+            initial_scan: Default::default(),
             store: Arc::new(store),
             blobs: Arc::new(LocalFsBlobStore::new(data_dir)),
             clock,
