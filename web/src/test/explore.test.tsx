@@ -56,15 +56,16 @@ describe("Explore usage", () => {
     expect(screen.getByText("Value share")).toBeVisible();
     expect(screen.getAllByText(/\d+(\.\d+)?%/).length).toBeGreaterThan(0);
     for (const [name, label] of [
+      ["Project", "dev/tokonomi"],
       ["Model", "claude-opus-4-5"],
       ["Subagent", "Subagent Workers"],
       ["Machine", "workstation-nixos"],
       ["Provider", "OpenRouter"],
       ["Tool", "OpenAI Codex"],
       ["Day", null],
-      ["Project", "dev/tokonomi"],
     ] as const) {
       await user.click(screen.getByRole("tab", { name }));
+      expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
       if (label) expect(await screen.findByText(label)).toBeVisible();
       await waitFor(() => expect(lastQuery("attribution")?.get("by")).toBe(name.toLowerCase()));
       const query = lastQuery("attribution")!;
@@ -72,6 +73,8 @@ describe("Explore usage", () => {
       expect(query.get("interval")).toBe("hour");
       expect(query.getAll("machine_id")).toEqual(["box", "dev"]);
     }
+    await user.click(screen.getByRole("tab", { name: "Project" }));
+    expect(await screen.findByText("dev/tokonomi")).toBeVisible();
   });
 
   // Covers: R-VIEW-11 R-RANGE-2
@@ -92,6 +95,35 @@ describe("Explore usage", () => {
     await user.click(await screen.findByText("Subagent Workers"));
     await waitFor(() => expect(lastQuery("sessions")?.has("model")).toBe(false));
     expect(lastQuery("sessions")?.getAll("subagents")).toEqual(["only"]);
+  });
+
+  // Covers: R-VIEW-11 R-RANGE-2
+  it.each([
+    ["machine", "workstation-nixos", "machine_id", "mach-linux-02"],
+    ["tool", "OpenAI Codex", "tool", "codex"],
+    ["provider", "OpenRouter", "provider", "openrouter"],
+    ["subagent", "Primary Sessions", "subagents", "exclude"],
+  ])("expands %s rows into matching sessions", async (by, label, dimension, value) => {
+    const user = mount("analytics", "by=" + by);
+    await user.click(await screen.findByText(label));
+    const table = await screen.findByRole("table", { name: "Sessions" });
+    expect(within(table).getAllByRole("link").length).toBeGreaterThan(0);
+    expect(lastQuery("sessions")?.getAll(dimension)).toEqual([value]);
+  });
+
+  // Covers: R-VIEW-11 R-STYLE-3
+  it("labels token shares when usage has no rates", async () => {
+    const result = hub.getAttribution("provider");
+    const row = result.rows[0];
+    Object.assign(row, { cost_nanodollars: 0, unpriced_events: row.event_count, share_bps: 10000 });
+    result.total_cost_nanodollars = 0;
+    vi.spyOn(hub, "getAttribution").mockReturnValue(result);
+    const user = mount("analytics", "by=provider");
+    expect(await screen.findByText("Token share")).toBeVisible();
+    expect(screen.getByText("Unavailable")).toBeVisible();
+    expect(screen.getByText("100.0%")).toBeVisible();
+    await user.click(screen.getByText("OpenRouter"));
+    await waitFor(() => expect(lastQuery("sessions")?.get("measure")).toBe("tokens"));
   });
 
   // Covers: R-VIEW-11 R-TIME-5 R-RANGE-4
