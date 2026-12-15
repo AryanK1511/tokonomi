@@ -264,7 +264,11 @@ fn dashboard_and_scanner_have_no_parallel_closed_tool_lists() -> ResultTest {
         "crates/agent/src/scanner.rs",
         "crates/core/src/config/policy.rs",
         "web/src/pages/OverviewPage.tsx",
-        "web/src/pages/AttributionPage.tsx",
+        "web/src/pages/AnalyticsPage.tsx",
+        "web/src/pages/ProjectsPage.tsx",
+        "web/src/components/activity/Breakdown.tsx",
+        "web/src/components/charts/tool-series.ts",
+        "web/src/components/sessions/SessionRows.tsx",
         "web/src/lib/format.ts",
     ] {
         let src = fs::read_to_string(root.join(rel))?;
