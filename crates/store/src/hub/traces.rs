@@ -1,27 +1,12 @@
 use diesel::prelude::*;
-use diesel::sqlite::{Sqlite, SqliteConnection};
 use tokonomi_core::model::sha256_hex;
 use tokonomi_core::trace::blob_key;
 
 use super::{HubStore, parse_tool, to_i64, to_u64};
-use crate::schema::trace_chunks;
 use crate::hub::{ChunkBlobStore, ChunkUpload, HubStoreError, PutChunkOutcome, TraceChunkRecord};
+use crate::schema::trace_chunks;
 
-#[derive(Clone, Queryable, Selectable, Insertable)]
-#[diesel(table_name = trace_chunks)]
-#[diesel(check_for_backend(Sqlite))]
-pub(super) struct ChunkRow {
-    pub(super) machine_id: String,
-    pub(super) tool: String,
-    pub(super) session_id: String,
-    pub(super) source_hash: String,
-    pub(super) seq: i64,
-    pub(super) sha256: String,
-    pub(super) blob_key: String,
-    pub(super) compressed_bytes: i64,
-    pub(super) parser_version: i64,
-    pub(super) indexed_at_us: Option<i64>,
-}
+use crate::traces::{ChunkRow, load_chunks};
 
 fn chunk_to_record(r: ChunkRow) -> Result<TraceChunkRecord, HubStoreError> {
     Ok(TraceChunkRecord {
@@ -84,41 +69,20 @@ impl HubStore {
                 compressed_bytes: i64::try_from(upload.compressed.len()).unwrap_or(i64::MAX),
                 parser_version: upload.parser_version,
                 indexed_at_us: None,
+                captured_at_us: jiff::Timestamp::now().as_microsecond(),
+                project: None,
+                synced_at_us: None,
+                capture_pattern_hashes: None,
             })
             .execute(&mut *conn)?;
         Ok(PutChunkOutcome::Stored)
-    }
-
-    pub(super) fn load_chunks(
-        conn: &mut SqliteConnection,
-        machine_id: Option<&str>,
-        only_unindexed: bool,
-    ) -> Result<Vec<ChunkRow>, HubStoreError> {
-        use trace_chunks::dsl as tc;
-
-        let mut query = tc::trace_chunks
-            .order((
-                tc::machine_id.asc(),
-                tc::tool.asc(),
-                tc::source_hash.asc(),
-                tc::seq.asc(),
-            ))
-            .select(ChunkRow::as_select())
-            .into_boxed();
-        if let Some(m) = machine_id {
-            query = query.filter(tc::machine_id.eq(m.to_owned()));
-        }
-        if only_unindexed {
-            query = query.filter(tc::indexed_at_us.is_null());
-        }
-        Ok(query.load(conn)?)
     }
 
     pub fn list_trace_chunks(
         &self,
         machine_id: Option<&str>,
     ) -> Result<Vec<TraceChunkRecord>, HubStoreError> {
-        Self::load_chunks(&mut *self.conn()?, machine_id, false)?
+        load_chunks(&mut *self.conn()?, machine_id, false)?
             .into_iter()
             .map(chunk_to_record)
             .collect()

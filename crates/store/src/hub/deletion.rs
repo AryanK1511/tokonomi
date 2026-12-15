@@ -4,10 +4,9 @@ use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
 use super::HubStore;
-use super::indexing::delete_chunk_docs;
-use super::traces::ChunkRow;
-use crate::schema::{sessions, trace_chunks};
 use crate::hub::{ChunkBlobStore, DeletionReport, HubStoreError, TraceDeletion};
+use crate::schema::{sessions, trace_chunks};
+use crate::traces::{ChunkRow, delete_chunk, load_chunks};
 
 impl HubStore {
     fn target_chunks(
@@ -20,7 +19,7 @@ impl HubStore {
         let mut direct_chunks: Vec<ChunkRow> = Vec::new();
         let roots: Vec<(String, String, String)> = match target {
             TraceDeletion::Machine { machine_id } => {
-                return Self::load_chunks(conn, Some(machine_id), false);
+                return load_chunks(conn, Some(machine_id), false);
             }
             TraceDeletion::Session {
                 machine_id,
@@ -150,18 +149,7 @@ impl HubStore {
         let mut report = DeletionReport::default();
         let mut sessions_deleted: BTreeSet<(String, String, String)> = BTreeSet::new();
         for c in &chunks {
-            blobs.delete(&c.blob_key)?;
-            conn.immediate_transaction(|conn| {
-                delete_chunk_docs(conn, c)?;
-                diesel::delete(trace_chunks::table.find((
-                    &c.machine_id,
-                    &c.tool,
-                    &c.source_hash,
-                    c.seq,
-                )))
-                .execute(conn)?;
-                Ok::<_, HubStoreError>(())
-            })?;
+            delete_chunk(&mut conn, blobs, c)?;
             report.chunks_deleted += 1;
             sessions_deleted.insert((c.machine_id.clone(), c.tool.clone(), c.session_id.clone()));
         }
