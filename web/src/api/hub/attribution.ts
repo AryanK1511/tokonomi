@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ActivityFilters } from "./types";
-import { filteredPath, getMetrics } from "./client";
+import { activityRefresh, filteredPath, getMetrics } from "./client";
 import type { AttributionGroupBy } from "./generated/AttributionGroupBy";
 import type { AttributionResponse } from "./generated/AttributionResponse";
 import { hubKeys } from "./keys";
@@ -22,6 +22,7 @@ export function useAttributionQuery(
   enabled = true,
 ) {
   return useQuery({
+    ...activityRefresh(filters),
     queryKey: hubKeys.attribution({ groupBy, ...filters }),
     queryFn: () => getAttribution(groupBy, filters),
     enabled,

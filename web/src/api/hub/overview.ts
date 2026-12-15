@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ActivityFilters } from "./types";
-import { filteredPath, getMetrics } from "./client";
+import { activityRefresh, filteredPath, getMetrics } from "./client";
 import type { OverviewResponse } from "./generated/OverviewResponse";
 import { hubKeys } from "./keys";
 
@@ -15,9 +15,8 @@ export function getOverview(filters: ActivityFilters = {}): Promise<OverviewResp
 
 export function useOverviewQuery(filters: ActivityFilters) {
   return useQuery({
+    ...activityRefresh(filters),
     queryKey: hubKeys.overview(filters),
-    // A rolling range ends at the time of the request, including after undoing a zoom.
-    staleTime: filters.range ? 0 : 10_000,
     queryFn: () => getOverview(filters),
   });
 }

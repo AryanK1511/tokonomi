@@ -10,8 +10,10 @@ import entry from "../main.tsx?raw";
 
 const requests = vi.fn(hubFetchMock);
 const calls = (path: string) =>
-  requests.mock.calls.map(([input]) => new URL(String(input), "http://hub.test"))
-    .filter((url) => url.pathname === "/api/v1/" + path).map((url) => url.searchParams);
+  requests.mock.calls
+    .map(([input]) => new URL(String(input), "http://hub.test"))
+    .filter((url) => url.pathname === "/api/v1/" + path)
+    .map((url) => url.searchParams);
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 
 beforeEach(() => {
@@ -30,13 +32,31 @@ it("uses the local brand typefaces, saves the selected theme and preserves filte
   const user = userEvent.setup();
   renderAppAt("/?range=7d&tool=codex&tool=claude_code&interval=hour&model=gpt-5");
   const nav = within(await screen.findByRole("navigation", { name: "Primary" }));
-  expect(nav.getAllByRole("link").map((link) => link.textContent?.trim())).toEqual(
-    ["Overview", "Analytics", "Sessions", "Projects", "Machines", "Settings"],
-  );
-  expect(screen.queryByRole("button", { name: /launch agent|resume session|send prompt/i })).toBeNull();
+  expect(nav.getAllByRole("link").map((link) => link.textContent?.trim())).toEqual([
+    "Overview",
+    "Analytics",
+    "Sessions",
+    "Projects",
+    "Machines",
+    "Settings",
+  ]);
+  expect(
+    screen.queryByRole("button", { name: /launch agent|resume session|send prompt/i }),
+  ).toBeNull();
   expect(document.documentElement).toHaveClass("dark");
   for (const name of ["geist", "space-grotesk", "ibm-plex-mono"]) expect(entry).toContain(name);
-  for (const token of ["Space Grotesk", "IBM Plex Mono", "Geist", "tabular-nums", "#DA7856", "#F8F6EF", "#FFFCF6", "#262521", "#141414", "#F9F8F4"]) {
+  for (const token of [
+    "Space Grotesk",
+    "IBM Plex Mono",
+    "Geist",
+    "tabular-nums",
+    "#DA7856",
+    "#F8F6EF",
+    "#FFFCF6",
+    "#262521",
+    "#141414",
+    "#F9F8F4",
+  ]) {
     expect(styles).toContain(token);
   }
   await user.click(button(/switch to light theme/i));
@@ -59,7 +79,14 @@ it("distinguishes spend, subscription fees, unpriced models and excluded plans a
   renderAppAt("/");
   expect(await screen.findByRole("heading", { name: "Usage over time" })).toBeVisible();
   expect(await screen.findByRole("heading", { name: "Subscription ROI" })).toBeVisible();
-  for (const name of ["Actual spend", "Estimated API spend", "API-equivalent value", "Effective cost", "Excluded", "Month to date"]) {
+  for (const name of [
+    "Actual spend",
+    "Estimated API spend",
+    "API-equivalent value",
+    "Effective cost",
+    "Excluded",
+    "Month to date",
+  ]) {
     expect((await screen.findAllByText(name))[0]).toBeVisible();
   }
   expect(screen.getByText(/claude-experimental-preview-202612/)).toBeVisible();
@@ -98,7 +125,11 @@ it("freezes the chart bounds for keyboard and click drill-down, and keeps filter
   await user.click(button("API-equivalent value"));
   await waitFor(() => expect(calls("sessions").at(-1)?.get("measure")).toBe("cost"));
   await user.click(screen.getAllByRole("button", { name: /Show sessions for/ })[2]);
-  await waitFor(() => expect(calls("sessions").at(-1)?.get("bucket_start_us")).toBe(String(report.burn_series[2].start_us)));
+  await waitFor(() =>
+    expect(calls("sessions").at(-1)?.get("bucket_start_us")).toBe(
+      String(report.burn_series[2].start_us),
+    ),
+  );
   await user.click(button("Clear selection"));
   expect(screen.queryByRole("heading", { name: "Contributing sessions" })).toBeNull();
   const sessions = screen.getByRole("link", { name: "Sessions" });
@@ -116,7 +147,9 @@ it("zooms a drag selection and restores the original rolling window without losi
   fireEvent.pointerDown(points[1], { button: 0, pointerId: 1 });
   fireEvent.pointerEnter(points[4], { pointerId: 1 });
   fireEvent.pointerUp(points[4], { button: 0, pointerId: 1 });
-  await waitFor(() => expect(calls("overview").at(-1)?.get("since_us")).toBe(String(report.burn_series[1].start_us)));
+  await waitFor(() =>
+    expect(calls("overview").at(-1)?.get("since_us")).toBe(String(report.burn_series[1].start_us)),
+  );
   expect(calls("overview").at(-1)?.get("until_us")).toBe(String(report.burn_series[4].end_us));
   expect(calls("overview").at(-1)?.get("tool")).toBe("codex");
   await user.click(button("Undo zoom"));
@@ -128,10 +161,19 @@ it("clears stale numbers when a request fails, then keeps the controls available
   const user = userEvent.setup();
   let failed = true;
   requests.mockImplementation((url, init) => {
-    if (!String(url).startsWith("/api/v1/overview?") || !String(url).includes("interval=week")) return hubFetchMock(url, init);
-    return Promise.resolve(failed
-      ? Response.json({ error: "Unavailable" }, { status: 503 })
-      : Response.json({ ...hub.getOverview(), session_count: 0, by_tool: [], burn_series: [], unpriced_events: 0 }));
+    if (!String(url).startsWith("/api/v1/overview?") || !String(url).includes("interval=week"))
+      return hubFetchMock(url, init);
+    return Promise.resolve(
+      failed
+        ? Response.json({ error: "Unavailable" }, { status: 503 })
+        : Response.json({
+            ...hub.getOverview(),
+            session_count: 0,
+            by_tool: [],
+            burn_series: [],
+            unpriced_events: 0,
+          }),
+    );
   });
   renderAppAt("/");
   await screen.findByText("$9.87");
@@ -143,4 +185,48 @@ it("clears stale numbers when a request fails, then keeps the controls available
   await user.click(button(/retry/i));
   expect(await screen.findByText(/No activity in this range/i)).toBeVisible();
   expect(interval).toBeVisible();
+});
+
+// Covers: R-VIEW-13 R-TIME-3 R-NAV-3
+it.each([
+  ["/machines?since_us=100&until_us=200", "machines", true],
+  ["/?range=7d", "overview", true],
+  ["/sessions?range=24h", "sessions", true],
+  ["/analytics?range=30d", "attribution", true],
+  ["/?since_us=100&until_us=200", "overview", false],
+])(
+  "refreshes idle machine health and rolling usage without moving fixed windows on %s",
+  async (path, resource, refreshes) => {
+    vi.useFakeTimers();
+    try {
+      renderAppAt(path);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      const initial = calls(resource).length;
+      expect(initial).toBeGreaterThan(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(61_000);
+      });
+      expect(calls(resource).length).toBe(initial + (refreshes ? 1 : 0));
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  },
+);
+
+// Covers: R-VIEW-17
+it("discloses the scope of a project deletion and leaves transcripts intact on cancel", async () => {
+  const user = userEvent.setup();
+  renderAppAt("/settings?section=privacy");
+  await user.selectOptions(await screen.findByLabelText("Delete transcripts by"), "project");
+  await user.type(screen.getByLabelText("Project"), "git.example/team/editor");
+  await user.click(button("Review deletion"));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(/git\.example\/team\/editor/)).toHaveTextContent(
+    /across all machines, including subagents/i,
+  );
+  await user.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 });

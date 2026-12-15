@@ -1,5 +1,6 @@
 import { parseMetricsJson } from "../exact-json";
 import { fetchJson } from "../http";
+import type { ActivityFilters } from "./types";
 
 export function hubFetch<T>(
   path: string,
@@ -19,6 +20,11 @@ export function sendJson(method: string, body: unknown): RequestInit {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+// Rolling windows can lose old events even while the Hub is idle.
+export function activityRefresh({ range }: ActivityFilters) {
+  return range && range !== "all" ? { staleTime: 0, refetchInterval: 60_000 } : {};
 }
 
 export function withFilters(

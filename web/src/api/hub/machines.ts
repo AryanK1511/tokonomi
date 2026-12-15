@@ -32,6 +32,7 @@ export function useMachinesQuery(filters: ActivityFilters = {}, enabled = true) 
   return useQuery({
     queryKey: hubKeys.machines(filters),
     queryFn: () => getMachines(filters),
+    refetchInterval: 60_000,
     enabled,
   });
 }

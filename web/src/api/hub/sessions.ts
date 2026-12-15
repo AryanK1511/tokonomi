@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { filteredPath, getMetrics } from "./client";
+import { activityRefresh, filteredPath, getMetrics } from "./client";
 import type { ActivityFilters } from "./types";
 import type { SessionDetailResponse } from "./generated/SessionDetailResponse";
 import type { SessionsResponse } from "./generated/SessionsResponse";
@@ -35,6 +35,7 @@ export function getSessionDetail(
 
 export function useSessionsQuery(filters: SessionFilters, enabled = true) {
   return useQuery({
+    ...activityRefresh(filters),
     queryKey: hubKeys.sessions(filters),
     queryFn: () => getSessions(filters),
     enabled,
