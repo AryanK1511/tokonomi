@@ -1,11 +1,9 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use tokonomi_core::model::TraceFormat;
 
-use rusqlite::{Connection, params};
 use serde_json::Value;
-use tokonomi_core::model::Tool;
+use tokonomi_core::model::{Tool, TraceFormat};
 use tokonomi_integrations::parsers::{claude::is_claude_subagent_path, codex::parent_thread_id};
 
 pub fn session_id_for(tool: Tool, path: &Path) -> String {
@@ -28,39 +26,6 @@ fn filename_id(tool: Tool, path: &Path) -> String {
         (Some(TraceFormat::CodexJsonl), Some((start, _))) => stem[start..].to_owned(),
         _ => stem,
     }
-}
-
-pub(crate) fn table_has_column(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-) -> Result<bool, rusqlite::Error> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    for name in names {
-        if name? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-pub(crate) fn rows_after(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-    after: Option<i64>,
-) -> Result<Vec<(i64, Vec<u8>)>, rusqlite::Error> {
-    if !table_has_column(conn, table, column)? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn.prepare(&format!(
-        "SELECT idx, {column} FROM {table} WHERE idx > ?1 ORDER BY idx"
-    ))?;
-    let rows = stmt.query_map(params![after.unwrap_or(i64::MIN)], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?;
-    rows.collect()
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

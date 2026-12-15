@@ -11,4 +11,6 @@ pub mod registry;
 pub(crate) use registry::tools;
 
 pub use reader::tail as read_jsonl_tail;
-pub use tools::antigravity::database::{AntigravityScanResult, read_antigravity_conversation_db};
+pub use tools::antigravity::database::{
+    AntigravityScanResult, read_antigravity_conversation_db, read_antigravity_trace_db,
+};

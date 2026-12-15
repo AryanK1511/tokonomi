@@ -10,7 +10,8 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokonomi_core::model::{ParseWarning, UsageEvent};
 
-use crate::reader::{source_error, table_exists};
+use crate::reader::{columns, source_error, table_exists};
+use tokonomi_core::trace::{AntigravityExport, export_antigravity_rows};
 use tokonomi_store::StoreError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,7 +25,46 @@ pub(super) fn open_readonly(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_millis(5_000))?;
+    conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
     Ok(conn)
+}
+
+fn trace_rows(
+    conn: &Connection,
+    table: &str,
+    after: Option<i64>,
+) -> rusqlite::Result<Vec<(i64, Vec<u8>)>> {
+    let fields = columns(conn, table)?;
+    let column = if fields.contains("data") {
+        "data"
+    } else if table == "steps" && fields.contains("metadata") {
+        "metadata"
+    } else {
+        return Ok(Vec::new());
+    };
+    conn.prepare(&format!(
+        "SELECT idx, {column} FROM {table} WHERE idx > ?1 ORDER BY idx"
+    ))?
+    .query_map([after.unwrap_or(i64::MIN)], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
+pub fn read_antigravity_trace_db(
+    path: &Path,
+    last_row_idx: Option<i64>,
+    last_meta_idx: Option<i64>,
+) -> Result<AntigravityExport, StoreError> {
+    let mut conn = open_readonly(path).map_err(source_error)?;
+    let tx = conn.transaction().map_err(source_error)?;
+    let steps = trace_rows(&tx, "steps", last_row_idx).map_err(source_error)?;
+    let meta = trace_rows(&tx, "gen_metadata", last_meta_idx).map_err(source_error)?;
+    drop(tx);
+    Ok(export_antigravity_rows(
+        &steps,
+        &meta,
+        last_row_idx,
+        last_meta_idx,
+    ))
 }
 
 fn parse_summary_timestamp(raw: &str) -> Option<Timestamp> {
