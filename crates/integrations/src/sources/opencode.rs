@@ -103,10 +103,18 @@ fn collect(
             continue;
         };
         if let Some(mut event) = assistant(tool, &session, &key, &v, v2) {
+            let session_field = |index: usize| -> rusqlite::Result<Option<String>> {
+                Ok(row
+                    .get_ref(index)?
+                    .as_str()
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned))
+            };
             if event.project.is_none() {
-                event.project = row.get(3)?;
+                event.project = session_field(3)?;
             }
-            event.parent_session_id = row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty());
+            event.parent_session_id = session_field(4)?;
             if event.parent_session_id.is_some() {
                 event.is_subagent = true;
                 event.subagent_id = Some(session);
@@ -138,4 +146,35 @@ pub(crate) fn read(tool: Tool, path: &Path, saved: Option<&SourceCursor>) -> Rea
         }
         Ok(events)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-INT-7 R-DISC-2
+    #[test]
+    fn malformed_session_fields_do_not_abort_the_message_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE session(id TEXT, directory TEXT, parent_id TEXT);
+             INSERT INTO session VALUES ('bad', x'ff', CAST(x'ff' AS TEXT)), ('good', '/work', 'parent');
+             CREATE TABLE message(id TEXT, session_id TEXT, data TEXT);",
+        )?;
+        db.execute(
+            "INSERT INTO message SELECT id, id, ?1 FROM session",
+            [r#"{"role":"assistant","modelID":"m","time":{"created":1767225601000},"tokens":{"input":1,"output":2}}"#],
+        )?;
+        let tool = "opencode".parse()?;
+        let mut events = Vec::new();
+        collect(tool, &db, "message", false, &mut events)?;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].project, None);
+        assert_eq!(events[0].parent_session_id, None);
+        assert_eq!(events[1].project.as_deref(), Some("/work"));
+        assert_eq!(events[1].parent_session_id.as_deref(), Some("parent"));
+        assert!(collect(tool, &db, "missing", false, &mut events).is_err());
+        Ok(())
+    }
 }

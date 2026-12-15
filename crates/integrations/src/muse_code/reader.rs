@@ -39,7 +39,7 @@ fn record(
                 state.project = Some(cwd.into());
             }
             state.model = text(&config["model_id"]).map(str::to_owned);
-            state.provider = text(&config["provider_id"]).map(str::to_owned);
+            state.provider = provider_id(&config["provider_id"]);
             return None;
         }
         "runtime.session.route_facts" => {

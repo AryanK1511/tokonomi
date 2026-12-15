@@ -1,6 +1,6 @@
 use crate::icons::{PNG_LIMIT, clean_png, decode_icon};
 use crate::reader::{Batch, ReadResult, tail};
-use crate::sources::usage::portable_identifier;
+use crate::sources::usage::{portable_identifier, provider_id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -196,7 +196,7 @@ impl CustomManifest {
             tool: self.id,
             session_id: session_id.to_owned(),
             model: metadata("model")?.to_owned(),
-            provider: metadata("provider").map(str::to_owned),
+            provider: field("provider").and_then(provider_id),
             billing_observed_us: None,
             billing_method: None,
             plan: None,
