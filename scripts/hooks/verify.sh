@@ -11,6 +11,10 @@ echo "==> cargo clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> tests"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+test_home=$(mktemp -d)
+trap 'rm -rf -- "$test_home"' EXIT
+export HOME="$test_home"
 if command -v cargo-nextest >/dev/null 2>&1; then
   cargo nextest run --workspace --no-tests=pass
 else

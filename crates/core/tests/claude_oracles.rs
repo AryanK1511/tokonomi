@@ -3,7 +3,7 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use tokonomi_core::model::{Tool, merge_events};
-use tokonomi_core::parsers::claude::{
+use tokonomi_integrations::parsers::claude::{
     ClaudeParseContext, is_claude_subagent_path, parse_claude_bytes,
 };
 

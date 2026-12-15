@@ -106,22 +106,34 @@ proptest! {
         };
         let id = compute_event_id(Tool::ClaudeCode, "sess", "key");
         let e1 = UsageEvent {
+            provider: None,
+            billing_observed_us: None,
+            actual_spend_nanodollars: None,
+            response_hash: None,
             event_id: id.clone(),
             tool: Tool::ClaudeCode,
             model: String::new(),
             session_id: "sess".to_owned(),
             is_subagent: false,
             subagent_id: None,
+            project: None,
+            parent_session_id: None,
             timestamp: dt1,
             tokens: t1,
         };
         let e2 = UsageEvent {
+            provider: None,
+            billing_observed_us: None,
+            actual_spend_nanodollars: None,
+            response_hash: None,
             event_id: id,
             tool: Tool::ClaudeCode,
             model: "claude-sonnet-4-6".to_owned(),
             session_id: "sess".to_owned(),
             is_subagent: true,
             subagent_id: Some("agent-1".to_owned()),
+            project: None,
+            parent_session_id: None,
             timestamp: dt2,
             tokens: t2,
         };
@@ -156,12 +168,18 @@ fn normalize_event_discards_all_zero_tokens_and_keeps_nonzero()
         .ok()
         .ok_or("invalid ts")?;
     let zero_event = UsageEvent {
+        provider: None,
+        billing_observed_us: None,
+        actual_spend_nanodollars: None,
+        response_hash: None,
         event_id: compute_event_id(Tool::Codex, "s", "k"),
         tool: Tool::Codex,
         model: "gpt-5".to_owned(),
         session_id: "s".to_owned(),
         is_subagent: false,
         subagent_id: None,
+        project: None,
+        parent_session_id: None,
         timestamp: ts,
         tokens: TokenCounts::default(),
     };
@@ -181,12 +199,18 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         .ok()
         .ok_or("invalid ts")?;
     let event = UsageEvent {
+        provider: Some("anthropic".to_owned()),
+        billing_observed_us: None,
+        actual_spend_nanodollars: Some(1_000),
+        response_hash: Some("a".repeat(64)),
         event_id: compute_event_id(Tool::ClaudeCode, "s1", "k1"),
         tool: Tool::ClaudeCode,
         model: "claude-opus-4-6".to_owned(),
         session_id: "s1".to_owned(),
         is_subagent: false,
         subagent_id: None,
+        project: Some("github.com/acme/repo".to_owned()),
+        parent_session_id: None,
         timestamp: ts,
         tokens: TokenCounts {
             input_tokens: 10,
@@ -201,6 +225,9 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
     let obj = val.as_object().ok_or("expected JSON object")?;
     let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
     let allowed_keys: BTreeSet<&str> = [
+        "provider",
+        "actual_spend_nanodollars",
+        "response_hash",
         "event_id",
         "tool",
         "model",
@@ -209,6 +236,8 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         "subagent_id",
         "timestamp",
         "tokens",
+        "project",
+        "parent_session_id",
     ]
     .into_iter()
     .collect();

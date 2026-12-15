@@ -1,0 +1,230 @@
+use axum::Json;
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use tokonomi_core::model::Tool;
+use tokonomi_store::hub::{TraceDeletion, TranscriptTurnKind};
+use ts_rs::TS;
+
+use super::sessions::OptionalToolQuery;
+use super::{DAY_US, bad_request, format_ts_us, not_found};
+use crate::{HubState, error_response, store_err};
+
+pub(super) fn doc_kind_to_role(kind: tokonomi_core::trace::TraceDocKind) -> &'static str {
+    match kind {
+        tokonomi_core::trace::TraceDocKind::Prompt => "user",
+        tokonomi_core::trace::TraceDocKind::Reply => "assistant",
+        tokonomi_core::trace::TraceDocKind::ToolCall => "tool_call",
+        tokonomi_core::trace::TraceDocKind::ToolOutput => "tool_result",
+    }
+}
+
+fn turn_kind_to_role(kind: TranscriptTurnKind) -> &'static str {
+    match kind {
+        TranscriptTurnKind::Prompt => "user",
+        TranscriptTurnKind::Reply => "assistant",
+        TranscriptTurnKind::Thinking => "thinking",
+        TranscriptTurnKind::ToolCall => "tool_call",
+        TranscriptTurnKind::ToolOutput => "tool_result",
+    }
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, rename = "DeleteTracesResponse")]
+struct DeleteTracesResponseDto {
+    deleted_chunks: u64,
+    deleted_sessions: u64,
+    usage_events_preserved: bool,
+}
+
+#[derive(Serialize, TS)]
+#[ts(rename = "TraceTurn")]
+struct TraceTurnDto {
+    turn_index: usize,
+    timestamp: Option<String>,
+    #[ts(type = r#""user" | "assistant" | "tool_call" | "tool_result" | "thinking""#)]
+    role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    tool_name: Option<String>,
+    content: String,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export, rename = "TraceSessionResponse")]
+struct TraceSessionResponseDto {
+    machine_id: String,
+    machine_hostname: String,
+    session_id: String,
+    tool: Tool,
+    project: Option<String>,
+    started_at: Option<String>,
+    turn_count: usize,
+    skipped_chunks: u64,
+    turns: Vec<TraceTurnDto>,
+}
+
+pub(crate) async fn trace_session_route(
+    State(state): State<HubState>,
+    UrlPath((machine_id, session_id)): UrlPath<(String, String)>,
+    Query(query): Query<OptionalToolQuery>,
+) -> Response {
+    let tool = match state.parse_tool(query.tool.as_deref()) {
+        Ok(t) => t,
+        Err(err) => return bad_request(err),
+    };
+    let transcript = match state.store.read_session_transcript(
+        state.blobs.as_ref(),
+        &machine_id,
+        &session_id,
+        tool,
+    ) {
+        Ok(Some(t)) => t,
+        Ok(None) => return not_found("trace transcript not found"),
+        Err(err) => return error_response(&store_err(err)),
+    };
+
+    let hostname = match state.store.list_machine_records() {
+        Ok(recs) => recs
+            .into_iter()
+            .find(|r| r.machine_id == machine_id)
+            .map_or_else(|| machine_id.clone(), |r| r.hostname),
+        Err(err) => return error_response(&store_err(err)),
+    };
+    let session_meta = state
+        .store
+        .get_session_detail(&machine_id, &session_id, Some(transcript.tool))
+        .ok()
+        .flatten();
+    let project = session_meta
+        .as_ref()
+        .and_then(|d| d.session.project.clone());
+    let started_at = session_meta
+        .as_ref()
+        .map(|d| format_ts_us(d.session.first_event_us))
+        .or_else(|| {
+            transcript
+                .turns
+                .iter()
+                .find_map(|t| t.timestamp_us)
+                .map(format_ts_us)
+        });
+
+    let turns: Vec<TraceTurnDto> = transcript
+        .turns
+        .into_iter()
+        .map(|t| TraceTurnDto {
+            turn_index: t.turn_index,
+            timestamp: t.timestamp_us.map(format_ts_us),
+            role: turn_kind_to_role(t.kind),
+            model: t.model,
+            tool_name: t.tool_name,
+            content: t.content,
+        })
+        .collect();
+    let turn_count = turns.len();
+
+    (
+        StatusCode::OK,
+        Json(TraceSessionResponseDto {
+            machine_id: transcript.machine_id,
+            machine_hostname: hostname,
+            session_id: transcript.session_id,
+            tool: transcript.tool,
+            project,
+            started_at,
+            turn_count,
+            skipped_chunks: transcript.skipped_chunks,
+            turns,
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export, optional_fields)]
+struct DeleteTracesRequest {
+    machine_id: Option<String>,
+    project: Option<String>,
+    session_id: Option<String>,
+    tool: Option<String>,
+    older_than_days: Option<u64>,
+}
+
+pub(crate) async fn delete_traces_route(
+    State(state): State<HubState>,
+    body: axum::body::Bytes,
+) -> Response {
+    const TARGETS: &str = "Send a JSON body with exactly one target: machine_id, project, machine_id and session_id (optional tool), or older_than_days >= 1.";
+    // A null selector must not be treated as an omitted, less restrictive selector.
+    let fields = match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) {
+        Ok(fields) if fields.values().any(serde_json::Value::is_null) => {
+            return bad_request("null deletion selector");
+        }
+        Ok(fields) => fields,
+        Err(_) => return bad_request(TARGETS),
+    };
+    let req: DeleteTracesRequest = match serde_json::from_value(fields.into()) {
+        Ok(r) => r,
+        Err(_) => return bad_request(TARGETS),
+    };
+
+    if [&req.machine_id, &req.session_id, &req.project, &req.tool]
+        .into_iter()
+        .flatten()
+        .any(|s| s.trim().is_empty())
+    {
+        return bad_request("deletion selectors must not be blank");
+    }
+    let tool = match state.parse_tool(req.tool.as_deref()) {
+        Ok(None) if req.tool.is_some() => return bad_request("specify a single tool or omit tool"),
+        Ok(t) => t,
+        Err(err) => return bad_request(err),
+    };
+    let target = match (
+        req.machine_id,
+        req.session_id,
+        req.project,
+        tool,
+        req.older_than_days,
+    ) {
+        (Some(machine_id), Some(session_id), None, Some(tool), None) => TraceDeletion::Session {
+            machine_id,
+            session_id,
+            tool,
+        },
+        (Some(machine_id), Some(session_id), None, None, None) => TraceDeletion::SessionAnyTool {
+            machine_id,
+            session_id,
+        },
+        (Some(machine_id), None, None, None, None) => TraceDeletion::Machine { machine_id },
+        (None, None, Some(project), None, None) => TraceDeletion::Project { project },
+        (None, None, None, None, Some(days)) if days >= 1 => {
+            let age = i64::try_from(days)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(DAY_US);
+            TraceDeletion::OlderThan {
+                before_us: state.clock.now_us().saturating_sub(age),
+            }
+        }
+        _ => return bad_request(TARGETS),
+    };
+
+    match state.delete_traces(&target) {
+        Ok(report) => (
+            StatusCode::OK,
+            Json(DeleteTracesResponseDto {
+                deleted_chunks: report.chunks_deleted,
+                deleted_sessions: report.sessions_deleted,
+                usage_events_preserved: true,
+            }),
+        )
+            .into_response(),
+        Err(err) => error_response(&err),
+    }
+}

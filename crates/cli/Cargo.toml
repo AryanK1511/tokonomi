@@ -1,4 +1,6 @@
 [package]
+default-run = "tokonomi"
+build = "src/build.rs"
 name = "tokonomi-cli"
 version.workspace = true
 edition.workspace = true
@@ -10,18 +12,40 @@ repository.workspace = true
 name = "tokonomi"
 path = "src/main.rs"
 
+[[bin]]
+name = "tokonomi-dist"
+path = "src/distribution.rs"
+
 [dependencies]
+base64.workspace = true
+flate2 = "1"
+ring = "0.17"
+rpassword = { version = "7.5", optional = true }
+shlex = "2"
+tar = { version = "0.4", default-features = false }
+tempfile.workspace = true
+zip = { version = "7", default-features = false }
+tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokonomi-agent = { path = "../agent", version = "0.1.0" }
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
-toml.workspace = true
+tokonomi-hub = { path = "../hub", version = "0.1.0", optional = true }
+
+[features]
+default = ["hub"]
+hub = ["dep:tokonomi-hub", "dep:rpassword"]
 
 [dev-dependencies]
+axum.workspace = true
+http-body-util.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+tower.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

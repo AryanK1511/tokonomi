@@ -17,7 +17,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 # Skip verification on pure Q&A / docs turns where no code, spec, or gate files changed.
-dirty="$(git status --porcelain -- Cargo.toml Cargo.lock crates SPEC.md spec scripts/hooks 2>/dev/null || true)"
+dirty="$(git status --porcelain -- Cargo.toml Cargo.lock crates spec scripts/hooks 2>/dev/null || true)"
 if [[ -z "$dirty" ]]; then
   exit 0
 fi

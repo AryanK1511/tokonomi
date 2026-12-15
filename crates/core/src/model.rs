@@ -1,52 +1,140 @@
-use std::fmt::Write as _;
 use std::str::FromStr;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+use ts_rs::TS;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tool {
-    ClaudeCode,
-    Codex,
-    Antigravity,
-}
+/// Validated inline wire ID. Reading historical data never requires its parser.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, TS)]
+#[ts(export, rename = "ToolId", type = "string")]
+pub struct Tool([u8; 64]);
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
-#[error("unknown tool: {0}")]
+#[error("invalid tool ID: {0}")]
 pub struct ParseToolError(pub String);
 
-impl Tool {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude_code",
-            Self::Codex => "codex",
-            Self::Antigravity => "antigravity",
+// Archive codecs and the original public constants survive even if a reader is removed.
+macro_rules! archive_formats {
+    ($($constant:ident => $codec:ident($id:literal)),+ $(,)?) => {
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        pub enum TraceFormat {
+            $($codec),+
         }
+
+        #[allow(non_upper_case_globals, reason = "preserve the original public Tool constants")]
+        impl Tool {
+            $(pub const $constant: Self = Self::literal($id);)+
+
+            pub fn archive_format(self) -> Option<TraceFormat> {
+                match self {
+                    $(Self::$constant => Some(TraceFormat::$codec),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+archive_formats!(
+    ClaudeCode => ClaudeJsonl("claude_code"),
+    Codex => CodexJsonl("codex"),
+    Antigravity => AntigravityDb("antigravity"),
+);
+
+impl Tool {
+    pub const fn matches_literal(self, id: &str) -> bool {
+        let other = Self::literal(id);
+        let mut index = 0;
+        while index < self.0.len() {
+            if self.0[index] != other.0[index] {
+                return false;
+            }
+            index += 1;
+        }
+        true
     }
+
+    pub const fn literal(id: &str) -> Self {
+        let bytes = id.as_bytes();
+        assert!(!bytes.is_empty() && bytes.len() <= 64 && bytes[0].is_ascii_lowercase());
+        let mut i = 1;
+        while i < bytes.len() {
+            assert!(bytes[i].is_ascii_lowercase() || bytes[i].is_ascii_digit() || bytes[i] == b'_');
+            i += 1;
+        }
+        Self::from_bytes(bytes)
+    }
+
+    const fn from_bytes(id: &[u8]) -> Self {
+        let mut bytes = [0; 64];
+        let mut i = 0;
+        while i < id.len() {
+            bytes[i] = id[i];
+            i += 1;
+        }
+        Self(bytes)
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0)
+            .unwrap_or_default()
+            .trim_end_matches('\0')
+    }
+}
+
+pub(crate) fn valid_integration_id(s: &str) -> bool {
+    s.len() <= 64
+        && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl FromStr for Tool {
     type Err = ParseToolError;
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "claude_code" | "claude-code" | "claude" => Ok(Self::ClaudeCode),
-            "codex" | "openai_codex" | "openai-codex" => Ok(Self::Codex),
-            "antigravity" | "agy" => Ok(Self::Antigravity),
-            _ => Err(ParseToolError(s.to_owned())),
+        if valid_integration_id(s) {
+            Ok(Self::from_bytes(s.as_bytes()))
+        } else {
+            Err(ParseToolError(s.to_string()))
         }
     }
 }
 
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+impl std::fmt::Debug for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Tool {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Tool {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct TokenCounts {
+    #[ts(type = "number | bigint")]
     pub input_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub output_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub thinking_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub cache_read_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub cache_write_5m_tokens: u64,
+    #[ts(type = "number | bigint")]
     pub cache_write_1h_tokens: u64,
 }
 
@@ -98,8 +186,45 @@ impl TokenCounts {
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentFilter {
+    #[default]
+    All,
+    Only,
+    Exclude,
+}
+
+impl SubagentFilter {
+    pub fn is_subagent(self) -> Option<bool> {
+        match self {
+            Self::All => None,
+            Self::Only => Some(true),
+            Self::Exclude => Some(false),
+        }
+    }
+}
+
+/// A sparse snapshot may inherit a provider or charge from an earlier response record.
+/// Absent fields use the event timestamp, so ordinary events need no extra payload.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BillingObservedUs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    charge: Option<i64>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UsageEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_observed_us: Option<Box<BillingObservedUs>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_spend_nanodollars: Option<u64>,
     pub event_id: String,
     pub tool: Tool,
     pub model: String,
@@ -108,6 +233,10 @@ pub struct UsageEvent {
     pub subagent_id: Option<String>,
     pub timestamp: Timestamp,
     pub tokens: TokenCounts,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -125,10 +254,12 @@ pub struct ParseOutput<C = ()> {
 }
 
 pub fn compute_event_id(tool: Tool, session_id: &str, native_key: &str) -> String {
-    let tool_id = tool.as_str();
-    let capacity = 24 + tool_id.len() + session_id.len() + native_key.len();
-    let mut payload = Vec::with_capacity(capacity);
-    for field in [tool_id, session_id, native_key] {
+    hash_fields(&[tool.as_str(), session_id, native_key])
+}
+
+pub(crate) fn hash_fields(fields: &[&str]) -> String {
+    let mut payload = Vec::new();
+    for field in fields {
         let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
         payload.extend_from_slice(&len.to_be_bytes());
         payload.extend_from_slice(field.as_bytes());
@@ -151,6 +282,47 @@ fn pick_preferred_string(existing: &str, incoming: &str, incoming_is_newer: bool
         existing.to_owned()
     } else {
         incoming.to_owned()
+    }
+}
+
+fn pick_optional(
+    existing: &Option<String>,
+    incoming: &Option<String>,
+    incoming_is_newer: bool,
+) -> Option<String> {
+    let existing = existing.as_deref().filter(|s| !s.is_empty());
+    let incoming = incoming.as_deref().filter(|s| !s.is_empty());
+    match (existing, incoming) {
+        (Some(a), Some(b)) => Some(if incoming_is_newer { b } else { a }.to_owned()),
+        (a, b) => a.or(b).map(str::to_owned),
+    }
+}
+
+fn latest_evidence<T: Clone>(
+    existing: &UsageEvent,
+    incoming: &UsageEvent,
+    value: impl Fn(&UsageEvent) -> Option<&T>,
+    observed: impl Fn(&BillingObservedUs) -> Option<i64>,
+) -> (Option<T>, Option<i64>) {
+    let latest = [existing, incoming]
+        .into_iter()
+        .filter_map(|e| {
+            let value = value(e)?;
+            let time = e.timestamp.as_microsecond();
+            let at = e
+                .billing_observed_us
+                .as_deref()
+                .and_then(&observed)
+                .unwrap_or(time);
+            Some((at.min(time), value))
+        })
+        .max_by_key(|(at, _)| *at);
+    match latest {
+        Some((at, value)) => {
+            let event_time = existing.timestamp.max(incoming.timestamp).as_microsecond();
+            (Some(value.clone()), (at < event_time).then_some(at))
+        }
+        None => (None, None),
     }
 }
 
@@ -179,7 +351,31 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         (None, None) => None,
     };
 
+    let (provider, provider_at) = latest_evidence(
+        existing,
+        incoming,
+        |e| e.provider.as_ref().filter(|s| !s.is_empty()),
+        |t| t.provider,
+    );
+    let (actual_spend_nanodollars, charge_at) = latest_evidence(
+        existing,
+        incoming,
+        |e| e.actual_spend_nanodollars.as_ref(),
+        |t| t.charge,
+    );
+    let observed = BillingObservedUs {
+        provider: provider_at,
+        charge: charge_at,
+    };
     UsageEvent {
+        billing_observed_us: (observed != BillingObservedUs::default()).then(|| Box::new(observed)),
+        provider,
+        actual_spend_nanodollars,
+        response_hash: pick_optional(
+            &existing.response_hash,
+            &incoming.response_hash,
+            incoming_is_newer,
+        ),
         event_id: existing.event_id.clone(),
         tool: existing.tool,
         model,
@@ -188,6 +384,12 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         subagent_id,
         timestamp: existing.timestamp.max(incoming.timestamp),
         tokens: existing.tokens.max_with(&incoming.tokens),
+        project: pick_optional(&existing.project, &incoming.project, incoming_is_newer),
+        parent_session_id: pick_optional(
+            &existing.parent_session_id,
+            &incoming.parent_session_id,
+            incoming_is_newer,
+        ),
     }
 }
 
@@ -199,146 +401,6 @@ pub fn normalize_event(event: UsageEvent) -> Option<UsageEvent> {
     }
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a_2f98,
-        0x7137_4491,
-        0xb5c0_fbcf,
-        0xe9b5_dba5,
-        0x3956_c25b,
-        0x59f1_11f1,
-        0x923f_82a4,
-        0xab1c_5ed5,
-        0xd807_aa98,
-        0x1283_5b01,
-        0x2431_85be,
-        0x550c_7dc3,
-        0x72be_5d74,
-        0x80de_b1fe,
-        0x9bdc_06a7,
-        0xc19b_f174,
-        0xe49b_69c1,
-        0xefbe_4786,
-        0x0fc1_9dc6,
-        0x240c_a1cc,
-        0x2de9_2c6f,
-        0x4a74_84aa,
-        0x5cb0_a9dc,
-        0x76f9_88da,
-        0x983e_5152,
-        0xa831_c66d,
-        0xb003_27c8,
-        0xbf59_7fc7,
-        0xc6e0_0bf3,
-        0xd5a7_9147,
-        0x06ca_6351,
-        0x1429_2967,
-        0x27b7_0a85,
-        0x2e1b_2138,
-        0x4d2c_6dfc,
-        0x5338_0d13,
-        0x650a_7354,
-        0x766a_0abb,
-        0x81c2_c92e,
-        0x9272_2c85,
-        0xa2bf_e8a1,
-        0xa81a_664b,
-        0xc24b_8b70,
-        0xc76c_51a3,
-        0xd192_e819,
-        0xd699_0624,
-        0xf40e_3585,
-        0x106a_a070,
-        0x19a4_c116,
-        0x1e37_6c08,
-        0x2748_774c,
-        0x34b0_bcb5,
-        0x391c_0cb3,
-        0x4ed8_aa4a,
-        0x5b9c_ca4f,
-        0x682e_6ff3,
-        0x748f_82ee,
-        0x78a5_636f,
-        0x84c8_7814,
-        0x8cc7_0208,
-        0x90be_fffa,
-        0xa450_6ceb,
-        0xbef9_a3f7,
-        0xc671_78f2,
-    ];
-
-    let mut state: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-
-    let bit_len = u64::try_from(data.len())
-        .unwrap_or(u64::MAX)
-        .wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for block in padded.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(h);
-    }
-
-    let mut hex = String::with_capacity(64);
-    for word in state {
-        let _ = write!(hex, "{word:08x}");
-    }
-    hex
+pub fn sha256_hex(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
 }

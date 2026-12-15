@@ -1,0 +1,11 @@
+{
+  "id": "fourth",
+  "name": "Fourth Studio",
+  "color": "#2694B8",
+  "fields": {
+    "timestamp": "/at", "session_id": "/sid", "response_id": "/result/id",
+    "model": "/result/model", "provider": "/via", "project": "/cwd",
+    "input_tokens": "/usage/in", "output_tokens": "/usage/out",
+    "cache_read_tokens": "/usage/cache"
+  }
+}

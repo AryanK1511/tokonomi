@@ -1,0 +1,9 @@
+DROP TABLE integration_inventory;
+DROP TABLE trace_cursors;
+DROP TABLE source_cursors;
+DROP TABLE trace_fts;
+DROP TABLE trace_chunks;
+DROP TABLE sessions;
+DROP TABLE usage_events;
+DROP TABLE join_tokens;
+DROP TABLE machines;

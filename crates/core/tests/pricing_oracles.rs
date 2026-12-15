@@ -5,10 +5,9 @@ use jiff::Timestamp;
 use proptest::prelude::*;
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::pricing::{
-    CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, PricingConfig,
-    RateCard, TierMode, bundled_price_catalog, compute_roi_bps, format_usd_from_nanodollars,
-    lookup_rate_card, merge_source_catalogs, parse_litellm_catalog, parse_models_dev_catalog,
-    price_events, price_tokens, select_active_catalog,
+    CatalogParseError, LONG_CONTEXT_THRESHOLD_TOKENS, ModelRates, PriceCatalog, RateCard, TierMode,
+    format_usd_from_nanodollars, lookup_rate_card, merge_source_catalogs, parse_litellm_catalog,
+    parse_models_dev_catalog, price_events, price_tokens,
 };
 
 fn ts(secs: i64) -> Timestamp {
@@ -17,12 +16,18 @@ fn ts(secs: i64) -> Timestamp {
 
 fn make_event(tool: Tool, model: &str, key: &str, tokens: TokenCounts) -> UsageEvent {
     UsageEvent {
+        provider: None,
+        billing_observed_us: None,
+        actual_spend_nanodollars: None,
+        response_hash: None,
         event_id: compute_event_id(tool, "sess-1", key),
         tool,
         model: model.to_owned(),
         session_id: "sess-1".to_owned(),
         is_subagent: false,
         subagent_id: None,
+        project: None,
+        parent_session_id: None,
         timestamp: ts(1_765_000_000),
         tokens,
     }
@@ -98,13 +103,20 @@ fn naive_event_picodollars(tokens: &TokenCounts, card: &RateCard) -> u128 {
 #[test]
 fn pricing_source_contains_zero_floating_point_types_and_computes_exact_nanodollars()
 -> Result<(), Box<dyn std::error::Error>> {
-    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let pricing_src = std::fs::read_to_string(src_dir.join("pricing.rs"))?;
-    for forbidden in ["f32", "f64", "as f32", "as f64"] {
-        assert!(
-            !pricing_src.contains(forbidden),
-            "pricing.rs must not use floating-point token `{forbidden}`"
-        );
+    let pricing_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pricing");
+    for entry in std::fs::read_dir(&pricing_dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let src = std::fs::read_to_string(&path)?;
+            let prod = src.split("#[cfg(test)]").next().unwrap_or("");
+            for forbidden in ["f32", "f64", "as f32", "as f64"] {
+                assert!(
+                    !prod.contains(forbidden),
+                    "{} must not use floating-point token `{forbidden}`",
+                    path.display()
+                );
+            }
+        }
     }
 
     let rates = ModelRates {
@@ -211,25 +223,11 @@ fn unpriced_models_are_reported_without_failing_query() {
         ),
     ];
 
-    let report = price_events(&events, &catalog, &PricingConfig::default());
+    let report = price_events(&events, &catalog);
     assert_eq!(report.total_cost_nanodollars, 1_000_000);
     assert_eq!(report.unpriced_events, 2);
     assert!(report.unpriced_models.contains("gpt-6.2-sol"));
     assert_eq!(report.cost_by_tool.get(&Tool::Codex), Some(&0));
-}
-
-// Covers: R-PR-4
-proptest! {
-    #[test]
-    fn roi_bps_integer_calculation_and_zero_plan_none(
-        cost in 0u64..1_000_000_000_000,
-        plan in 1u64..1_000_000_000_000,
-    ) {
-        prop_assert_eq!(compute_roi_bps(cost, 0), None);
-        let expected = u64::try_from((u128::from(cost) * 10_000) / u128::from(plan))
-            .unwrap_or(u64::MAX);
-        prop_assert_eq!(compute_roi_bps(cost, plan), Some(expected));
-    }
 }
 
 // Covers: R-PR-5
@@ -310,7 +308,7 @@ fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumula
             },
         ),
     ];
-    let rep_whole = price_events(&whole_events, &catalog1, &PricingConfig::default());
+    let rep_whole = price_events(&whole_events, &catalog1);
     assert_eq!(rep_whole.total_cost_nanodollars, 1_027_506_000);
 
     let marginal_events = vec![make_event(
@@ -323,7 +321,7 @@ fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumula
             ..TokenCounts::default()
         },
     )];
-    let rep_marginal = price_events(&marginal_events, &catalog1, &PricingConfig::default());
+    let rep_marginal = price_events(&marginal_events, &catalog1);
     assert_eq!(rep_marginal.total_cost_nanodollars, 340_000_000);
 
     let rounding_events = vec![
@@ -346,14 +344,14 @@ fn per_event_long_context_tiering_whole_request_marginal_and_picodollar_accumula
             },
         ),
     ];
-    let rep_r1 = price_events(&rounding_events, &catalog1, &PricingConfig::default());
+    let rep_r1 = price_events(&rounding_events, &catalog1);
     assert_eq!(rep_r1.total_cost_nanodollars, 625);
 
     let mut catalog2 = catalog1;
     if let Some(card) = catalog2.models.get_mut("custom-gemini") {
         card.base.cache_read_micro_per_mtok = 1_000_000;
     }
-    let rep_r2 = price_events(&rounding_events, &catalog2, &PricingConfig::default());
+    let rep_r2 = price_events(&rounding_events, &catalog2);
     assert_eq!(rep_r2.total_cost_nanodollars, 2_000);
 }
 
@@ -416,14 +414,14 @@ proptest! {
         ];
         let expected_picos = naive_event_picodollars(&t1, &card) + naive_event_picodollars(&t2, &card);
         let expected = u64::try_from((expected_picos + 500) / 1_000).unwrap_or(u64::MAX);
-        let report = price_events(&events, &catalog, &PricingConfig::default());
+        let report = price_events(&events, &catalog);
         prop_assert_eq!(report.total_cost_nanodollars, expected);
     }
 }
 
 // Covers: R-PR-6
 #[test]
-fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multipliers()
+fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_explicit_cache_rates()
 -> Result<(), Box<dyn std::error::Error>> {
     let litellm_json = r#"{
         "sample_spec": { "max_tokens": 4096 },
@@ -433,16 +431,28 @@ fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multiplie
             "litellm_provider": "anthropic",
             "input_cost_per_token": 3e-6,
             "output_cost_per_token": 0.000015,
+            "cache_read_input_token_cost": 3e-7,
+            "cache_creation_input_token_cost": 3.75e-6,
+            "cache_creation_input_token_cost_above_1hr": 6e-6,
+            "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+            "cache_creation_input_token_cost_above_200k_tokens": 7.5e-6,
+            "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 12e-6,
             "input_cost_per_token_above_200k_tokens": 6e-6,
             "output_cost_per_token_above_200k_tokens": 0.0000225
         },
         "gpt-5-codex": {
             "litellm_provider": "openai",
+            "cache_read_input_token_cost": 1.25e-7,
+            "cache_creation_input_token_cost": 1.25e-6,
+            "cache_creation_input_token_cost_above_1hr": 1.25e-6,
             "input_cost_per_token": 0.00000125,
             "output_cost_per_token": 0.00001
         },
         "gemini-3-pro": {
             "litellm_provider": "gemini",
+            "cache_read_input_token_cost": 1.25e-7,
+            "cache_creation_input_token_cost": 1.25e-6,
+            "cache_creation_input_token_cost_above_1hr": 1.25e-6,
             "input_cost_per_token": 0.00000125,
             "output_cost_per_token": 0.00001
         }
@@ -500,7 +510,8 @@ fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multiplie
                         "input": 3,
                         "output": 15,
                         "cache_read": 0.3,
-                        "cache_write": 3.75
+                        "cache_write": 3.75,
+                        "cache_write_1h": 6
                     }
                 },
                 "invalid-entry": {
@@ -513,6 +524,9 @@ fn parses_litellm_and_models_dev_catalogs_with_integer_math_and_vendor_multiplie
                 "gemini-4-neon": {
                     "cost": {
                         "input": 1.25,
+                        "cache_read": 0.125,
+                        "cache_write": 1.25,
+                        "cache_write_1h": 1.25,
                         "output": 10
                     }
                 }
@@ -586,10 +600,7 @@ proptest! {
 
 // Covers: R-PR-7
 #[test]
-fn catalog_merge_prefers_litellm_and_select_active_prefers_newer_timestamp() {
-    let bundled_default = bundled_price_catalog();
-    assert!(!bundled_default.models.is_empty());
-
+fn catalog_merge_prefers_litellm_and_only_uses_available_sources() {
     let rate = |v: u64| RateCard {
         base: ModelRates {
             input_micro_per_mtok: v,
@@ -627,55 +638,9 @@ fn catalog_merge_prefers_litellm_and_select_active_prefers_newer_timestamp() {
         Some(2_000_000)
     );
 
-    let bundled = PriceCatalog {
-        generated_at: ts(5_000),
-        models: BTreeMap::from([
-            ("shared".to_owned(), rate(5_000_000)),
-            ("bundled-only".to_owned(), rate(3_000_000)),
-        ]),
-    };
-    let stale_cached = PriceCatalog {
-        generated_at: ts(4_000),
-        models: BTreeMap::from([
-            ("shared".to_owned(), rate(1_000_000)),
-            ("cached-only".to_owned(), rate(4_000_000)),
-        ]),
-    };
-    let active_when_stale = select_active_catalog(&bundled, Some(&stale_cached));
-    assert_eq!(
-        active_when_stale
-            .models
-            .get("shared")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(5_000_000)
-    );
-    assert_eq!(
-        active_when_stale
-            .models
-            .get("cached-only")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(4_000_000)
-    );
-
-    let newer_cached = PriceCatalog {
-        generated_at: ts(5_000),
-        models: BTreeMap::from([("shared".to_owned(), rate(7_000_000))]),
-    };
-    let active_when_newer = select_active_catalog(&bundled, Some(&newer_cached));
-    assert_eq!(
-        active_when_newer
-            .models
-            .get("shared")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(7_000_000)
-    );
-    assert_eq!(
-        active_when_newer
-            .models
-            .get("bundled-only")
-            .map(|c| c.base.input_micro_per_mtok),
-        Some(3_000_000)
-    );
+    assert_eq!(merge_source_catalogs(None, None).models.len(), 0);
+    assert_eq!(merge_source_catalogs(Some(&litellm), None), litellm);
+    assert_eq!(merge_source_catalogs(None, Some(&models_dev)), models_dev);
 }
 
 // Covers: R-PR-8
@@ -795,4 +760,186 @@ fn rejects_malformed_wrong_root_or_empty_upstream_catalogs() {
         parse_models_dev_catalog(r#"{"anthropic":{"models":{}}}"#, now),
         Err(CatalogParseError::EmptyCatalog)
     ));
+}
+
+// Covers: R-PR-10
+#[test]
+fn auto_review_uses_event_date_only_when_the_recorded_model_lacks_rates()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut catalog = PriceCatalog::default();
+    let mut ev = make_event(
+        Tool::Codex,
+        "codex-auto-review",
+        "review",
+        TokenCounts {
+            input_tokens: 1000,
+            ..Default::default()
+        },
+    );
+    let mut events = vec![];
+    for (when, model, rate) in [
+        ("2025-09-14T23:59:59Z", "gpt-5", 1),
+        ("2025-09-15T00:00:00Z", "gpt-5-codex", 2),
+        ("2025-11-13T00:00:00Z", "gpt-5.1-codex", 3),
+        ("2025-12-11T00:00:00Z", "gpt-5.2-codex", 4),
+        ("2026-02-05T00:00:00Z", "gpt-5.3-codex", 5),
+        ("2026-03-05T00:00:00Z", "gpt-5.4", 6),
+        ("2026-07-30T01:59:59+02:00", "gpt-5.4", 6),
+        ("2026-07-30T00:00:00Z", "gpt-5.6-luna", 7),
+    ] {
+        ev.timestamp = when.parse()?;
+        catalog.models.insert(
+            model.into(),
+            RateCard {
+                base: ModelRates {
+                    input_micro_per_mtok: rate,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        events.push(ev.clone());
+    }
+    let report = price_events(&events, &catalog);
+    assert_eq!(
+        report.cost_by_model,
+        BTreeMap::from([("codex-auto-review".into(), 34)])
+    );
+    assert_eq!(report.unpriced_events, 0);
+    let luna = catalog
+        .models
+        .remove("gpt-5.6-luna")
+        .ok_or("missing fixture")?;
+    assert_eq!(price_events(&events, &catalog).unpriced_events, 1);
+    catalog.models.insert("gpt-5.6-luna".into(), luna);
+    ev.tool = Tool::ClaudeCode;
+    assert_eq!(price_events(&[ev], &catalog).unpriced_events, 1);
+    catalog.models.insert("codex-auto-review".into(), luna);
+    assert_eq!(price_events(&events, &catalog).total_cost_nanodollars, 56);
+    Ok(())
+}
+
+// Covers: R-PR-6 R-PR-12 R-PR-13
+#[test]
+fn unknown_cache_components_never_acquire_an_input_multiplier()
+-> Result<(), Box<dyn std::error::Error>> {
+    let catalog = parse_litellm_catalog(
+        r#"{
+        "claude-test":{"input_cost_per_token":3e-6,"output_cost_per_token":15e-6,
+                       "cache_creation_input_token_cost":4e-6}
+    }"#,
+        ts(0),
+    )?;
+    // Input and five-minute writes are priced. Neither a read nor an hour write is.
+    for (read, hour) in [(0, 0), (10_000, 0), (0, 10_000), (10_000, 10_000)] {
+        let event = make_event(
+            Tool::ClaudeCode,
+            "claude-test",
+            "response",
+            TokenCounts {
+                input_tokens: 1000,
+                cache_write_5m_tokens: 500,
+                cache_read_tokens: read,
+                cache_write_1h_tokens: hour,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            price_events([&event], &catalog).total_cost_nanodollars,
+            5_000_000
+        );
+    }
+    Ok(())
+}
+
+// Covers: R-PR-6 R-PR-7 R-PR-13
+#[test]
+fn secondary_rates_fill_only_matching_provider_tier_and_duration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let primary = parse_litellm_catalog(
+        r#"{"claude-test":{
+        "litellm_provider":"anthropic","input_cost_per_token":4e-6,"output_cost_per_token":2e-5,
+        "cache_creation_input_token_cost":0,"input_cost_per_token_above_200k_tokens":8e-6
+    }}"#,
+        ts(0),
+    )?;
+    let secondary = parse_models_dev_catalog(
+        r#"{
+        "a-reseller":{"models":{"claude-test":{"cost":{"input":1,"output":2,"cache_read":1,"cache_write_1h":10}}}},
+        "anthropic":{"models":{"claude-test":{"cost":{"input":5,"output":25,"cache_read":0.2,"cache_write":7,
+            "context_over_200k":{"input":9,"cache_read":0.6}}}}}
+    }"#,
+        ts(0),
+    )?;
+    let catalog = merge_source_catalogs(Some(&primary), Some(&secondary));
+    for (input, expected) in [(100, 600_000), (200_001, 1_600_608_000)] {
+        let mut event = make_event(
+            Tool::ClaudeCode,
+            "claude-test",
+            "one",
+            TokenCounts {
+                input_tokens: input,
+                cache_read_tokens: 1000,
+                cache_write_5m_tokens: 100,
+                cache_write_1h_tokens: 100,
+                ..Default::default()
+            },
+        );
+        event.provider = Some("anthropic".into());
+        assert_eq!(
+            price_events([&event], &catalog).total_cost_nanodollars,
+            expected
+        );
+    }
+    Ok(())
+}
+
+// Covers: R-PR-7 R-PR-8
+#[test]
+fn publisher_and_recorded_provider_beat_first_reseller_and_ambiguous_matches()
+-> Result<(), Box<dyn std::error::Error>> {
+    let primary = parse_litellm_catalog(
+        r#"{"gemini/gemini-4-neon":{
+        "litellm_provider":"gemini","input_cost_per_token":3e-6,"output_cost_per_token":15e-6,
+        "cache_read_input_token_cost":1.5e-7
+    }}"#,
+        ts(0),
+    )?;
+    let secondary = parse_models_dev_catalog(
+        r#"{
+        "a-reseller":{"models":{"gemini-4-neon":{"cost":{"input":1.5,"output":7.5,"cache_read":0.075}},
+                                 "mystery":{"cost":{"input":1,"output":2}}}},
+        "google":{"models":{"gemini-4-neon":{"cost":{"input":4,"output":20,"cache_read":0.25}}}},
+        "other":{"models":{"mystery":{"cost":{"input":10,"output":20}}}}
+    }"#,
+        ts(0),
+    )?;
+    let catalog = merge_source_catalogs(Some(&primary), Some(&secondary));
+    let mut event = make_event(
+        Tool::Antigravity,
+        "gemini-4-neon-h",
+        "one",
+        TokenCounts {
+            input_tokens: 1000,
+            cache_read_tokens: 1000,
+            ..Default::default()
+        },
+    );
+    for (provider, expected) in [
+        (None, 3_150_000),
+        (Some("google"), 3_150_000),
+        (Some("a-reseller"), 1_575_000),
+    ] {
+        event.provider = provider.map(str::to_owned);
+        assert_eq!(
+            price_events([&event], &catalog).total_cost_nanodollars,
+            expected
+        );
+    }
+    event.provider = None;
+    event.model = "mystery".into();
+    let report = price_events([&event], &catalog);
+    assert_eq!(report.unpriced_events, 1);
+    assert_eq!(report.total_cost_nanodollars, 0);
+    Ok(())
 }

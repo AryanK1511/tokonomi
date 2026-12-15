@@ -1,0 +1,166 @@
+# Tokonomi Specification — Config: Tokonomi Config & Policies
+
+> Scope: the **Tokonomi Config** file (`config.json`) as the single source of settings for the **Agent**, `tokonomi local`, and the **Hub**; creating the **Initial Config**; the tool-keyed `sources` section; and **Capture Policy**, **Sync Policy** and **Collection Policy** resolution and enforcement, including **Project** exclusion.
+>
+> Deferred: a `tokonomi init` command and DB-backend settings.
+
+## Crate Boundaries
+
+- `crates/core` owns config document types, core validation, policy resolution and **Project** exclusions. `crates/integrations` supplies source defaults and validates registered **Tool** IDs and `sources` keys.
+- **`crates/agent` (`tokonomi-agent`)**: the config initializer (builds the **Initial Config**, no-clobber file creation), `*` folder expansion in the source resolver, live config reload, and `EventSyncer` **Project** exclusion.
+- **`crates/cli` (`tokonomi-cli`)**: runs the config initializer before loading config, reports creation and failure on `stderr`, and resolves `config.db_path` for Hub commands.
+- **`crates/hub` (`tokonomi-hub`)**: reads and writes the **Tokonomi Config** over `/api/v1/config`, resolves **Collection Policies**, and creates a default config under the same no-clobber rule.
+
+## Tokonomi Config Shape
+
+The default file is `~/.config/tokonomi/config.json`. Omitted `hub.logging.tools` resolves to all registered built-in **Tools** at load time. An explicit list stays fixed, including an empty list.
+
+```json
+{
+  "db_path": null,
+  "sources": {},
+  "watcher": {
+    "debounce_ms": 300,
+    "rescan_interval_secs": 300,
+    "wake_jump_threshold_secs": 30
+  },
+  "reporting_time_zone": null,
+  "model_aliases": {},
+  "pricing_overrides": {},
+  "capture": {
+    "traces": true,
+    "exclude_projects": [],
+    "exclude_trace_projects": [],
+    "trace_retention_days": null
+  },
+  "sync": {
+    "usage": true,
+    "traces": true
+  },
+  "hub": {
+    "server": { "url": "http://127.0.0.1:7742" },
+    "local_collection": true,
+    "logging": {
+      "traces": true,
+      "exclude_projects": [],
+      "exclude_trace_projects": []
+    },
+    "machines": {}
+  }
+}
+```
+
+Example source overrides with absolute paths under `<home>`
+
+```json
+{ "sources": {
+  "claude_code": { "enabled": true, "projects_dirs": ["<home>/.claude/projects"] },
+  "codex":       { "enabled": true, "sessions_dirs": ["<home>/.codex/sessions"] },
+  "antigravity": { "enabled": true, "conversations_dirs": [
+    "<home>/.gemini/antigravity-cli/conversations",
+    "<home>/Library/Application Support/orca/agy-sessions/*/conversations"
+  ] }
+} }
+```
+
+- `hub.machines`: map keyed by **Machine** ID to `{ "hostname", "logging"? }`, where `logging` holds any subset of the `hub.logging` fields.
+- The **Revision** of a **Tokonomi Config** is the lowercase hex SHA-256 digest of the file bytes.
+
+---
+
+## Config File Parsing & Reload (`LFT`)
+
+- `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1`, `R-INIT-3` and `R-INIT-4`. If any unknown key, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
+- `R-LFT-7` [golden, negative]: While running, the standalone **Agent** and embedded collector shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each usage or **Trace** pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then each collector shall keep the last valid config active and continue scanning.
+- `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks, accepting valid updates to every section (including `db_path`, `sources`, `watcher`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub.local_collection`) while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) when omitted and rejecting unknown keys.
+
+## Sources Parsing & Resolution (`INIT`)
+
+- `R-INIT-1` [golden, negative]: The **Tokonomi Config** parser shall accept `sources` as an object keyed by locally registered **Tool** IDs, accepting each manifest’s declared settings and retaining `claude_code` (`enabled`, `projects_dirs`), `codex` (`enabled`, `sessions_dirs`), and `antigravity` (`enabled`, `conversations_dirs`), defaulting each omitted `enabled` to `true`; if any other key appears inside `sources` or a tool entry, then the config parser shall reject the file with an error naming that key.
+- `R-INIT-3` [golden, negative]: Where a tool entry or its folder list is omitted from `sources`, the source resolver shall use the **Integration Manifest** defaults, including `<home>/.claude/projects` for `claude_code`, both `<home>/.codex/sessions` and `<home>/.codex/archived_sessions` for `codex`, and `<home>/.gemini/antigravity-cli/conversations` plus `<home>/Library/Application Support/orca/agy-sessions/*/conversations` for `antigravity`. An explicit folder list replaces the defaults without adding sibling folders.
+- `R-INIT-4` [golden]: Where a tool's folder list is an empty array, the source resolver shall resolve no folders for that tool.
+- `R-INIT-5` [golden, proptest]: Where a folder path component is exactly `*`, the source resolver shall expand it to every existing directory name at that position, in byte-wise sorted order, on watcher startup and on every periodic rescan; a `*` inside a longer component shall match only a literal `*`.
+- `R-INIT-6` [golden]: Where `sources.<tool>.enabled = false`, the **Agent** and `tokonomi local` shall scan no folder of that Tool, store no **Usage Event** from it, and capture no **Trace Chunk** from it.
+
+## Custom definitions
+
+- `R-MAN-1` [golden]: When starting or periodically rescanning, the registry shall discover custom `integrations/<id>/manifest.json` definitions beside the active config and optional local logos, keeping source overrides, enablement, model aliases and pricing overrides in **Tokonomi Config**.
+- `R-MAN-2` [negative]: If a custom definition collides with a built-in, differs from its folder ID, escapes its folder for assets or requests executable code, then the registry shall reject that definition, report its ID and preserve unrelated **Integrations**.
+- `R-MAN-3` [golden, negative]: Where a custom **Integration** is configured, the registry shall accept only declarative field mappings and user-selected source locations and shall exclude raw file contents from **Traces**.
+
+A custom definition lives beside the active config at `integrations/<id>/manifest.json`. Copying that folder transfers its definition. The JSON object contains `id`, `name` (1–64 printable characters), `color` (#RRGGBB), optional `icon` (a sibling PNG filename or an inline PNG data URL, at most 64 KiB decoded, no links) and `fields`. A missing icon uses a monogram. Allowed mappings are JSON Pointers into a single object. Required keys are `timestamp` (RFC 3339), `session_id`, `response_id`, `model`, `input_tokens` and `output_tokens`. Optional keys are `provider`, `project` (working directory), `thinking_tokens`, `cache_read_tokens`, `cache_write_5m_tokens` and `cache_write_1h_tokens`. Counts are disjoint integers from zero through SQLite's signed maximum. Only explicitly configured `sources.<id>.dirs` are scanned for custom Tools. A rejected definition cannot enable scanning. Source settings for a present but rejected folder remain inactive.
+
+- `R-MAN-4` [golden, negative]: When pricing usage, the Hub and CLI shall resolve an exact `model_aliases` entry once, prefer a matching `pricing_overrides` **Rate Card** over the **Price Catalog**, preserve the recorded **Model** and reject alias chains, blank IDs and malformed rates.
+
+## Initial Config Creation (`INIT`)
+
+- `R-INIT-7` [golden]: When `tokonomi local`, any `tokonomi agent` subcommand, or `tokonomi hub serve` runs without `--config` and `~/.config/tokonomi/config.json` does not exist, the CLI shall create that file with the **Initial Config** before loading configuration and then load the created file.
+- `R-INIT-8` [negative]: Where `--config <path>` is passed or the command is `tokonomi pricing update`, `tokonomi --version`, `tokonomi upgrade` or `tokonomi uninstall`, the CLI shall create no **Tokonomi Config** file.
+- `R-INIT-9` [golden]: The config initializer shall write the defaults above with an absolute `<home>/.local/share/tokonomi/tokonomi.sqlite` path and `sources` set to `{}` to inherit manifest defaults. The resulting file shall pass `R-LFT-6`.
+- `R-INIT-10` [golden, negative]: The config initializer shall create the file by writing a temporary file in the target directory and hard-linking it to the target path; if the target path exists at link time, then the config initializer shall remove its temporary file, leave the existing file byte-for-byte unchanged, and load the existing file.
+- `R-INIT-11` [golden]: When the config initializer creates the file, the CLI shall write exactly one line `tokonomi: created config at <path>` to `stderr` and nothing to `stdout`; where the file already exists, the CLI shall write no such line.
+- `R-INIT-12` [negative]: If `tokonomi local` or a `tokonomi agent` subcommand cannot create the config directory or file, then the CLI shall write one line naming the path and the OS error to `stderr`, continue with the **Initial Config** held in memory, and leave its exit status unaffected by the failure.
+- `R-INIT-13` [negative]: If `tokonomi hub serve` cannot create the config directory or file, then the CLI shall exit with a non-zero status and write the path and the OS error to `stderr`.
+- `R-INIT-14` [golden]: If the **Tokonomi Config** file is deleted while the **Agent** is running, then the **Agent** shall keep the last valid config active and shall not recreate the file.
+- `R-INIT-15` [golden]: When `tokonomi hub serve` runs without `--db`, the CLI shall open `config.db_path` where set, otherwise `~/.local/share/tokonomi/tokonomi.sqlite`.
+
+## Reporting time zone
+
+- `R-TIME-1` [golden, negative]: The parser shall accept an omitted or null `reporting_time_zone` for automatic detection or a valid IANA time zone name for an override and reject invalid values without replacing the active configuration.
+- `R-TIME-2` [golden]: When resolving the **Reporting Time Zone**, the **Hub** shall prefer the configured override, then the browser-supplied zone, then UTC. The CLI shall use the configured override or UTC. Neither shall change stored UTC timestamps.
+
+## Hub Settings Validation (`CFG`)
+
+- `R-CFG-6` [golden, negative]: If `hub.server.url` is not an absolute URL, uses a scheme other than `http` or `https`, contains userinfo, a query, or a fragment, has a path other than empty or `/`, or uses `http` with a host other than `127.0.0.1`, `localhost`, or `[::1]`, then the config parser shall reject the config.
+- `R-CFG-7` [golden]: When the **Hub** starts, the **Hub** shall bind the host and port of `hub.server.url` where it uses `http` (default port 80), and bind `127.0.0.1:7742` where it uses `https`.
+- `R-CFG-9` [negative]: If a **Tokonomi Config** contains an unknown key at any level or a `tools` entry unknown to both the registry and the authenticated fleet inventory, then the config parser shall reject the config with an error naming that key or entry.
+
+## Config File Lifecycle on the Hub (`CFG`)
+
+The dashboard API rules below apply after the [Hub access checks](hub.md#route-split). Local file edits and CLI commands require no **Browser Session**.
+
+- `R-CFG-10` [golden]: When the **Hub** starts and its **Tokonomi Config** file does not exist, the **Hub** shall create the default **Tokonomi Config** at that path under the no-clobber rule of `R-INIT-10` and start with the file found at that path.
+- `R-CFG-11` [negative]: If the **Tokonomi Config** file exists but fails parsing or validation when the **Hub** starts, then the **Hub** shall exit with a non-zero status, write the file path, line, column, and reason to `stderr`, and leave the file byte-for-byte unchanged.
+- `R-CFG-12` [golden]: When `GET /api/v1/config` is requested, the **Hub** shall respond `200` with JSON `{config, revision, error}` and an `ETag` header holding the quoted **Revision**, where `config` is the active **Tokonomi Config** and `error` is `null` unless the on-disk file currently fails validation.
+- `R-CFG-13` [golden]: When `PUT /api/v1/config` carries a valid **Tokonomi Config** and an `If-Match` equal to the **Revision** of the on-disk file, the **Hub** shall write the body via a temporary file renamed into place, make it the active **Tokonomi Config**, and respond `200` with the new **Revision**.
+- `R-CFG-14` [negative]: If `PUT /api/v1/config` omits `If-Match`, then the **Hub** shall respond `428` and leave the file unchanged.
+- `R-CFG-15` [negative]: If `PUT /api/v1/config` carries an `If-Match` that differs from the **Revision** of the on-disk file, or the on-disk file currently fails validation, then the **Hub** shall respond `409` and leave the file unchanged.
+- `R-CFG-16` [negative]: If `PUT /api/v1/config` carries a body that fails parsing or validation, then the **Hub** shall respond `400` with a JSON `error` describing the first failure and leave the file and the active **Tokonomi Config** unchanged.
+- `R-CFG-17` [golden]: When the **Hub** handles `GET /api/v1/config`, `PUT /api/v1/config`, enroll, heartbeat, ingest, or trace chunk requests and the digest of the on-disk **Tokonomi Config** differs from the active **Revision**, the **Hub** shall reload the file before handling the request.
+- `R-CFG-18` [golden, negative]: If a reload finds a **Tokonomi Config** that fails parsing or validation, then the **Hub** shall keep the last valid **Tokonomi Config** active, report the failure in the `error` field of `GET /api/v1/config`, keep serving requests, and leave the file unchanged.
+- `R-CFG-19` [golden]: While running, the **Hub** shall detect a changed **Tokonomi Config** file within `2 seconds` without any incoming request and reload it under the rules of `R-CFG-18`.
+
+## Machines in Tokonomi Config (`CFG`)
+
+- `R-CFG-20` [golden]: When an enrollment succeeds and the `hub.machines` map lacks that **Machine** ID, the **Hub** shall add `{ "hostname": <enrolled hostname> }` under that ID via a temporary file renamed into place, preserving every other field; where the entry already exists, the **Hub** shall leave it unchanged.
+- `R-CFG-21` [golden]: Where the `hub.machines` map holds an ID that matches no **Machine** in the **Tokonomi Store**, the **Hub** shall accept the **Tokonomi Config** and ignore that entry.
+- `R-CFG-22` [golden]: When a **Machine** is revoked, the **Hub** shall leave its `hub.machines` entry in the **Tokonomi Config** unchanged.
+- `R-CFG-23` [negative, proptest]: The **Hub** shall never write a **Join Token** or **Machine Secret** to the **Tokonomi Config** file.
+
+## Collection Policy (`CFG`)
+
+- `R-CFG-24` [golden, proptest]: When resolving the **Collection Policy** for a **Machine**, the **Hub** shall start from `hub.logging` and replace each field that the **Machine** override sets (lists replaced whole), inheriting every field the override omits.
+- `R-CFG-25` [golden]: When enrollment responds `201`, the **Hub** shall include `collection_policy` for that **Machine** in the response body.
+- `R-CFG-26` [golden]: When `/api/v1/agent/ingest` accepts a request from a non-revoked **Machine**, the **Hub** shall include `collection_policy` for that **Machine** in the response body.
+- `R-CFG-27` [golden]: If ingest receives **Usage Events** for a Tool absent from the **Machine**'s **Collection Policy** `tools`, then the **Hub** shall respond `200` with the current `collection_policy` and store none of those **Usage Events**.
+- `R-CFG-28` [golden]: If `/api/v1/agent/traces/chunks` receives a chunk while the **Machine**'s **Collection Policy** has `traces = false`, then the **Hub** shall respond `200` with the current `collection_policy` and store nothing.
+- `R-CFG-29` [golden]: When a **Collection Policy** changes, the **Hub** shall leave every stored **Usage Event** and **Trace** unchanged and visible.
+- `R-CFG-31` [golden]: Where a Tool is absent from the **Collection Policy** `tools`, the **Agent** shall still scan and store that Tool's sources in the **Tokonomi Store** as the **Capture Policy** allows, and shall exclude its **Unsynced Events** and **Unsynced Chunks** from upload while leaving them unsynced.
+- `R-CFG-33` [golden]: When a **Join Token** is created, the **Hub** shall include `join_command` equal to `tokonomi agent enroll <hub.server.url> <token>` in the response.
+
+## Changes during collection
+
+- `R-PASS-5` [golden, negative]: When either collector loads a valid **Revision**, it shall apply the new source selection and **Capture Policy** to queued work and recheck uncommitted results before publication. It shall discard newly excluded results without advancing their cursors or leaving new **Trace Archive** objects and continue eligible work. A **Project** exclusion shall preserve local usage ingestion. Disabling a **Tool** or removing a source root shall stop both passes for that source.
+- `R-PASS-6` [golden, negative]: When the **Agent** loads new settings or receives a new **Collection Policy**, it shall reapply `R-LFT-9` before each pending upload and leave newly excluded records unsynced. Remote restrictions shall leave local collection unchanged.
+
+## Effective Sync Filter (`LFT`)
+
+- `R-LFT-9` [golden, proptest]: When computing the effective remote sync filter from a **Machine**'s **Tokonomi Config** and a remote **Hub**'s **Collection Policy**, the **Agent** shall allow usage sync only where `sync.usage = true`, `sources.<tool>.enabled = true` and the Tool is in `collection_policy.tools`, and the **Project** is allowed by both `exclude_projects` lists, and shall allow trace sync only where `sync.traces = true`, `collection_policy.traces = true`, `sources.<tool>.enabled = true` and the Tool is in `collection_policy.tools`, and the **Project** is allowed by both `exclude_projects` and `exclude_trace_projects` lists.
+
+## Project Exclusion (`POL`)
+
+- `R-POL-1` [golden, proptest]: When evaluating a **Project** against `exclude_projects` or `exclude_trace_projects`, `CollectionPolicy` shall treat `None` or an empty **Project** string as allowed, ignore empty or whitespace-only patterns, and match a trimmed non-empty pattern case-insensitively in ASCII when the **Project** equals the pattern, when the pattern ends with `/*` and the **Project** begins with the prefix before `*`, or when the **Project** begins with the pattern immediately followed by `/`.
+- `R-POL-2` [golden, proptest]: When `CollectionPolicy::allows_project` is queried, `CollectionPolicy` shall return `false` if any entry in `exclude_projects` matches the **Project** and `true` otherwise; when `CollectionPolicy::allows_trace_project` is queried, `CollectionPolicy` shall return `false` if any entry in `exclude_projects` or `exclude_trace_projects` matches the **Project** and `true` otherwise.
+- `R-POL-3` [golden, negative]: When draining **Unsynced Events**, `EventSyncer` shall exclude every event whose stored **Project** is disallowed by `CollectionPolicy::allows_project`, leaving excluded events in the **Tokonomi Store** with `synced_at` unset and sending no `/api/v1/agent/ingest` request when no allowed events remain.
+- `R-POL-4` [golden]: While more than `500` **Unsynced Events** at the front of the **Tokonomi Store** belong to excluded **Projects**, `EventSyncer` shall advance past those excluded rows to deliver subsequent allowed **Unsynced Events** in batches of at most `500` and terminate with `SyncOutcome::Synced` or `SyncOutcome::Idle` without stalling.
+- `R-POL-6` [golden]: When applying exclusions before capture or upload, the collector shall resolve the source’s **Project** from **Session** relationships, the **Tokonomi Store** or source metadata, including when a **Subagent Session** is discovered before its parent. The **Agent** shall keep usage eligible for sync under `exclude_trace_projects` and suppress both uploads under `exclude_projects`.
