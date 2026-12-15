@@ -1,8 +1,8 @@
 # One Diesel store for the Agent and Hub
 
-The Agent and Hub share one SQLite database under [ADR 0005](0005-unified-local-first-store-and-config.md), but the current store manages migrations by hand while the Hub opens a second connection through Diesel. For v1, `crates/store` will own both sets of queries and run embedded Diesel migrations on open, starting with a single fresh schema. Pre-release databases have no upgrade path.
+Under [ADR 0005](0005-unified-local-first-store-and-config.md), the Agent and Hub share one SQLite database. [`crates/store`](../../crates/store) owns all Tokonomi database queries and runs [embedded Diesel migrations](../../crates/store/migrations) on open. V1 starts with a fresh schema. It refuses incompatible pre-release databases and preserves their contents.
 
-Use Diesel's typed queries for routine reads and writes and SQL through Diesel for full-text search and complex reports. Integrations may still use rusqlite to read third-party databases whose schemas Tokonomi does not control.
+Use Diesel's typed queries for routine reads and writes and SQL through Diesel for full-text search and complex reports. Integrations may use rusqlite to read third-party databases whose schemas Tokonomi does not control.
 
 ## Considered Options
 

@@ -1,77 +1,78 @@
 # Tokonomi
 
-## Setting up your local development environment
+Tokonomi is a self-hosted dashboard for AI coding activity. Find a spike in tokens or API-equivalent value, see which sessions contributed, then open the captured conversation. The dashboard reads activity from your machines. You keep working in your coding tools.
 
-### Start the Hub
+The [integration catalog](crates/integrations/src/README.md#supported-inputs) lists supported logs, including Claude Code, Codex, Antigravity, OpenCode and Gemini CLI. You can also map your own JSONL records. V1 reads local files on the Hub and enrolled remote machines. A managed cloud session with no supported local log is outside its view. No provider login is required.
 
-Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0 and [just](https://just.systems/). On macOS with Homebrew, you can install the web tools and task runner with `brew install node pnpm just`. The repo pins the Rust toolchain and pnpm version.
+## Start the dashboard
 
-From the repository root, run `just dev`. Once Cargo starts the Hub, open [http://127.0.0.1:7742](http://127.0.0.1:7742). Press `Ctrl+C` to stop it.
+Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0, [just](https://just.systems/) and curl. Run the following from the repository root.
 
-This installs web dependencies, builds the UI, and starts `tokonomi hub serve`. The Hub scans your local logs on startup and watches for changes. It saves usage and traces in your regular Tokonomi Store and Trace Archive across restarts. You don't need a separate Agent on this machine.
-
-### Edit and reload
-
-- **Frontend** — Keep the Hub running and run `just web-dev` in a second terminal. Open [http://localhost:5173](http://localhost:5173) for live reload. Vite proxies API requests to the Hub on port 7742.
-- **Rust** — Stop the Hub and run `just hub serve` to rebuild Rust and reuse the built UI. Run `just dev` again to include frontend changes.
-- **Settings** — The Hub creates `~/.config/tokonomi/config.json` and uses `~/.local/share/tokonomi/tokonomi.sqlite` by default. Changes to sources, watcher settings and capture policy apply on the next scan. Restart the Hub after changing `db_path` or `hub.local_collection`. Command-line flags take precedence.
-
-For a background service, use `tokonomi hub install-service` with optional `--no-scan`. Stop the foreground Hub first so the service can use the same port. Only a standalone Agent syncs to a remote Hub.
-
-### Development shortcuts
-
-Run `just` from the repo root to list the recipes.
-
-| Command | What it does |
-| --- | --- |
-| `just local --by model` | Scan your local tool logs and report usage by model. |
-| `just agent --once` | Run one collection pass. Omit `--once` to keep watching. |
-| `just hub serve` | Start the Hub and collect local logs. Add `--no-scan` to serve existing data only. |
-| `just web-dev` | Start Vite with live reload in a second terminal. |
-| `just build-hub` | Build the web UI and package it into the Rust build. |
-| `just test`, `just web-test`, `just verify` | Run the Rust tests, web tests, or Rust verification gate. |
-| `just migrate` | Apply the app's local-store migrations without scanning tool logs. |
-
-To start fresh, stop the agent and Hub, then run `just reset`. It shows the default Tokonomi data, config, and cache directories and asks before deleting them. For databases or configs saved at custom paths, handle those files separately. Run `just local --no-scan` to check the empty database before a normal scan re-imports your logs.
-
-The Tokonomi Store schema is `UNIFIED_SCHEMA_SQL` in `crates/store/src/unified/schema.rs`; it is created when the store first opens.
-
-### Upgrading Hub project exclusions
-
-The Hub now matches incoming Usage Events using the same rules as the Agent. Before upgrading, check `hub.logging.exclude_projects` and each Machine’s `logging.exclude_projects` overrides. The Hub warns on load and leaves your config unchanged.
-
-| Previous pattern | Use this to keep the previous coverage |
-| --- | --- |
-| `/` | `/*` excludes all absolute paths. |
-| `/work/private/` | `/work/private` excludes the directory and its descendants. |
-| `/work/private/*` | `/work/private` also excludes the directory itself. Keep `/work/private/*` for descendants only. |
-
-### Build and run the CLI
-
-From the repository root, run the local usage report:
+**Collection is on by default.** The Hub imports existing usage and captures redacted traces for Claude Code, Codex and Antigravity. Traces can contain prompts, replies, code and tool output. Redaction can miss secrets. To choose sources or disable traces first, start with `just dev --no-scan`, save your choices in **Settings**, then stop the Hub with Ctrl+C.
 
 ```sh
-cargo run -p tokonomi-cli -- local
+just dev
 ```
 
-Cargo downloads missing Rust dependencies, builds the CLI, and runs it. There is no separate dependency install step. If you only want to download dependencies ahead of time, use `cargo fetch --locked`. The optional `--locked` flag makes Cargo stop if it would need to update `Cargo.lock`.
+This installs web dependencies, builds the UI and runs `tokonomi hub serve`. Open [http://127.0.0.1:7742](http://127.0.0.1:7742). The Hub watches for new activity on this computer. It needs no separate Agent here. Press Ctrl+C to stop it.
 
-`-p` is short for `--package`. It selects `tokonomi-cli` from the Rust workspace. The standalone `--` passes everything after it to Tokonomi. For example, `cargo run -p tokonomi-cli -- --help` lists Tokonomi's commands.
+### Investigate a spike
 
-`local` scans supported coding-tool logs and prints a usage report. By default, it saves usage in `~/.local/share/tokonomi/tokonomi.sqlite`. To read the existing data without rescanning the logs, add `--no-scan` after `local`.
+1. **Overview** opens on the last 30 days. Choose tokens or API-equivalent value, then click a bar or focus it and press Enter. Drag across the chart to zoom.
+2. **Contributing sessions** ranks the sessions behind that interval, including usage from their subagents. Open a row for the full session, its timeline and any available transcript. Go back to return to the selected point.
+3. **Sessions** searches session details and indexed transcript content, including tool calls and captured output. Expand a match to open the relevant turn. **Analytics**, **Projects** and **Machines** let you compare activity under the same filters.
 
-To build once and run the executable directly:
+### Read the cost figures
 
-```sh
-cargo build -p tokonomi-cli
-./target/debug/tokonomi local --no-scan --by model
-```
+| Measure | What it tells you |
+| --- | --- |
+| Actual spend | Charges explicitly recorded by a tool, including reported zero charges. |
+| Estimated API spend | Estimated value of API-billed usage with no recorded charge. |
+| API-equivalent value | What measured usage would cost at the applicable model rates, across billing methods. |
+| Effective cost | A subscription's monthly price or one twelfth of its annual price. |
 
-After a Rust edit, rebuild before running the executable again, or use `cargo run` to build and run in one step. For a quick compiler check while editing the Tokonomi Store, run `cargo check -p tokonomi-store`. Think of it like `tsc --noEmit`. It checks the code for compiler errors without producing the final executable or running tests.
+Under **Settings → Subscriptions**, review the plans inferred on first run and map usage by tool, provider or machine. For example, you can mark OpenCode calls through a particular provider as API-billed. Recorded billing evidence takes priority. Unresolved usage stays visible.
 
-### Run the tests
+**Subscription ROI** divides attributed API-equivalent value by effective cost. It follows its own calendar month, independent of activity filters. The current month uses usage to date and the full fee. Previous months use today's plan settings. Clear **Include in ROI** to remove both a plan's value and fee from the ratio while keeping its usage visible. Each included plan counts once across machines. Missing rates or a missing or zero denominator can leave the ratio unavailable.
 
-Run these checks from the repo root. Both `just verify` and `just test` use a temporary home so Rust tests cannot read your personal Tokonomi config.
+The Hub and local CLI periodically fetch public rates from LiteLLM and `models.dev` using curl. They can reuse cached rates offline. Review model aliases and rate overrides in **Settings → Pricing**.
+
+## Control local data and sync
+
+Tokonomi creates [`~/.config/tokonomi/config.json`](spec/config.md) on first use. By default, each machine stores usage and the search index in `~/.local/share/tokonomi/tokonomi.sqlite` and compressed traces in the adjacent `traces/` directory. Treat both as sensitive.
+
+- **Settings → Integrations** controls which tools and folders the Hub scans locally. Disable a source or restrict its folders to prevent local collection. Configure remote source paths on each remote machine.
+- **Settings → Privacy & Storage** controls trace capture, redaction, retention and sync. Local traces are kept indefinitely by default. A retention limit applies to local traces, including any awaiting upload. Deleting a stored trace preserves session totals and leaves the original tool log alone.
+- Project exclusions use the stored project name. For example, `github.com/org/private` matches the project and its descendants. `capture.exclude_projects` blocks local trace capture and both kinds of upload. Local usage metadata remains visible. `capture.exclude_trace_projects` lets usage sync while excluding traces. An unknown project cannot match an exclusion.
+- Only an enrolled standalone Agent uploads to another Hub. **Both usage and trace sync are enabled by default, including eligible history from before enrollment.** Review `sync.usage` and `sync.traces` on the remote machine before running its Agent. The Hub can further restrict uploads through its logging settings. Changing policy leaves stored history intact.
+
+### Add a remote machine
+
+1. The dashboard has no built-in login. Keep it on a trusted private network or behind an authenticated reverse proxy. For remote access, set **Settings → General → Hub URL** to a reachable HTTPS origin, restart the Hub and direct that origin to `127.0.0.1:7742` on the Hub host. The Hub listens on loopback for HTTPS deployments. Allow Agent requests to reach `/api/v1/agent/` with their authentication headers intact.
+2. On the remote machine, build the CLI from this checkout with `cargo build -p tokonomi-cli --no-default-features`. Add `target/debug` to your PATH or use `./target/debug/tokonomi` in place of `tokonomi`.
+3. Choose **Machines → Add machine** on the Hub. Check the destination and run the displayed `tokonomi agent enroll` command on the remote machine. Keep it private. The one-time token expires in 15 minutes.
+4. Run `tokonomi agent run --once`, check `tokonomi agent status` and confirm the machine appears in **Machines**. Use `tokonomi agent run` to keep watching. You can revoke or re-enroll the machine from the same page.
+
+For a background service on macOS or Linux, stop the corresponding foreground process first. Use `tokonomi hub install-service` on the Hub host or `tokonomi agent install-service` on the remote machine. A dedicated Hub can use `--no-scan` or set `hub.local_collection` to `false`.
+
+## Develop locally
+
+Run `just` for all recipes. Cargo's `-p` selects the package and `--` passes the remaining arguments to Tokonomi. For example, `cargo run -p tokonomi-cli -- --help` lists the CLI commands.
+
+| Command | Purpose |
+| --- | --- |
+| `just local --by model` | Scan local logs and print a usage report. Add `--no-scan` to read stored data. |
+| `just agent --once` | Run one collection pass and sync eligible records if enrolled. |
+| `just web-dev` | Start Vite at [localhost:5173](http://localhost:5173) with live reload. Keep the Hub running on port 7742 in a separate terminal. |
+| `just hub serve` | Rebuild Rust and reuse the built UI. Run `just dev` to include frontend edits. |
+| `just build-hub` | Build the UI and the Hub-enabled CLI at `target/debug/tokonomi`. |
+| `just check` | Type-check the Rust workspace. |
+
+The Hub and Agent pick up source, watcher and capture changes on subsequent scans. Restart after changing `db_path` or `hub.local_collection`. Command-line overrides take precedence.
+
+**Pre-release data** · V1 starts with a [fresh Diesel schema](crates/store/migrations). It refuses incompatible databases and never automatically resets them. Stop Tokonomi and back up your data and config before switching versions. Use a fresh data directory and compatible config. Only if you intend to permanently discard the default data, config, credentials and pricing cache, run `just reset` and review the paths before confirming. Custom paths require separate handling.
+
+### Verify changes
 
 ```sh
 just verify
@@ -79,7 +80,7 @@ just web-test
 pnpm -C web typecheck
 ```
 
-The Rust gate checks formatting, Clippy, tests and spec links. It uses Cargo Nextest when installed (`brew install cargo-nextest`) and falls back to `cargo test`. `just web-test` installs the web dependencies before running the tests.
+The Rust gate checks formatting, Clippy, tests and spec links. It uses a temporary home for tests and falls back to `cargo test` when Cargo Nextest is absent. `just web-test` installs web dependencies before running the tests. See [product context](docs/context.md), the [glossary](GLOSSARY.md) and the [specs](spec/) for the design and expected behavior.
 
 ## License
 

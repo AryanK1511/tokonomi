@@ -1,40 +1,32 @@
-# Tokonomi — Product Context
+# Tokonomi product context
 
-## What Tokonomi Is
-**Tokonomi** (`tokonomi.sh`) is a self-hosted, open-source subscription ROI tracker for AI coding tools.
+Tokonomi helps developers understand their AI coding activity across the machines they use. The central question is **which sessions caused a spike, and what happened in them?**
 
-It answers one core question across all of your machines:
-> **Am I getting my money's worth out of my AI coding subscriptions?**
+## What a developer can do
 
-Specifically, Tokonomi tracks your actual token consumption across AI coding tools, computes what that usage would have cost at standard API rates, and compares that **API-equivalent value** against your **monthly subscription price** (`API-equivalent $ ÷ plan price`).
+- Identify a change in token usage or API-equivalent value, narrow the time range, then inspect the contributing sessions and their subagents.
+- Look up a word from a prompt, reply or tool result and return to the matching turn in a captured trace. A session without a trace still contributes to analytics.
+- Compare projects, machines, tools, providers and models. A tool such as OpenCode can use several providers in one session. A model name alone cannot establish a provider or a billing method.
+- Review recorded charges, estimated API spend and monthly subscription ROI. The Hub applies one set of subscription mappings to combined usage. Excluding a plan from ROI keeps its activity visible.
 
-## The Problem It Solves
-Developers increasingly pay for multiple flat-rate AI coding subscriptions (Claude, OpenAI Codex, Antigravity, etc.) and work across multiple machines (work laptop, personal laptop, desktops, remote boxes).
+## Scope of v1
 
-* Flat-rate subscriptions hide what your usage is actually worth in real API dollars.
-* Usage lives scattered across different machines and completely different local tool logs.
-* Existing CLI counters only show a single machine at a time, miss subagents or hosted sessions, and disappear once a tool rotates or deletes old local logs.
+A single Hub watches its host by default. Standalone Agents on enrolled remote machines push eligible local activity to it. Offline collection continues on each machine. The Hub serves a read-only view of coding activity plus controls for enrollment, collection, pricing and trace deletion. Prompts, agent execution and session control stay in the original coding tool.
 
-## Who It's For
-* Solo developers and power users paying for one or more AI coding subscriptions who want real visibility into utilization, model mix, caching efficiency, and ROI across machines.
-* Privacy-conscious developers who want their usage analytics **self-hosted and local-first**—never uploading prompts, code, or OAuth tokens to a third-party SaaS.
+The source of truth for usage is the supported log on each machine. API-billed work counts when a coding tool records it. Managed cloud imports, provider sign-in, standalone API monitoring, proxying and payment history are outside v1.
 
-## Core Experience
-1. **Local-only log reading (no OAuth, no API keys required):** Tokonomi reads only the usage metadata already written locally by your coding tools—never your prompts or code content.
-2. **Supported tools (v1):**
-   * **Claude Code** (including subagents and prompt caching)
-   * **OpenAI Codex** (including spawned and background review subagents)
-   * **Antigravity** (both standalone CLI and Orca-hosted sessions, including thinking tokens)
-3. **Multi-machine rollup:** Each machine quietly reports deduplicated usage events to your own self-hosted hub, giving you one unified view across all devices.
-4. **Accurate API-equivalent pricing:** Accounts for input, output, thinking/reasoning tokens, cache reads, and 5-minute vs. 1-hour cache writes, with customizable plan prices, model aliases, and rate overrides.
-5. **ROI dashboard & local CLI:**
-   * Inspect usage locally on a single machine at any time.
-   * View multi-machine trends, per-tool/per-model breakdowns, subagent rollups, and subscription ROI on a self-hosted web dashboard.
-6. **Optional encrypted archive:** Opt-in long-term encrypted backup of usage records to your own object storage, without ever exposing plaintext data outside your devices and hub.
+**Traces are sensitive.** Capture, redaction and both sync toggles default to on. Only an enrolled standalone Agent uploads, including eligible history. Usage records hold counters and metadata. Conversation content can appear in the compressed Trace Archive and the Hub's SQLite full-text index. Redaction reduces exposure but can miss secrets. [Setup and privacy controls](../README.md#control-local-data-and-sync) explain how to narrow collection before scanning or enrolling.
 
-## Explicit Non-Goals
-* **Not a proxy or interceptor:** Tokonomi never sits in the request path between your coding tool and the AI provider.
-* **No OAuth or provider account linking:** It does not log into your Anthropic, OpenAI, or Google accounts.
-* **No prompt or source-code collection:** Only token counts, model names, timestamps, and session/subagent metadata are tracked.
-* **No historical archive backfill:** Usage tracking starts from active local logs once installed rather than decompressing legacy archives.
-* **Not a hosted SaaS:** Self-hosted and open-source first.
+## Where a change belongs
+
+| Responsibility | Owner | Contract |
+| --- | --- | --- |
+| Shared types, policies, pricing and reporting time | [core](../crates/core/src) | [Config](../spec/config.md) and [collection](../spec/collection.md) |
+| Tool manifests, readers and source defaults | [integrations](../crates/integrations/src/README.md) | [Collection](../spec/collection.md) |
+| SQLite, migrations, archive metadata and search | [store](../crates/store/src) | [Store](../spec/store.md) |
+| Scanning, watching, trace capture and sync | [agent](../crates/agent/src) | [Agent](../spec/agent.md) |
+| Commands, service startup and local reports | [cli](../crates/cli/src) | [Collection](../spec/collection.md), [Agent](../spec/agent.md) and [Hub](../spec/hub.md) |
+| HTTP, enrollment, reports and embedded assets | [hub](../crates/hub/src) | [Hub](../spec/hub.md) |
+| Dashboard interactions and resource hooks | [web](../web/src) | [Web](../spec/web.md) |
+
+Use the [glossary](../GLOSSARY.md) for domain terms. The [architecture decisions](adr/) record why Tokonomi uses one local store, outbound sync and a Hub with embedded collection.

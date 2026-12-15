@@ -1,8 +1,8 @@
 # Diesel for the Local Store
 
-> Superseded by [ADR 0005](0005-unified-local-first-store-and-config.md). The Local Store and its Diesel migrations were removed. The Tokonomi Store (`crates/store/src/unified.rs`) uses rusqlite with one embedded schema, and `tokonomi-hub-store` keeps Diesel only for its queries.
+> Historical decision. [ADR 0005](0005-unified-local-first-store-and-config.md) unified the stores. [ADR 0008](0008-diesel-for-the-tokonomi-store.md) describes the current Diesel migrations and queries.
 
-The Local Store had no schema versioning, and its SQL was checked only at runtime. We use Diesel (SQLite backend) for the Local Store: `schema.rs` lets the compiler check every query, and forward-only migrations are compiled into the binary and applied when the store opens. The Antigravity reader stays on rusqlite, because it reads a third-party schema that we neither own nor migrate.
+The original Local Store had no schema versioning, and its SQL was checked only at runtime. We chose Diesel's SQLite backend for typed queries and embedded migrations applied on open. The Antigravity reader continued to use rusqlite for a third-party schema.
 
 ## Considered Options
 

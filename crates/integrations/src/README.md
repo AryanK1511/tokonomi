@@ -2,19 +2,19 @@
 
 ## Use an integration
 
-Run `tokonomi local` to scan on demand or `tokonomi hub serve` to watch for changes and serve the web UI. A local-only installation needs no enrollment or account key. In the Hub, choose **Settings → Integrations** to check the last scan, configure directories or disable collection on this machine. Changes take effect on the next scan. Disabling a source preserves its history. Only Claude Code, Codex and Antigravity have trace decoders.
+Run `tokonomi local` to scan usage on demand or `tokonomi hub serve` to watch for changes and serve the dashboard. In **Settings → Integrations**, check scan results by machine, configure local directories or disable a source. Changes apply on the next scan and preserve history. Only Claude Code, Codex and Antigravity support traces. [Review capture and sync defaults](../../../README.md#control-local-data-and-sync) before starting collection or enrolling another machine.
 
 ### Add a JSONL tool
 
-Choose **Add custom tool** and select absolute local directories containing newline-delimited JSON. Map only usage metadata. Use stable session and response identifiers, an RFC 3339 timestamp and disjoint counts. Subtract cached input and reasoning output upstream if the source includes them in another bucket. Counts must be non-negative integers. The reader leaves the final line pending until it has a newline.
+Choose **Add custom tool** and enter absolute local directories containing `.jsonl` files. Map usage metadata with JSON Pointers, one per field. Use stable session and response identifiers, an RFC 3339 timestamp and disjoint counts. Subtract cached input and reasoning output upstream if the source includes them in another bucket. Counts must be non-negative integers. The reader leaves the final line pending until it has a newline.
 
-For example, a single record might look like this.
+For example, save this single record in `session.jsonl` with a final newline.
 
 ```json
 {"at":"2026-01-03T14:15:00Z","session":"s1","response":"r1","model":"model-a","via":"provider-a","usage":{"input":75,"output":12,"cached":25}}
 ```
 
-The matching file lives at `integrations/studio/manifest.json` beside `config.json`.
+The matching definition lives at `integrations/studio/manifest.json` relative to the directory containing `config.json`.
 
 ```json
 {
@@ -34,19 +34,33 @@ The matching file lives at `integrations/studio/manifest.json` beside `config.js
 }
 ```
 
-Copy the folder to another machine and choose its directories there. An optional `icon` can be a sibling PNG filename or an inline PNG data URL. The size limit is 64 KiB before base64 encoding. The Hub receives sanitized display metadata and status. It never installs a reader from a heartbeat. Source directories, field mappings, credentials and JSONL contents stay on the originating machine. A custom tool needs an explicit Hub allowlist entry to sync usage. If machines use different names or icons for the same ID, the catalog retains their separate presentations.
+Choose the folder containing `session.jsonl` on each machine. When editing `config.json` by hand, add `studio` alongside any existing source entries and replace the example path with your own.
 
-Set an exact model alias or override USD rates per million tokens in **Settings**. Pricing on read preserves the original model name and recorded buckets. Missing rates appear as unpriced usage. Set an explicit zero rate for known free inference.
+```json
+{
+  "sources": {
+    "studio": { "enabled": true, "dirs": ["/home/developer/studio/logs"] }
+  }
+}
+```
+
+Run `tokonomi local --tool studio --month 2026-01 --by model` to check the sample. On an empty store you should see 112 tokens for `model-a`. Add a rate or model alias if you want to price it.
+
+To share the definition, copy the `studio` folder and configure paths separately. An optional `icon` can be a sibling PNG filename or an inline PNG data URL. The limit is 64 KiB before base64 encoding.
+
+For remote usage, the Agent reports display metadata and status to the Hub. Add the custom tool to the allowed tools under **Settings → Privacy & Storage** after it appears. An explicit list replaces the defaults, so keep any other tools you want to sync. Field mappings, source directories and raw JSONL records stay on the originating machine. The Hub keeps separate display metadata when machines use different names or icons for the same ID.
+
+Set an exact model alias or override USD rates per million tokens in **Settings → Pricing**. Pricing on read preserves the original model name and recorded buckets. Missing rates appear as unpriced usage. Set an explicit zero rate for known free inference.
 
 ## Subscriptions
 
-You can set prices and map usage under **Settings → Subscriptions**. A provider identifies the service behind a response. It does not determine how you paid. The Agent reads local coding activity and requires no provider credentials.
+Set plan prices, choose **Include in ROI** and map usage under **Settings → Subscriptions**. A provider identifies the service behind a response. The billing method describes how you paid for that response. For example, OpenCode can record a different provider with each message. You can map one provider to API billing and another to a subscription within OpenCode. See the [mapping examples and precedence rules](../../../spec/config.md#subscriptions-and-attribution).
 
 Claude Code, Codex and OpenCode keep explicit `billing_method` and `actual_spend_nanodollars` fields on a response when present. Codex also reads the plan from that response’s token-count rate limits. A missing charge stays unknown. A reported zero charge stays zero. Tool cost estimates and service tiers cannot establish a charge.
 
 ## Supported inputs
 
-The linked manifests define every discovery root and file selector. Folder overrides for the original tools keep their old config keys. Other tools use `sources.<id>.dirs`. Controls for an absent machine do not change that machine's config.
+The linked manifests define discovery roots and file selectors. An empty `sources` object inherits the built-in defaults. Folder overrides use `sources.<id>.dirs` except for Claude Code (`projects_dirs`), Codex (`sessions_dirs`) and Antigravity (`conversations_dirs`). A custom integration requires explicit directories.
 
 | Tool | Accepted usage evidence |
 | --- | --- |
@@ -79,5 +93,5 @@ The linked manifests define every discovery root and file selector. Folder overr
 
 1. Pick a stable lowercase ID beginning with a letter, using letters, digits or underscores up to 64 bytes. Add a folder directly under [the integration source root](.) with `mod.rs`, `manifest.rs`, any source-specific code and an attributed PNG when available. See [icon licensing](LOGOS.md).
 2. For an existing format, reuse the appropriate [shared reader](sources). [Pi](pi/manifest.rs) shows a reader registration with no tool-specific parser. Declare a trace codec only for supported archive formats.
-3. Add the folder name once to the corresponding registration in [registry.rs](registry.rs). The compiler checks the ID against the folder name. New IDs do not need a schema column, dashboard list or application version of their own.
+3. Add the folder name once to `register!` in [registry.rs](registry.rs). The compiler checks the ID against the folder name. The CLI, Agent and dashboard use the same catalog. A new built-in reader ships with the application.
 4. In the project's spec-definition stage, supply a redacted success and failure sample and link the relevant requirements. See the [reader oracles](../../cli/tests/readers.rs), [portable fixture](../tests/fixtures/fourth), [registry checks](../tests/registry_oracles.rs). Exercise replacement, incomplete writes, repeated scans and policy exclusions where applicable.
