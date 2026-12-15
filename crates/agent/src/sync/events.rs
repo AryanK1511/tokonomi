@@ -174,10 +174,10 @@ impl EventSyncer {
                     events: &'a [UsageEvent],
                 }
                 // Keep original projects for policy rechecks after the reply. A local path is
-                // never portable metadata for a custom or usage-only reader.
+                // never portable metadata for a custom reader.
                 let mut wire = batch.clone();
                 for event in &mut wire {
-                    if tokonomi_integrations::registry::trace_format(event.tool).is_none()
+                    if tokonomi_integrations::registry::builtin(event.tool).is_none()
                         && event
                             .project
                             .as_deref()
@@ -537,6 +537,54 @@ mod tests {
         assert!(seen[0].0.ends_with("/api/v1/agent/heartbeat"));
         assert!(seen[1].0.ends_with("/api/v1/agent/ingest"));
         assert!(seen[1].1.contains("\"project\":\"/work/repo\""));
+        assert!(store.list_local_unsynced_events(10)?.is_empty());
+        Ok(())
+    }
+
+    // Covers: R-AGNT-15 R-DRILL-1 R-DISC-4
+    #[test]
+    fn builtins_keep_project_paths_while_custom_tools_only_sync_portable_projects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let mut opencode = event("a");
+        opencode.tool = Tool::literal("opencode");
+        let mut custom = event("b");
+        custom.tool = Tool::literal("portable_tool");
+        custom.project = Some("~/private/workspace".to_owned());
+        let mut git = event("c");
+        git.tool = custom.tool;
+        git.project = Some("example.org/owner/project".to_owned());
+        let mut capture = tokonomi_integrations::config::default_capture();
+        capture.tools.push(custom.tool);
+        store.commit_local_scan_batch(&SourceCursor::default(), &[opencode, custom, git])?;
+        let policy = POLICY
+            .replace("claude_code", "opencode")
+            .replace("codex", "portable_tool");
+        let (mut hub, seen) = client(&[(200, &policy), (200, &policy)])?;
+        EventSyncer::new().drain_once(
+            &mut store,
+            &mut hub,
+            &capture,
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::from_second(42)?,
+            &mut ZeroRng,
+        )?;
+        let calls = seen.lock().map_err(|e| e.to_string())?;
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].0.ends_with("/heartbeat"));
+        assert!(!calls[0].1.contains("/work/repo"));
+        assert!(
+            !calls
+                .iter()
+                .any(|(_, body)| body.contains("~/private/workspace"))
+        );
+        let payload: serde_json::Value = serde_json::from_str(&calls[1].1)?;
+        let events = payload["events"].as_array().ok_or("missing events")?;
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["project"], "/work/repo");
+        assert!(events[1]["project"].is_null());
+        assert_eq!(events[2]["project"], "example.org/owner/project");
         assert!(store.list_local_unsynced_events(10)?.is_empty());
         Ok(())
     }

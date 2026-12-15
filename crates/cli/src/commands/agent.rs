@@ -120,8 +120,8 @@ impl AgentRunContext {
         sleep: Box<dyn FnMut(Duration)>,
     ) -> Result<Self, CliError> {
         let store = TokonomiStore::open(db)?;
-        let config =
-            LiveConfigLoader::load(config_path).map_err(crate::config::ConfigError::from)?;
+        let config = LiveConfigLoader::load_for_db(config_path, Some(db.to_owned()))
+            .map_err(crate::config::ConfigError::from)?;
         let collector = Collector::new(&store)?;
         Ok(Self {
             blobs: LocalFsBlobStore::new(db.parent().unwrap_or(Path::new("."))),
@@ -169,9 +169,9 @@ impl AgentRunContext {
         watcher
     }
 
-    fn sync_events(&mut self) {
+    fn sync_events(&mut self) -> Result<(), AgentAuthError> {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
-            return;
+            return Ok(());
         };
         let config = self.config.active();
         let outcome = self.syncer.drain_once(
@@ -188,15 +188,16 @@ impl AgentRunContext {
             Ok(SyncOutcome::RetryScheduled { delay, reason }) => {
                 eprintln!("warning: event sync failed ({reason}), retry after {delay:?}");
             }
-            Ok(SyncOutcome::Revoked) => eprintln!("warning: {}", AgentAuthError::ReEnrollRequired),
+            Ok(SyncOutcome::Revoked) => return Err(AgentAuthError::ReEnrollRequired),
             Ok(SyncOutcome::Idle | SyncOutcome::BackedOff { .. }) => {}
             Err(err) => eprintln!("warning: event sync failed: {err}"),
         }
+        Ok(())
     }
 
-    fn sync_traces(&mut self, backfill: bool) {
+    fn sync_traces(&mut self, backfill: bool) -> Result<(), AgentAuthError> {
         let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
-            return;
+            return Ok(());
         };
         let config = self.config.active();
         match self.trace_syncer.drain_once(
@@ -218,11 +219,12 @@ impl AgentRunContext {
                     eprintln!("warning: {warning}");
                 }
                 if out.stopped {
-                    eprintln!("warning: {}", AgentAuthError::ReEnrollRequired);
+                    return Err(AgentAuthError::ReEnrollRequired);
                 }
             }
             Err(err) => eprintln!("warning: trace sync failed: {err}"),
         }
+        Ok(())
     }
 
     fn collect(&mut self, changed: Option<&[PathBuf]>) -> Result<ScanStats, CliError> {
@@ -267,7 +269,7 @@ impl AgentRunContext {
             reason
         };
         if let Err(err) = self.handle_reason(&pass) {
-            eprintln!("warning: scan pass failed: {err}");
+            eprintln!("warning: {err}");
         }
         refreshed
     }
@@ -280,8 +282,8 @@ impl AgentRunContext {
         let stats = self.collect(changed)?;
         self.record_local_activity();
         self.sweep_retention();
-        self.sync_events();
-        self.sync_traces(matches!(reason, RescanReason::Startup));
+        self.sync_events()?;
+        self.sync_traces(matches!(reason, RescanReason::Startup))?;
         Ok(stats.events_upserted)
     }
 }
@@ -517,7 +519,9 @@ pub fn run_agent_with(
 ) -> Result<String, CliError> {
     if let Some((first, rest)) = args.split_first() {
         if first == "enroll" {
-            let local_machine_id = peek_local_machine_id(&default_db_path()).ok().flatten();
+            let config = load_config(None, &default_config_path())?;
+            let db = config.db_path.unwrap_or_else(default_db_path);
+            let local_machine_id = peek_local_machine_id(&db)?;
             return run_agent_enroll(
                 rest,
                 transport().as_ref(),
@@ -731,17 +735,137 @@ mod tests {
         let client = new_client(Box::new(transport))?;
         let mut ctx = context(&dir.path().join("idle"), sources, client)?;
         ctx.collect(None)?;
-        ctx.sync_events();
+        ctx.sync_events()?;
 
         // Only the first pass has a pending chunk to refresh the idle timer.
         for expected_heartbeats in [1, 2] {
             ctx.syncer
                 .record_contact(Instant::now() - Duration::from_secs(300));
-            ctx.sync_traces(false);
+            ctx.sync_traces(false)?;
             assert_eq!(ctx.chunks_uploaded, 1);
-            ctx.sync_events();
+            ctx.sync_events()?;
             assert_eq!(heartbeats.load(Ordering::Relaxed), expected_heartbeats);
         }
+        Ok(())
+    }
+
+    struct Revoked {
+        reject_at: usize,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl HubTransport for Revoked {
+        fn post(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<HubResponse, String> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.reject_at {
+                return Ok(HubResponse {
+                    status: 401,
+                    body: String::new(),
+                });
+            }
+            AcceptAll::default().post(url, bearer, body)
+        }
+
+        fn post_bytes(
+            &self,
+            url: &str,
+            bearer: Option<&str>,
+            _headers: &[(&str, String)],
+            _body: &[u8],
+        ) -> Result<HubResponse, String> {
+            self.post(url, bearer, "")
+        }
+    }
+
+    // Covers: R-AUTH-24 R-AGNT-17 R-AGNT-24
+    #[test]
+    fn revoked_once_fails_after_local_capture_at_heartbeat_ingest_or_trace_upload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for reject_at in 1..=3 {
+            let dir = tempfile::TempDir::new()?;
+            let source = dir.path().join("projects");
+            std::fs::create_dir_all(source.join("work"))?;
+            let log = source.join("work/s.jsonl");
+            std::fs::write(
+                &log,
+                concat!(
+                    r#"{"type":"assistant","sessionId":"s","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m","model":"claude-opus-4","usage":{"input_tokens":7}}}"#,
+                    "\n"
+                ),
+            )?;
+            std::fs::File::open(&log)?.set_modified(std::time::UNIX_EPOCH)?;
+            let db = dir.path().join("store.sqlite");
+            let config = dir.path().join("config.json");
+            std::fs::write(
+                &config,
+                serde_json::to_vec(&serde_json::json!({
+                    "db_path": db, "sources": {"claude_code": {"projects_dirs": [source]}},
+                }))?,
+            )?;
+            let creds = tempfile::NamedTempFile::new_in(dir.path())?;
+            std::fs::write(
+                creds.path(),
+                r#"{"hub_url":"https://hub.example.com","machine_id":"m","machine_secret":"tks_test"}"#,
+            )?;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let result = run_agent_run(
+                &[
+                    "--once".into(),
+                    "--config".into(),
+                    config.to_string_lossy().into_owned(),
+                    "--credentials".into(),
+                    creds.path().to_string_lossy().into_owned(),
+                ],
+                &|| {
+                    Box::new(Revoked {
+                        reject_at,
+                        calls: Arc::clone(&calls),
+                    })
+                },
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(CliError::AgentAuth(AgentAuthError::ReEnrollRequired))
+                ),
+                "{result:?}"
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), reject_at);
+            let store = TokonomiStore::open(&db)?;
+            assert_eq!(store.list_usage_events(None)?.len(), 1);
+            assert_eq!(
+                store.list_local_unsynced_events(2)?.len(),
+                usize::from(reject_at < 3)
+            );
+            assert_eq!(store.list_local_unsynced_chunks(2)?.len(), 1);
+        }
+        Ok(())
+    }
+
+    // Covers: R-AUTH-24 R-AGNT-17
+    #[test]
+    fn revoked_watch_keeps_scanning_without_another_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(projects.join("work"))?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let client = new_client(Box::new(Revoked {
+            reject_at: 1,
+            calls: Arc::clone(&calls),
+        }))?;
+        let sources = SourcesConfig::from([(Tool::ClaudeCode, vec![projects.clone()])]);
+        let mut ctx = context(dir.path(), sources, client)?;
+        ctx.handle_watch_event(RescanReason::Startup);
+        std::fs::write(
+            projects.join("work/after.jsonl"),
+            concat!(
+                r#"{"type":"assistant","sessionId":"after","timestamp":"2026-12-09T10:00:00Z","message":{"id":"after","model":"claude-opus-4","usage":{"input_tokens":9}}}"#,
+                "\n"
+            ),
+        )?;
+        ctx.handle_watch_event(RescanReason::Periodic);
+        assert_eq!(ctx.store.list_local_unsynced_events(2)?.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         Ok(())
     }
 
@@ -880,7 +1004,7 @@ mod tests {
         )?;
         ctx.collector = Collector::new(&ctx.store)?;
         ctx.collect(None)?;
-        ctx.sync_traces(false);
+        ctx.sync_traces(false)?;
         assert_eq!(ctx.chunks_uploaded, 0);
         let local = ctx.store.local_machine_id()?;
         let chunks = ctx.store.list_trace_chunks(Some(&local))?;
