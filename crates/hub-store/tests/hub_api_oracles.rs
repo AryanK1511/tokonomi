@@ -249,6 +249,13 @@ fn query_usage_events_applies_filters_and_deterministic_ordering() -> TestResult
     assert_eq!(all[2].machine_id, M_B);
     assert_eq!(all[2].event.event_id, e3.event_id);
 
+    let half_open = store.query_usage_events(&UsageQueryFilter {
+        since_us: Some(10_000),
+        until_us: Some(20_000),
+        ..UsageQueryFilter::default()
+    })?;
+    assert_eq!(half_open, all[..1]);
+
     let filtered = store.query_usage_events(&UsageQueryFilter {
         since_us: Some(15_000),
         until_us: Some(25_000),
@@ -394,6 +401,12 @@ fn sessions_filtered_and_session_detail_return_tree_descendants_and_steps() -> T
     })?;
     assert_eq!(by_q.len(), 3);
     assert_eq!(by_q[0].session_id, "sess-grandchild");
+
+    let by_model = store.list_sessions_filtered(&SessionListFilter {
+        q: Some("SoNnEt".to_owned()),
+        ..SessionListFilter::default()
+    })?;
+    assert_eq!(by_model, by_q);
 
     let by_tool_machine = store.list_sessions_filtered(&SessionListFilter {
         tool: Some(Tool::Codex),

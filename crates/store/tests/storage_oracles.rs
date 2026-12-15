@@ -195,3 +195,71 @@ fn trace_cursor_rotates_source_hash_on_first_sight_truncation_or_replacement() {
     );
     assert_eq!(replaced, fresh(Some("dev:9:ino:9")));
 }
+
+// Covers: R-STOR-7 R-STOR-26 R-STOR-38
+#[test]
+fn local_and_remote_replay_preserve_explicit_billing_and_requeue_only_changes() -> TestResult {
+    use tokonomi_core::model::BillingMethod;
+    let mut store = TokonomiStore::open_in_memory()?;
+    let local_id = store.local_machine_id()?;
+    store.create_remote_machine("remote", "build", &[2; 32], 100)?;
+    let blank = make_event("paid", 12)?;
+    let paid = UsageEvent {
+        provider: Some("anthropic".into()),
+        billing_method: Some(BillingMethod::Api),
+        plan: Some("pro".into()),
+        actual_spend_nanodollars: Some(u64::MAX),
+        response_hash: Some("hash".into()),
+        ..blank.clone()
+    };
+    let free = UsageEvent {
+        timestamp: Timestamp::from_second(blank.timestamp.as_second() + 1)?,
+        actual_spend_nanodollars: Some(0),
+        billing_method: Some(BillingMethod::Subscription),
+        plan: Some("team".into()),
+        ..paid.clone()
+    };
+    let cursor = SourceCursor::default();
+    let sync_time = Timestamp::UNIX_EPOCH;
+    let both = |store: &mut TokonomiStore, event: &UsageEvent| -> TestResult {
+        let batch = std::slice::from_ref(event);
+        store.commit_local_scan_batch(&cursor, batch)?;
+        store.ingest_remote_events("remote", batch)?;
+        Ok(())
+    };
+    both(&mut store, &blank)?;
+    assert_eq!(
+        store.acknowledge_local_events(std::slice::from_ref(&blank), sync_time)?,
+        1
+    );
+    both(&mut store, &paid)?;
+    assert_eq!(store.list_local_unsynced_events(5)?, [paid.clone()]);
+    assert_eq!(
+        store.acknowledge_local_events(std::slice::from_ref(&blank), sync_time)?,
+        0
+    );
+    for id in [&local_id[..], "remote"] {
+        assert_eq!(
+            store.list_usage_events(Some(id))?,
+            [(id.to_string(), paid.clone())]
+        );
+    }
+    assert_eq!(
+        store.acknowledge_local_events(std::slice::from_ref(&paid), sync_time)?,
+        1
+    );
+    both(&mut store, &blank)?;
+    both(&mut store, &paid)?;
+    assert!(store.list_local_unsynced_events(5)?.is_empty());
+    both(&mut store, &free)?;
+    both(&mut store, &paid)?;
+    both(&mut store, &blank)?;
+    assert_eq!(store.list_local_unsynced_events(5)?, [free.clone()]);
+    for id in [&local_id[..], "remote"] {
+        assert_eq!(
+            store.list_usage_events(Some(id))?,
+            [(id.to_string(), free.clone())]
+        );
+    }
+    Ok(())
+}

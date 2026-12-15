@@ -654,6 +654,14 @@ fn search_filters_orders_deterministically_and_caps_at_200() -> TestResult {
         })?,
         BTreeSet::from([pair(M_A, "s2")])
     );
+    assert_eq!(
+        by(SearchFilter {
+            since_us: Some(micros(100)),
+            until_us: Some(micros(300)),
+            ..all.clone()
+        })?,
+        BTreeSet::from([pair(M_A, "s1")])
+    );
     let at_100 = hub.search_traces(
         "flaky",
         &SearchFilter {

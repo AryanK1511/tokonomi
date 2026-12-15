@@ -22,3 +22,38 @@ fn refuses_incompatible_databases_without_modifying_them() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+// Covers: R-DB-1
+#[test]
+fn one_diesel_store_owns_the_embedded_migrations() {
+    let manifest = include_str!("../Cargo.toml");
+    let dependencies = manifest.split("[dev-dependencies]").next().unwrap_or("");
+    assert!(dependencies.contains("diesel.workspace"));
+    assert!(dependencies.contains("diesel_migrations.workspace"));
+    assert!(!dependencies.contains("rusqlite"));
+    assert!(!include_str!("../../../Cargo.toml").contains("crates/hub-store"));
+}
+
+// Covers: R-DB-1 R-DB-2
+#[test]
+fn fresh_schema_and_identity_are_installed_once() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("nested/tokonomi.sqlite");
+    let original = TokonomiStore::open(&db)?.local_machine_id()?;
+    let inspect = || -> rusqlite::Result<Vec<(String, String)>> {
+        let conn = rusqlite::Connection::open(&db)?;
+        conn.prepare("SELECT version, run_on FROM __diesel_schema_migrations ORDER BY version")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    };
+    let migrations = inspect()?;
+    assert_eq!(migrations.len(), 1);
+    assert_eq!(TokonomiStore::open(&db)?.local_machine_id()?, original);
+    assert_eq!(migrations, inspect()?);
+    let conn = rusqlite::Connection::open(db)?;
+    let legacy: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE name IN ('account_connections','account_observations')",
+        [], |r| r.get(0))?;
+    assert_eq!(legacy, 0);
+    Ok(())
+}
