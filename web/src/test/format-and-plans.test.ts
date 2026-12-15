@@ -11,7 +11,7 @@ import {
   shortProjectName,
   sumTokens,
 } from "@/lib/format";
-import { plansForProvider, resolvePlanLabel, resolvePlanPriceNanodollars } from "@/lib/plans";
+import { plansForProvider } from "@/lib/plans";
 
 describe("format helpers", () => {
   it("formats exact nanodollar values into USD strings", () => {
@@ -81,22 +81,20 @@ describe("format helpers", () => {
 });
 
 describe("bundled plan catalog", () => {
-  it("resolves built-in plans matching spec/config.md and custom monthly USD overrides", () => {
-    const { integrations, plans } = hubFixture.getIntegrations();
-    const plansFor = (tool: string) =>
-      plansForProvider(plans, integrations.find((i) => i.id === tool)?.subscription_provider ?? "");
-    expect(plansFor("claude_code").length).toBe(4);
-    expect(resolvePlanPriceNanodollars(plansFor("claude_code"), "ultra")).toBe(
-      200 * NANODOLLARS_PER_USD,
-    );
-    expect(resolvePlanPriceNanodollars(plansFor("codex"), "plus")).toBe(20 * NANODOLLARS_PER_USD);
-    expect(resolvePlanPriceNanodollars(plansFor("antigravity"), "ai_ultra_20x")).toBe(
-      199_990_000_000,
-    );
-    expect(resolvePlanPriceNanodollars(plansFor("claude_code"), "free")).toBeNull();
-    expect(resolvePlanPriceNanodollars(plansFor("claude_code"), "max", 150)).toBe(
-      150 * NANODOLLARS_PER_USD,
-    );
-    expect(resolvePlanLabel(plansFor("claude_code"), "custom", 150)).toBe("Custom ($150/mo)");
+  // Covers: R-VIEW-18 R-STYLE-3
+  it("uses the Hub catalog for each provider and retains exact price strings", () => {
+    const { plans } = hubFixture.getIntegrations();
+    const price = (provider: string, id: string) =>
+      plansForProvider(plans, provider).find((plan) => plan.id === id)?.monthlyUsd;
+    expect(plansForProvider(plans, "anthropic")).toHaveLength(4);
+    expect(price("anthropic", "ultra")).toBe("200");
+    expect(price("openai", "plus")).toBe("20");
+    expect(price("google", "ai_ultra_20x")).toBe("199.99");
+    expect(price("anthropic", "free")).toBe("0");
+    expect(price("anthropic", "missing")).toBeUndefined();
+    expect(
+      plansForProvider([{ provider: "m", plan: "tiny", monthly_nanodollars: 1 }], "m")[0]
+        .monthlyUsd,
+    ).toBe("0.000000001");
   });
 });

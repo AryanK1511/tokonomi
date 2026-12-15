@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hubFetchMock } from "./hub-fetch";
@@ -32,9 +32,11 @@ describe("Settings", () => {
     edit("Debounce (ms)", "600");
     edit("Full rescan interval (seconds)", "120");
     edit("Wake threshold (seconds)", "45");
+    edit("Reporting time zone", "America/Toronto");
+    await user.click(screen.getByRole("switch", { name: "Collect local logs on this Hub" }));
+    await user.click(screen.getByRole("link", { name: "Privacy & Storage" }));
     edit("Trace retention (days)", "30");
     for (const name of [
-      "Collect local logs on this Hub",
       "Capture local traces",
       "Redact secrets in local traces",
       "Sync usage",
@@ -58,6 +60,7 @@ describe("Settings", () => {
     expect(hub.config).toEqual({
       ...before,
       db_path: "/new/store.sqlite",
+      reporting_time_zone: "America/Toronto",
       hub: { ...before.hub, local_collection: false },
       watcher: { debounce_ms: 600, rescan_interval_secs: 120, wake_jump_threshold_secs: 45 },
       capture: {
@@ -79,7 +82,7 @@ describe("Settings", () => {
     const user = userEvent.setup();
     hub.config.sync = { usage: true, traces: false };
     hub.config.capture = { trace_retention_days: 7, redaction: { enabled: false } };
-    renderAppAt("/settings");
+    renderAppAt("/settings?section=privacy");
     await screen.findByLabelText("Trace retention (days)");
     edit("Trace retention (days)", "14");
     hub.config.capture.trace_retention_days = 21;
@@ -101,25 +104,115 @@ describe("Settings", () => {
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
   });
 
-  // Covers: R-VIEW-7
-  it("stages billing edits alongside unsaved local preferences", async () => {
+  // Covers: R-VIEW-7 R-VIEW-18 R-STYLE-3
+  it("saves a shared annual subscription and its mapping with an unsaved preference", async () => {
     const user = userEvent.setup();
-    renderAppAt("/settings");
+    const app = renderAppAt("/settings");
     await screen.findByLabelText("Database path");
     edit("Database path", "/path/db");
-    await user.click(screen.getByRole("button", { name: "Edit Office account" }));
-    edit("Account name", "Work plan");
+    await user.click(screen.getByRole("link", { name: "Subscriptions" }));
+    await user.click(screen.getByRole("button", { name: "Add subscription" }));
+    edit("Subscription ID", "shared");
+    edit("Provider", "openai");
+    edit("Plan", "plus");
+    edit("Period", "annual");
+    edit("Price (USD)", "18446744073.709551615");
+    const include = screen.getByRole("switch", { name: "Include in ROI" });
+    expect(include).toBeChecked();
+    await user.click(include);
     await user.click(screen.getByRole("button", { name: "Apply to draft" }));
-    await screen.findByRole("button", { name: "Edit Work plan" });
-    expect(hub.config.billing?.accounts[1].name).toEqual("Office account");
+    await user.click(screen.getByRole("button", { name: "Add mapping" }));
+    edit("Assign usage to", "shared");
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/at least one/i);
+    edit("Tool", "codex");
+    edit("Provider", "openai");
+    edit("Machine ID", "mach-linux-02");
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    expect(hub.config.subscriptions).toHaveLength(3);
     await user.click(save());
-    await waitFor(() => expect(hub.config.billing?.accounts[1].name).toEqual("Work plan"));
-    expect(hub.config.db_path).toEqual("/path/db");
+    await waitFor(() => expect(hub.config.db_path).toEqual("/path/db"));
+    expect(hub.config.subscriptions.at(-1)).toEqual({
+      id: "shared",
+      provider: "openai",
+      plan: "plus",
+      period: "annual",
+      price_usd: "18446744073.709551615",
+      include_in_roi: false,
+    });
+    expect(hub.config.usage_mappings).toEqual([
+      { tool: "codex", provider: "openai", machine_id: "mach-linux-02", subscription_id: "shared" },
+    ]);
+    expect(hub.getConfig().raw_json).toContain('"price_usd": 18446744073.709551615');
+    app.unmount();
+    renderAppAt("/settings?section=subscriptions");
+    await user.click(await screen.findByRole("button", { name: "Edit shared" }));
+    expect(screen.getByRole("switch", { name: "Include in ROI" })).not.toBeChecked();
+    expect(screen.getByLabelText("Price (USD)")).toHaveValue("18446744073.709551615");
   });
+
+  // Covers: R-VIEW-18 R-VIEW-7
+  it("keeps default inclusion, zero prices, and API mappings distinct", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings?section=subscriptions");
+    await user.click(await screen.findByRole("button", { name: "Edit openai" }));
+    expect(screen.getByRole("switch", { name: "Include in ROI" })).toBeChecked();
+    edit("Price (USD)", "1e-9");
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/decimal/);
+    edit("Price (USD)", "0");
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    await user.click(screen.getByRole("button", { name: "Add mapping" }));
+    edit("Provider", "openai");
+    edit("Assign usage to", "api");
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    await user.click(save());
+    await waitFor(() =>
+      expect(hub.config.usage_mappings).toEqual([{ provider: "openai", api: true }]),
+    );
+    expect(hub.config.subscriptions[1].price_usd).toBe("0");
+    expect(hub.config.subscriptions[1].include_in_roi).toBe(true);
+  });
+
+  // Covers: R-VIEW-17
+  it("names the machine before deleting only its transcripts and keeping usage", async () => {
+    const user = userEvent.setup();
+    const target = hub.sessions.find((s) => s.has_traces)!;
+    const machine = hub.machines.find((m) => m.machine_id === target.machine_id)!;
+    const totals = hub.sessions.map((s) => s.total_tokens);
+    const before = hub.sessions.filter(
+      (s) => s.has_traces && s.machine_id !== target.machine_id,
+    ).length;
+    renderAppAt("/settings?section=privacy");
+    await screen.findByLabelText("Trace retention (days)");
+    edit("Delete transcripts by", "machine");
+    await screen.findByRole("option", { name: machine.hostname });
+    edit("Machine", machine.machine_id);
+    const review = screen.getByRole("button", { name: "Review deletion" });
+    await user.click(review);
+    const confirm = within(await screen.findByRole("dialog"));
+    expect(confirm.getByText(new RegExp(machine.hostname))).toBeVisible();
+    expect(confirm.getByText(/usage.*sessions.*kept/i)).toBeVisible();
+    await user.click(confirm.getByRole("button", { name: "Cancel" }));
+    expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    await user.click(review);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete transcripts" }),
+    );
+    await waitFor(() => expect(target.has_traces).toBe(false));
+    expect(hub.sessions.filter((s) => s.has_traces)).toHaveLength(before);
+    expect(hub.sessions.map((s) => s.total_tokens)).toEqual(totals);
+    expect(
+      JSON.parse(
+        String(requests.mock.calls.find(([, init]) => init?.method === "DELETE")?.[1]?.body),
+      ),
+    ).toEqual({ machine_id: machine.machine_id });
+  });
+
   // Covers: R-VIEW-7
   it("rejects zero retention and preserves inherited settings when editing a machine", async () => {
     const user = userEvent.setup();
-    renderAppAt("/settings");
+    renderAppAt("/settings?section=privacy");
     await screen.findByLabelText("Trace retention (days)");
     edit("Trace retention (days)", "0");
     expect(save()).toBeDisabled();
