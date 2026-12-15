@@ -11,7 +11,7 @@ import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
-import { formatApiValue, formatInteger, formatPercentFromBps } from "@/lib/format";
+import { formatApiValue, formatInteger, formatPercentFromBps, groupLabel } from "@/lib/format";
 import "./activity-tables.css";
 
 export const groupNames = {
@@ -95,8 +95,9 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
         </thead>
         {query.data.rows.map((row) => {
           const expanded = open === row.key;
-          const label = group === "tool" ? catalog.meta(row.key).label : row.label;
-          const showKey = (group === "project" || group === "machine") && row.key !== label;
+          const label =
+            group === "tool" ? catalog.meta(row.key).label : groupLabel(group, row.key, row.label);
+          const showKey = (group === "project" || group === "machine") && row.key !== row.label;
           const scoped = withinGroup(group, row, filters);
           const Chevron = expanded ? ChevronDown : ChevronRight;
           const unpriced = row.unpriced_events > 0 && row.unpriced_events === row.event_count;

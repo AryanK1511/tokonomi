@@ -28,7 +28,7 @@ export function UsageBreakdown({ data, showRates }: { data: OverviewResponse; sh
           </p>
         )}
       </div>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table>
           <thead>
             <tr>

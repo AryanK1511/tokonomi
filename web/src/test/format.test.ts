@@ -15,16 +15,20 @@ describe("format helpers", () => {
     expect(formatUsdFromNanodollars(0)).toBe("$0.00");
     expect(formatUsdFromNanodollars(200 * NANODOLLARS_PER_USD)).toBe("$200.00");
     expect(formatUsdFromNanodollars(142_850_000_000)).toBe("$142.85");
-    expect(formatUsdFromNanodollars(4_200_000)).toBe("$0.0042");
-    expect(formatUsdFromNanodollars(1)).toBe("$0.000000001");
-    expect(formatUsdFromNanodollars(-1)).toBe("-$0.000000001");
+    expect(formatUsdFromNanodollars(4_200_000)).toBe("<$0.01");
+    expect(formatUsdFromNanodollars(1)).toBe("<$0.01");
+    expect(formatUsdFromNanodollars(-1)).toBe(">-$0.01");
+    expect(formatUsdFromNanodollars(-10_000_000)).toBe("-$0.01");
+    expect(formatUsdFromNanodollars(9_999_999n)).toBe("<$0.01");
+    expect(formatUsdFromNanodollars(10_000_000n)).toBe("$0.01");
+    expect(formatUsdFromNanodollars(0n, true)).toBe("$0.00");
     expect(formatUsdFromNanodollars(500_000_000, true)).toBe("$0.50");
     expect(formatUsdFromNanodollars(20 * NANODOLLARS_PER_USD, true)).toBe("$20");
   });
 
   it("distinguishes partial estimates and missing prices from known zero", () => {
     expect(formatApiValue(0, 3, 3)).toBe("Unavailable");
-    expect(formatApiValue(1, 1, 3)).toBe("$0.000000001 (partial)");
+    expect(formatApiValue(1, 1, 3)).toBe("<$0.01 (partial)");
     expect(formatApiValue(0, 0, 3)).toBe("$0.00");
   });
 

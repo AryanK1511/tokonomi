@@ -11,12 +11,10 @@ export function sumTokens(tokens: TokenCounts): number | bigint {
 }
 
 export function formatUsdFromNanodollars(nanodollars: number | bigint, compact = false): string {
-  const value = BigInt(nanodollars);
-  const amount = formatMoney((value < 0n ? -value : value).toString());
-  const sign = value < 0n ? "-" : "";
-  return (
-    sign + (compact && value % BigInt(NANODOLLARS_PER_USD) === 0n ? amount.slice(0, -3) : amount)
-  );
+  const amount = formatMoney(String(nanodollars));
+  return compact && nanodollars && BigInt(nanodollars) % BigInt(NANODOLLARS_PER_USD) === 0n
+    ? amount.slice(0, -3)
+    : amount;
 }
 
 export function formatApiValue(nanodollars: number | bigint, unpriced: number, events: number) {
@@ -88,6 +86,10 @@ export function formatRelativeTime(isoTimestamp: string | null, nowMs = Date.now
   }
   const diffDays = Math.floor(diffHr / 24);
   return `${diffDays}d ago`;
+}
+
+export function groupLabel(group: string, key: string, label: string): string {
+  return group === "project" && key === "unattributed" ? "Unattributed" : label;
 }
 
 export function shortProjectName(project: string | null): string {

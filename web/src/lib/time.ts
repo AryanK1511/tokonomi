@@ -153,14 +153,33 @@ export function formatTimestamp(iso: string, zone: string): string {
   }).format(ms);
 }
 
+function clockWithOffset(ms: number, zone: string): Intl.DateTimeFormatOptions {
+  const repeated = localInstants(localInput(ms, zone), zone).length > 1;
+  return { ...clock, timeZoneName: repeated ? "shortOffset" : undefined };
+}
+
+export function axisTickFormatter(startUs: number, spanUs: number, stepUs: number, zone: string) {
+  const step = stepUs / 1000;
+  const longRange = spanUs > 365 * dayMs * 1000;
+  const days = formatter(zone, longRange ? { month: "short", year: "2-digit" } : date);
+  return (offsetUs: number) => {
+    const ms = Math.floor((startUs + offsetUs) / 1000);
+    const day = days.format(ms);
+    if (longRange) return day;
+    const sameDay = offsetUs > 0 && days.format(ms - step) === day;
+    // Even ticks 24 hours apart can share a date when clocks fall back.
+    if (step >= dayMs && !sameDay && days.format(ms + step) !== day) return day;
+    const time = formatter(zone, {
+      ...clockWithOffset(ms, zone),
+      second: step < 60_000 ? "2-digit" : undefined,
+    }).format(ms);
+    return sameDay ? time : time + "\n" + day;
+  };
+}
+
 export function formatBucket(us: number, interval: string, zone: string): string {
   const ms = Math.floor(us / 1000);
   if (interval === "month") return formatter(zone, { month: "short", year: "numeric" }).format(ms);
   if (interval !== "hour" && interval !== "minute") return formatter(zone, date).format(ms);
-  const repeated = localInstants(localInput(ms, zone), zone).length > 1;
-  return formatter(zone, {
-    ...date,
-    ...clock,
-    timeZoneName: repeated ? "shortOffset" : undefined,
-  }).format(ms);
+  return formatter(zone, { ...date, ...clockWithOffset(ms, zone) }).format(ms);
 }

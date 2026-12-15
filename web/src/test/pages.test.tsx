@@ -72,6 +72,67 @@ it("uses the local brand typefaces, saves the selected theme and preserves filte
   expect(document.documentElement).not.toHaveClass("dark");
 });
 
+// Covers: R-NAV-3 R-DRILL-1
+it("uses filter display names on reload and keeps each key for inspection and removal", async () => {
+  const model = hub.getAttribution("model");
+  model.rows[0].label = "Opus";
+  const getAttribution = hub.getAttribution.bind(hub);
+  vi.spyOn(hub, "getAttribution").mockImplementation((by, ...args) =>
+    by === "model" ? model : getAttribution(by, ...args),
+  );
+  const filters = [
+    ["machine_id", "mach-mbp-01", "Machine mbp-m4-max.local"],
+    ["project", "/Users/aryank/dev/tokonomi", "Project dev/tokonomi"],
+    ["project", "unattributed", "Project Unattributed"],
+    ["model", model.rows[0].key, "Model Opus"],
+    ["provider", "openrouter", "Provider OpenRouter"],
+    ["subagents", "exclude", "Subagents Primary sessions only"],
+  ];
+  const query = new URLSearchParams(filters.map(([field, key]) => [field, key]));
+  renderAppAt("/?" + query);
+  for (const [, key, name] of filters) {
+    const chip = await screen.findByRole("button", { name });
+    expect(within(chip).getByTitle(key)).toBeVisible();
+  }
+  await userEvent.click(button("Project Unattributed"));
+  await waitFor(() => expect(calls("overview").at(-1)?.getAll("project")).toEqual([filters[1][1]]));
+  expect(calls("overview").at(-1)?.get("machine_id")).toBe("mach-mbp-01");
+});
+
+it("shows a selected hostname and keeps an unknown machine removable", async () => {
+  const user = userEvent.setup();
+  renderAppAt("/?machine_id=missing");
+  await user.click(button(/Filters/));
+  await user.click(await screen.findByRole("button", { name: /mbp-m4-max.local/ }));
+  await user.click(button("Done"));
+  expect(button("Machine mbp-m4-max.local")).toBeVisible();
+  await user.click(button("Machine missing"));
+  await waitFor(() => expect(calls("overview").at(-1)?.getAll("machine_id")).toEqual(["mach-mbp-01"]));
+});
+
+it("remembers both sidebar positions across page loads", async () => {
+  const user = userEvent.setup();
+  renderAppAt("/");
+  for (const collapsed of [true, false]) {
+    await user.click(button("Toggle sidebar"));
+    cleanup();
+    document.documentElement.classList.toggle("narrow-rail", !collapsed);
+    renderAppAt("/projects");
+    expect(document.documentElement.classList.contains("narrow-rail")).toBe(collapsed);
+    expect(button("Toggle sidebar")).toHaveAttribute("aria-expanded", String(!collapsed));
+  }
+});
+
+it("still toggles the sidebar when browser storage is unavailable", async () => {
+  vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+    throw new Error("Storage unavailable");
+  });
+  renderAppAt("/");
+  expect(document.documentElement).not.toHaveClass("narrow-rail");
+  await userEvent.click(button("Toggle sidebar"));
+  expect(document.documentElement).toHaveClass("narrow-rail");
+});
+
 // Covers: R-VIEW-5 R-VIEW-8 R-STYLE-3
 it("shows model-rate value and available charges", async () => {
   const user = userEvent.setup();
