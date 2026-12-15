@@ -27,13 +27,14 @@ export function scopedUsage(root: SessionSummary, sessionId: string): ScopedUsag
 }
 
 export function sessionFilters(filters: ActivityFilters, params: URLSearchParams): SessionFilters {
-  const bucket = params.get("bucket_start_us");
-  const measure = params.get("measure");
+  const start = params.get("bucket_start_us");
+  const bucket = start && Number.isSafeInteger(Number(start)) ? Number(start) : undefined;
+  const measure = params.get("measure") ?? (bucket != null ? "tokens" : undefined);
   return {
     ...filters,
     q: params.get("q")?.trim() || undefined,
     measure: measure === "cost" || measure === "tokens" ? measure : undefined,
-    bucket_start_us: bucket && Number.isSafeInteger(Number(bucket)) ? Number(bucket) : undefined,
+    bucket_start_us: bucket,
   };
 }
 
