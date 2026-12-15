@@ -2,6 +2,8 @@
 
 Domain terms are defined in `GLOSSARY.md`; use them in code, tests and specs.
 
+- Push back on proposed features that don't help developers understand their AI activity or that turn Tokonomi into another place to perform that activity.
+
 ## Done means
 
 - Rust: `scripts/hooks/verify.sh` passes. A Stop hook runs it for Claude and Codex.

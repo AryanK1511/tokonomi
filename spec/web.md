@@ -1,12 +1,12 @@
 # Tokonomi Specification — Web: Hub Web UI & Embedded Web Assets
 
-> Scope: The embedded static SPA asset crate `crates/web-assets` (`tokonomi-web-assets`) and the React single-page observability web UI in `web/` served by the Tokonomi **Hub** without Node.js in production.
+> The self-hosted **Hub** serves the React dashboard in `web/` without Node.js in production. Its primary workflow is to identify a usage spike, find the **Sessions** that contributed and inspect the captured conversation.
 >
 > Out of scope: Built-in UI login (deployment relies on Tailscale or a reverse proxy), calibration, and external alert notifications.
 
 ## Crate & Build Boundaries
 
-- **`crates/web-assets` (`tokonomi-web-assets`)**: Pure, framework-agnostic embedded SPA asset resolver backed by `rust-embed`. Embeds `web/dist/` when built, compiles cleanly with a self-contained HTML placeholder when `web/dist/` is absent (so Rust CI and `scripts/hooks/verify.sh` require zero Node.js), and resolves MIME types, `Cache-Control`, strong SHA-256 `ETag`s, `If-None-Match` conditional responses, SPA history fallback, and `/api/*` path exclusion.
+- `crates/hub` owns the embedded SPA asset resolver backed by `rust-embed`. It embeds `web/dist/` when built, compiles cleanly with a self-contained HTML placeholder when `web/dist/` is absent (so Rust CI and `scripts/hooks/verify.sh` require zero Node.js), and resolves MIME types, `Cache-Control`, strong SHA-256 `ETag`s, `If-None-Match` conditional responses, SPA history fallback, and `/api/*` path exclusion.
 - **`web/`**: React 19 + TypeScript + Vite + Tailwind CSS v4 + Radix/shadcn-style primitives + ECharts + TanStack Query + TanStack Table + TanStack Virtual + Shiki SPA. Builds to `web/dist/` (gitignored) and proxies `/api` (including SSE `/api/v1/stream`) to `http://127.0.0.1:7742` during development.
 
 ---
@@ -20,57 +20,60 @@
 - `R-UI-5` [golden, proptest]: When returning an embedded asset, the asset resolver shall compute a quoted strong `ETag` (`"<64-lowercase-hex-sha256>"`) from the asset bytes, and when the request includes an `If-None-Match` header matching that `ETag` (exact, weak `W/` prefix, comma-separated list, or `*`), the asset resolver shall return `NotModified` with the same `ETag` and `Cache-Control` and zero body bytes.
 - `R-UI-6` [golden, negative]: When a non-`/api` request path does not match any embedded file, the asset resolver shall return `NotFound` if the path begins with `assets/` or ends with a known static file extension (`.js`, `.mjs`, `.css`, `.map`, `.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.ico`, `.woff`, `.woff2`, `.ttf`, `.json`, `.txt`, `.wasm`, `.xml`), and shall otherwise serve `index.html` with `text/html; charset=utf-8` and `Cache-Control: no-cache`.
 - `R-UI-7` [golden, negative]: While `web/dist/index.html` is absent from the asset source, when resolving `/` or any non-`/api` SPA client route, the asset resolver shall return `Found` with `is_placeholder = true`, `Content-Type: text/html; charset=utf-8`, `Cache-Control: no-store`, a deterministic quoted SHA-256 `ETag`, and a self-contained HTML document instructing users to run `pnpm install --frozen-lockfile` followed by `pnpm run build` in `web/`, while continuing to return `NotFound` for `/api/*` and missing static file paths.
-- `R-UI-8` [golden]: The asset crate shall expose the canonical SPA client routes (`/`, `/attribution`, `/sessions`, `/traces`, `/machines`, `/settings`, `/integrations`), and every canonical route (including parameterized session detail paths `/sessions/<machine_id>/<session_id>` with dotted hostnames) shall resolve to `index.html` (or the placeholder shell when unbuilt) rather than `NotFound`.
+- `R-UI-8` [golden]: The **Hub** shall serve the SPA or its build placeholder at `/`, `/analytics`, `/sessions`, `/sessions/<machine_id>/<session_id>`, `/projects`, `/machines` and `/settings`, including direct loads with dotted hostnames and bookmarked query parameters.
 - `R-UI-9` [golden, proptest]: The compiled `EmbeddedAssets` resolver shall serve a valid `text/html; charset=utf-8` document for `/` even when `web/dist/` is absent at compile time, and shall never panic for any arbitrary UTF-8 request path or `If-None-Match` header value.
 
 ---
 
-## Integration experience
+## Navigation and investigation
+
+- `R-NAV-1` [golden, negative]: The dashboard shall offer Overview, Analytics, Sessions, Projects and Machines as primary destinations plus Settings. Settings contains Integrations. Sessions contains transcript search and viewing. Neither Integrations nor Traces has a separate primary page.
+- `R-NAV-2` [negative, lint]: The dashboard shall provide no controls or endpoints for prompting, launching, resuming or steering coding agents. Machine enrollment, collection settings and explicit deletion of captured traces remain available.
+- `R-NAV-3` [golden]: When moving between activity pages, the dashboard shall preserve the selected range, interval and applicable filters in the URL. Reload, bookmarks and browser navigation shall restore the same selection, keeping relative ranges relative and absolute bounds fixed until changed or reset.
+- `R-NAV-4` [golden, negative]: When activity is loading, unavailable or empty, the dashboard shall distinguish those states, retain filter controls and offer retry on failure. It shall never present a previous selection’s totals as the new result.
+
+## Time controls
+
+- `R-TIME-3` [golden]: When opening an activity page without a saved range, the dashboard shall show the last 30 days with automatic intervals. The shared picker shall offer rolling windows of 15 minutes, 1 hour, 24 hours, 7 days, 30 days and 90 days alongside today, yesterday, this week, this month, previous month and all time.
+- `R-TIME-4` [golden, negative]: When choosing a custom range, the user shall be able to enter a positive relative duration in minutes, hours or days or an absolute start and end date and time. An invalid or reversed range shall show a field error and leave the previous selection active.
+- `R-TIME-5` [golden, differential]: The dashboard shall send the detected browser time zone and use the resolved **Reporting Time Zone** for calendar presets, chart labels, timestamps, date filters and monthly ROI. It shall display the zone in the picker and disambiguate repeated hours by offset.
+- `R-TIME-6` [golden]: When viewing a time series, the user shall be able to choose Auto, minute, hour, day, week or month independently of the range, drag across the chart to zoom and restore the previous range without losing filters.
+
+## Overview and analytics
 
 - `R-VIEW-1` [golden, negative]: When rendering **Tools** in charts, filters, **Sessions** and settings, the web UI shall use the **Hub** catalog through generated API types, preserve existing tool colors, render local icons with accessible names and distinguishable chart colors in both themes and fall back to a monogram for missing or unsafe artwork without external requests.
 - `R-VIEW-2` [golden]: When users select a range or multiple **Tools** through searchable filters, overview charts shall show only contributing **Tools**, preserve all totals and allow expansion of any grouped Other series.
 
-### Phase 2 · Integrations page
+- `R-VIEW-8` [golden]: When opening Overview, the dashboard shall show usage trends, costs and a separately labeled calendar-month ROI summary before session detail. Switching the chart between tokens and **API-Equivalent Value** shall preserve the selected scope.
+- `R-VIEW-9` [golden, differential]: When a user clicks or activates a chart point with the keyboard, Overview shall display the contributing **Sessions** below the chart in one action, showing interval, selected measure, totals and shares under `R-DRILL-2` and `R-DRILL-3`. Clearing the point shall retain the chart range and filters.
+- `R-VIEW-10` [golden]: When a user opens a contributor, the dashboard shall show session detail in one further action, distinguish interval contributions from lifetime totals and restore the selected point and filters on return.
+- `R-VIEW-11` [golden, differential]: When exploring Analytics, users shall be able to switch between the groupings in `R-API-13`, compare tokens, API-equivalent values and shares, and inspect matching **Sessions** under the same filters.
+- `R-VIEW-12` [golden]: When opening Projects, the dashboard shall show each **Project** under `R-DRILL-1` with tokens, API-equivalent value and session counts. Selecting a project shall expose its contributing sessions across machines and worktrees.
+- `R-VIEW-13` [golden]: When opening Machines, the dashboard shall show comparable filtered activity alongside current enrollment, last contact, sync health and revocation state. Users shall be able to enroll, re-enroll or revoke a machine. Enrollment instructions shall identify the destination and disclose that eligible prior usage and redacted transcripts sync by default.
 
-- `R-VIEW-3` [golden]: When opening Integrations from navigation, the web UI shall separate connected sources, detected sources needing setup and the searchable catalog, showing capabilities, last success, latest error and enablement by **Machine**.
+## Sessions and conversation search
+
+- `R-VIEW-14` [golden, negative]: When viewing a **Session**, the dashboard shall show usage, costs, activity timeline, expandable **Subagent Sessions** and the available redacted conversation in one detail view. Missing or incomplete transcripts shall be identified without hiding analytics.
+- `R-VIEW-15` [golden, negative]: When searching Sessions, a single keyword field shall search metadata and indexed prompts, replies, tool calls and indexed tool output across selected **Machines**, including **Subagent Sessions**. Each matching group shall show its match count and expandable highlighted snippets rendered as text. Limited result sets shall identify that more matches may exist.
+- `R-VIEW-16` [golden, negative]: When selecting a snippet, the viewer shall open the corresponding transcript at the highlighted turn with surrounding context, support previous and next matches and preserve the search on return. If the trace was deleted, the viewer shall report its absence and retain the session summary.
+- `R-VIEW-17` [golden, negative]: When deleting stored transcripts from Sessions or Privacy & Storage, the dashboard shall identify the target before confirmation and refresh affected search results after success while retaining usage and session totals.
+
+## Settings and cost presentation
+
+- `R-VIEW-3` [golden]: When opening Settings → Integrations, the dashboard shall show a single searchable catalog with detection, enablement, supported capabilities, last success and sanitized errors by **Machine**. Users shall be able to edit local source folders and enablement without a provider login.
 - `R-VIEW-4` [golden, negative]: When configuring a custom **Integration** on the **Local Machine**, the web UI shall support creation and editing of its name, icon, color, source and field mappings, report validation failures and preserve the previous valid definition on failure.
 
-### Phase 3 · Account reporting
+- `R-VIEW-5` [golden, negative]: When showing costs, the dashboard shall label **Actual Spend**, **Estimated API Spend**, **API-Equivalent Value** and **Effective Cost** separately. It shall flag missing rates, unknown billing and unassigned usage without displaying an unavailable charge or ratio as zero.
+- `R-VIEW-6` [golden]: When displaying **Subscription ROI**, the dashboard shall let users select the current or a previous calendar month, show the monthly fee and ratio per included plan and overall, distinguish month-to-date from completed months and mark excluded plans. Changing activity filters shall leave that month and its ROI unchanged.
+- `R-VIEW-7` [golden, negative]: When editing Settings, the dashboard shall expose General, Integrations, Subscriptions, Pricing and Privacy & Storage controls for all editable configuration including `reporting_time_zone`, `sources`, `capture`, `sync`, `watcher`, `db_path`, `hub`, `subscriptions`, `usage_mappings`, `model_aliases` and `pricing_overrides`. Saves shall preserve unrelated fields, use the current **Revision**, surface conflicts and identify `db_path` and `hub.local_collection` as restart settings.
+- `R-VIEW-18` [golden, negative]: When editing a **Subscription**, the user shall be able to choose a plan, price, period and inclusion in ROI, and configure usage mappings. The dashboard shall show the saved inclusion state after reload and keep excluded plans visible.
 
-- `R-VIEW-5` [golden, negative]: Where account data is available, the web UI shall support account and provider breakdowns, label measured, estimated and unavailable values separately, and show reported allowances, credits and reset times independently of token totals.
-- `R-VIEW-6` [golden]: When displaying spending, the web UI shall default to monthly **Effective Cost** and distinguish **Actual Spend**, **API-Equivalent Value**, payer and ROI.
+## UI architecture and design
 
-### Config parity
+Use page components for composition, shared components for filters, charts and session rows, and resource hooks under `web/src/api/hub/` for requests, keys and SSE invalidation. Consume generated Hub response types through their resource modules. The [Hub contract](hub.md) owns endpoints and response semantics. Projects and machine comparisons reuse attribution and session queries.
 
-- `R-VIEW-7` [golden, negative]: When editing **Tokonomi Config** in Settings, the web UI shall provide structured controls for every top-level editable section outside `sources`—including `capture`, `watcher`, `sync`, `db_path` (marked as taking effect on restart), `hub.local_collection` (marked as taking effect on restart), `hub.server.url`, `hub.logging`, `hub.machines`, `subscriptions`, `billing`, `model_aliases`, and `pricing_overrides`—saving updates via `PUT /api/v1/config` with `If-Match` optimistic locking and preserving untouched fields.
+The [Doop reference](https://doop-server.aryankhurana.com/c/mDEWoEMNiM) guides typography and colors. Overview prioritizes the time series and the contributing sessions.
 
-## Hub UI REST & SSE Contract (Informative)
-
-The React SPA consumes the following Hub HTTP endpoints under `/api/v1/`:
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/api/v1/integrations` | Integration catalog and status per **Machine**. |
-| `PUT` | `/api/v1/integrations/:id` | Configure local source settings or install a custom definition with the current Revision. |
-| `GET` | `/api/v1/integrations/:id` | Read the local setup for editing, separately from fleet metadata. |
-| `GET` | `/api/v1/billing` | Monthly account and payer summaries with connection measurements. |
-| `GET` | `/api/v1/overview` | Multi-machine total tokens, API-equivalent cost (`cost_nanodollars`), subscription plan comparison & ROI (`roi_bps`), burn-over-time series, active machine strip, unpriced models, and a separate note identifying auto-review estimates by target model and event count. |
-| `GET` | `/api/v1/attribution` | Aggregated breakdowns grouped by `machine`, `project`, `tool`, `model`, `subagent`, `day`, `provider` or `account` with date range and tool/machine/subagent filters. |
-| `GET` | `/api/v1/sessions` | Filterable, sortable session list with token totals, cost, subagent counts, project, and machine metadata. |
-| `GET` | `/api/v1/sessions/:machine_id/:session_id` | Session detail with parent/subagent tree and per-step token burn waterfall. |
-| `GET` | `/api/v1/traces/search` | Cross-machine FTS5 trace search with highlighted snippets (`<mark>` or match offsets) and machine/tool/project filters. |
-| `GET` | `/api/v1/traces/sessions/:machine_id/:session_id` | Ordered transcript turns (prompts, assistant replies, thinking blocks, tool calls & outputs) for virtualized inspection. |
-| `DELETE` | `/api/v1/traces` | Explicit trace deletion (by session, machine, or retention filter) preserving all `usage_events` billing/ROI statistics. |
-| `GET` | `/api/v1/machines` | Fleet status list (`machine_id`, `hostname`, `os`, `arch`, `agent_version`, `status`, `last_seen_at`, `revoked_at`). |
-| `POST` | `/api/v1/join-tokens` | Mint a one-time 15-minute `tkj_` join token (optionally targeting `machine_id` to rotate a secret). |
-| `DELETE` | `/api/v1/machines/:machine_id` | Revoke a machine credential (`204 No Content`), preserving historical usage. |
-| `GET` | `/api/v1/config` | Read the live **Tokonomi Config** with strong `ETag` header and optional external JSON syntax error diagnostics. |
-| `PUT` | `/api/v1/config` | Update the **Tokonomi Config** with `If-Match: <etag>` optimistic locking; handles `409 Conflict` without clobbering external edits. |
-| `GET` | `/api/v1/stream` | Server-Sent Events stream pushing `usage_updated`, `machine_heartbeat`, `config_changed`, and `ping` events for live query invalidation. |
-
-### Design System & Visual Invariants (Informative)
-
-- **Theme**: Dark-first charcoal surfaces (`#0A0B0E` canvas, `#111318` elevated panel, `#161920` hover/card, 1px hairline borders `rgba(255,255,255,0.08)`) with a persisted light theme toggle (`#FAFAFA` canvas, `#FFFFFF` panels, 1px crisp borders).
-- **Typography**: Inter / Geist UI sans + JetBrains Mono for IDs, token counts, currencies, timestamps, and code; `font-variant-numeric: tabular-nums` enforced on all numeric cells and KPI metrics.
-- **Semantic Tool Hues**: Claude Code terracotta (`#D97757`), Codex emerald (`#10B981`), Antigravity indigo/violet (`#818CF8`), reserved strictly for tool identity and semantic statuses (online/offline/warning/error).
-- **Integer Precision**: All monetary values (`cost_nanodollars`, `plan_price_nanodollars`) and ROI (`roi_bps`) are stored and computed in exact integer nanodollars / basis points before formatting.
+- `R-STYLE-1` [golden, lint]: The dashboard shall use Space Grotesk for headings and branding, Geist for body text and IBM Plex Mono for navigation, identifiers and data, with tabular numerals for comparable values.
+- `R-STYLE-2` [golden]: The dashboard shall persist the selected theme, default to a dark canvas (`#141414`, text `#F9F8F4`, accent `#DA7856`) and offer a light canvas (`#F8F6EF`, panels `#FFFCF6`, text `#262521`). Chart labels and status text shall identify series and state independently of color.
+- `R-STYLE-3` [differential]: When rendering money and ratios, the dashboard shall preserve the **Hub**’s integer nanodollars and basis points through formatting, including values beyond JavaScript’s safe integer range.

@@ -1,6 +1,6 @@
 # Tokonomi
 
-Tokonomi tracks token usage and redacted session traces from local AI coding tool logs, pricing usage at API rates to measure subscription ROI locally or across machines.
+Tokonomi tracks AI coding activity from tool logs on one or more machines. It connects usage and costs to sessions, projects and optional redacted traces.
 
 ## Language
 
@@ -13,27 +13,47 @@ The service that served a model response, when known. The **Model** name alone d
 _Avoid_: Model developer, billing vendor
 
 **Model**:
-The named model that generated a response, independent of the **Tool**, **Provider** and **Billing Account**.
+The named model that generated a response, independent of the **Tool**, **Provider** and **Subscription**.
 _Avoid_: Provider, model family
 
-**Billing Account**:
-The subscription, pay-as-you-go account or self-hosted setup to which usage is attributed, when known. A **Tool** can use multiple **Billing Accounts**, and one **Billing Account** can cover multiple **Tools**, **Models** and **Machines**.
-_Avoid_: Provider, plan name, account connection
+**Billing Method**:
+How a **Usage Event** was paid for, either through a **Subscription** or through API billing. The method is unknown when the available information cannot distinguish the two.
+_Avoid_: Provider, authentication method
+
+**Subscription**:
+One instance of a free or fixed-price plan that covers AI usage across one or more **Tools** and **Machines**.
+_Avoid_: Billing account, payer, account connection
+
+**Subscription Attribution**:
+The link between recorded usage and the **Subscription** that covered it. Usage is unassigned when no single **Subscription** can be identified.
+_Avoid_: Payer assignment, account ownership
 
 **Actual Spend**:
-Charges paid for a **Billing Account**, reported by the billing service or entered manually, attributed to the person or organization paying them.
+Charges a **Provider** reports for coding activity, including charges recorded in a **Tool**'s local logs.
 _Avoid_: API cost, estimated cost
 
 **Effective Cost**:
-The cost attributed to a reporting period for a **Billing Account**, including the share of subscription fees covering that period, prepaid credits consumed and metered charges incurred. It is the denominator for subscription ROI.
+The monthly price of a **Subscription**, or one twelfth of its annual price.
 _Avoid_: Actual spend, payment amount
 
 **API-Equivalent Value**:
-The estimated price of recorded token usage at the applicable **Rate Cards**, independent of how the **Billing Account** is charged.
+The estimated price of recorded token usage at the applicable **Rate Cards**, independent of what the user paid.
 _Avoid_: Actual spend, savings
 
+**Estimated API Spend**:
+The **API-Equivalent Value** of usage identified as API-billed for which no actual charge is available.
+_Avoid_: Actual spend, total API-equivalent value
+
+**Reporting Time Zone**:
+The time zone that defines calendar boundaries and displayed timestamps for activity from all **Machines** in a dashboard view. It comes from the browser unless the user selects an override.
+_Avoid_: Machine time, server time
+
+**Subscription ROI**:
+The ratio of a **Subscription**’s **API-Equivalent Value** for a calendar month to its full monthly **Effective Cost**, using usage to date for the current month. Overall ROI divides the combined value of included **Subscriptions** by their combined cost, counting each **Subscription** once.
+_Avoid_: Personal ROI, employer ROI
+
 **Integration**:
-A way for Tokonomi to collect usage or subscription data from a **Tool** or **Provider**. A built-in **Integration** ships with Tokonomi, and a declarative **Integration** uses user-defined source and field mappings.
+A way for Tokonomi to collect activity from a coding **Tool** on a **Machine**. A built-in **Integration** ships with Tokonomi, and a declarative **Integration** uses user-defined source and field mappings.
 _Avoid_: Tool, account connection
 
 **Integration Manifest**:
@@ -61,11 +81,15 @@ A **Trace Chunk** belonging to the **Local Machine** in the **Tokonomi Store** (
 _Avoid_: Pending blob, unsent chunk
 
 **Session**:
-One conversation in one tool on one **Machine**, identified by the tool's session ID; a subagent conversation with its own ID is a separate **Session** that names its parent.
+One conversation in one **Tool** on one **Machine**, identified by the tool's session ID.
 _Avoid_: Conversation, thread, cascade
 
+**Subagent Session**:
+A **Session** with its own ID that a parent **Session** started to perform part of its work. Its usage contributes to the parent’s total even when the parent itself was idle during the selected interval.
+_Avoid_: Separate task, duplicate session
+
 **Project**:
-The repository or workspace a **Session** ran in. Parsers record the absolute working directory exactly as the tool wrote it; the **Agent** normalizes it to a lowercase git remote without scheme, credentials, or `.git` (or the `~`-normalized path when no remote exists) before storing it in the **Tokonomi Store**.
+The repository or workspace a **Session** ran in, shared across worktrees and **Machines** with the same normalized Git origin. Without an origin, a **Project** is identified by its **Machine** and home-relative or absolute directory path.
 _Avoid_: Repo, workspace, cwd
 
 **Trace Cursor**:
@@ -104,10 +128,6 @@ _Avoid_: Server, backend, dashboard
 The background process on one **Machine** that scans tool logs into the **Tokonomi Store** and **Trace Archive** and—when enrolled with a remote **Hub**—pushes **Unsynced Events** and **Unsynced Chunks**.
 _Avoid_: Collector, daemon, client
 
-**Account Connection**:
-An optional link a user authorizes on one **Machine** so its **Agent** can retrieve usage from a provider account. The credentials stay on that **Machine**.
-_Avoid_: Enrollment, account sync
-
 **Machine**:
 One computer tracked in the **Tokonomi Store**, identified by an `m_` machine ID.
 _Avoid_: Host, device, node
@@ -115,6 +135,10 @@ _Avoid_: Host, device, node
 **Local Machine**:
 The single **Machine** row (`is_local = true`, `secret_hash = NULL`) in a **Tokonomi Store** representing the computer hosting that database, generated persistently on first open.
 _Avoid_: Self machine, host row
+
+**Remote Machine**:
+A computer enrolled with a **Hub** on another computer. Its **Agent** reads local coding tool logs and syncs permitted usage and **Traces** to the **Hub**.
+_Avoid_: Cloud agent, managed session
 
 **Join Token**:
 A one-time, short-lived token that the **Hub** shows in its UI to register a new remote **Machine** or re-enroll an existing one.
@@ -129,7 +153,7 @@ The single `config.json` file on a **Machine** (`~/.config/tokonomi/config.json`
 _Avoid_: Hub Config, hub.json, local config, hub.toml
 
 **Initial Config**:
-The **Tokonomi Config** the CLI writes when none exists: the defaults, with absolute `db_path` and source folders, plus subscriptions inferred from local Claude Code and Codex files.
+The **Tokonomi Config** the CLI writes when none exists: the defaults, with an absolute `db_path` and an empty `sources` object that inherits default folders, plus subscriptions inferred from local Claude Code and Codex files.
 _Avoid_: Bootstrap config, generated config, seed config
 
 **Revision**:
