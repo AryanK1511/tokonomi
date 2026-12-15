@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { startTransition, useEffect, useOptimistic, useState } from "react";
 import { useSessionsQuery } from "@/api/hub/sessions";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { sessionFilters } from "@/components/sessions/navigation";
@@ -8,7 +8,8 @@ import { useActivity } from "@/lib/activity";
 import { formatInteger } from "@/lib/format";
 
 export function SessionsPage() {
-  const { params, setParams, filters } = useActivity();
+  const { params: urlParams, setParams, filters } = useActivity();
+  const [params, setOptimisticParams] = useOptimistic(urlParams);
   const query = params.get("q") ?? "";
   const [settled, setSettled] = useState(query);
   useEffect(() => {
@@ -24,7 +25,10 @@ export function SessionsPage() {
     const next = new URLSearchParams(params);
     if (value) next.set("q", value);
     else next.delete("q");
-    setParams(next, { replace: true });
+    startTransition(() => {
+      setOptimisticParams(next);
+      setParams(next, { replace: true });
+    });
   }
 
   return (

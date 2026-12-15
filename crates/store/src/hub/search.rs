@@ -55,9 +55,17 @@ struct HitRow {
 
 fn fts_query(query: &str) -> Option<String> {
     let terms: Vec<String> = query
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || c == '\0')
         .filter(|t| t.chars().any(char::is_alphanumeric))
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .map(|t| {
+            // A trailing delimiter (including a user-typed '*') ends the word.
+            let suffix = if t.ends_with(char::is_alphanumeric) {
+                "*"
+            } else {
+                ""
+            };
+            format!("\"{}\"{suffix}", t.replace('"', "\"\""))
+        })
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
 }
@@ -111,5 +119,30 @@ impl HubStore {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-STOR-33 R-DRILL-4
+    #[test]
+    fn transcript_search_matches_plain_term_prefixes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;
+        diesel::sql_query(
+            "INSERT INTO trace_fts (text, machine_id, tool, session_id, source_hash, seq, doc_ordinal, kind)
+             VALUES ('ListAgents active', 'm', 'codex', 's', 'hash', 0, 0, 'tool_call')",
+        )
+        .execute(&mut *store.conn()?)?;
+        let search = |q| store.search_traces(q, &SearchFilter::default(), 10);
+        assert_eq!(search("ListA")?.len(), 1);
+        assert_eq!(search("act listA")?.len(), 1);
+        assert!(search("ListA missing")?.is_empty());
+        assert!(search("ListA*")?.is_empty());
+        assert!(search(r#"ListAgents" OR "missing*"#)?.is_empty());
+        assert!(search("ListA\0missing")?.is_empty());
+        Ok(())
     }
 }
