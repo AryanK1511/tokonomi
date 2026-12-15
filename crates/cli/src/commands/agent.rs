@@ -12,25 +12,20 @@ use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
 use tokonomi_agent::service::{ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_agent::syncer::{EventSyncer, SyncOutcome, SystemJitterRng};
 use tokonomi_agent::trace_capturer::TraceCapturer;
-use tokonomi_agent::trace_source::session_id_for;
 use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_agent::watcher::{
     LiveWatcher, NotifyWatchBackend, RescanReason, ShutdownSignal, SystemWatcherClock,
     WatcherRunReport,
 };
 use tokonomi_core::blob::LocalFsBlobStore;
-use tokonomi_core::model::Tool;
 use tokonomi_store::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
     SourcesConfig, WatcherConfig, default_config_path, default_db_path, home_dir, load_config,
 };
-#[cfg(test)]
-use crate::scanner::source_files;
-use crate::scanner::{ProjectAttribution, agent_sources, scan_files, scan_into_store};
+use crate::scanner::{Collector, ScanStats, agent_sources, scan_into_store};
 use tokonomi_agent::watcher::plan_watch_directories;
-use tokonomi_integrations::registry::{TraceFormat, trace_format};
 
 pub type TransportFactory<'a> = &'a dyn Fn() -> Box<dyn HubTransport>;
 
@@ -95,7 +90,7 @@ struct AgentRunContext {
     syncer: EventSyncer,
     trace_syncer: TraceSyncer,
     capturer: TraceCapturer,
-    attribution: ProjectAttribution,
+    collector: Collector,
     hostname: String,
     sleep: Box<dyn FnMut(Duration)>,
     events_synced: u64,
@@ -127,8 +122,7 @@ impl AgentRunContext {
         let store = TokonomiStore::open(db)?;
         let config =
             LiveConfigLoader::load(config_path).map_err(crate::config::ConfigError::from)?;
-        let mut attribution = ProjectAttribution::new();
-        attribution.hydrate(&store)?;
+        let collector = Collector::new(&store)?;
         Ok(Self {
             blobs: LocalFsBlobStore::new(db.parent().unwrap_or(Path::new("."))),
             store,
@@ -138,7 +132,7 @@ impl AgentRunContext {
             syncer: EventSyncer::new(),
             trace_syncer: TraceSyncer::new(Instant::now()),
             capturer: TraceCapturer::new(),
-            attribution,
+            collector,
             hostname: system_hostname(),
             sleep,
             events_synced: 0,
@@ -231,19 +225,14 @@ impl AgentRunContext {
         }
     }
 
-    fn capture_traces(&mut self, files: &[(Tool, PathBuf)]) {
-        for (tool, path) in files {
-            let project = trace_project(&mut self.attribution, *tool, path);
-            capture_trace(
-                &mut self.capturer,
-                &mut self.store,
-                &self.blobs,
-                &self.config.active().capture,
-                project.as_deref(),
-                *tool,
-                path,
-            );
-        }
+    fn collect(&mut self, changed: Option<&[PathBuf]>) -> Result<ScanStats, CliError> {
+        Ok(self.collector.scan_and_capture(
+            &mut self.store,
+            &self.sources,
+            changed,
+            &self.blobs,
+            &self.config.active().capture,
+        )?)
     }
 
     fn record_local_activity(&mut self) {
@@ -288,76 +277,12 @@ impl AgentRunContext {
             RescanReason::FsEvents(paths) => Some(paths.as_slice()),
             _ => None,
         };
-        let policy = &self.config.active().capture;
-        let mut unresolved = Vec::new();
-        let stats = scan_files(&mut self.store, &self.sources, changed, &mut |file| {
-            for event in file.events {
-                self.attribution.attribute(event);
-            }
-            if !policy.traces || trace_format(file.tool).is_none() {
-                return;
-            }
-            // A subagent can sort before its parent. Retry attribution after all sessions
-            // have been seen, before applying project exclusions or advancing trace cursors.
-            let Some(project) = trace_project(&mut self.attribution, file.tool, file.path) else {
-                unresolved.push((file.tool, file.path.to_owned()));
-                return;
-            };
-            capture_trace(
-                &mut self.capturer,
-                file.store,
-                &self.blobs,
-                policy,
-                Some(&project),
-                file.tool,
-                file.path,
-            );
-        })?;
-        self.capture_traces(&unresolved);
+        let stats = self.collect(changed)?;
         self.record_local_activity();
         self.sweep_retention();
         self.sync_events();
         self.sync_traces(matches!(reason, RescanReason::Startup));
         Ok(stats.events_upserted)
-    }
-}
-
-fn trace_project(attribution: &mut ProjectAttribution, tool: Tool, path: &Path) -> Option<String> {
-    if trace_format(tool) == Some(TraceFormat::AntigravityDb) {
-        attribution
-            .project(tool, &session_id_for(tool, path))
-            .map(str::to_owned)
-    } else {
-        attribution.jsonl_project(tool, path)
-    }
-}
-
-fn capture_trace(
-    capturer: &mut TraceCapturer,
-    store: &mut TokonomiStore,
-    blobs: &LocalFsBlobStore,
-    policy: &tokonomi_core::config::CapturePolicy,
-    project: Option<&str>,
-    tool: Tool,
-    path: &Path,
-) {
-    if !policy.traces {
-        return;
-    }
-    let Some(format) = trace_format(tool) else {
-        return;
-    };
-    let now = Timestamp::now();
-    let result = if format == TraceFormat::AntigravityDb {
-        capturer.capture_antigravity_db(store, blobs, policy, path, project, now)
-    } else {
-        capturer.capture_jsonl_file(store, blobs, policy, tool, path, project, now)
-    };
-    if let Err(err) = result {
-        eprintln!(
-            "warning: trace capture failed for {}: {err}",
-            path.display()
-        );
     }
 }
 
@@ -638,7 +563,7 @@ pub fn run_agent_with(
 mod tests {
     use super::*;
     use tokonomi_agent::auth::{AgentEndpoint, Credentials, HubResponse};
-    use tokonomi_core::model::UsageEvent;
+    use tokonomi_core::model::{Tool, UsageEvent};
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -674,7 +599,7 @@ mod tests {
         policy_client(Box::new(AcceptAll::default()))
     }
 
-    fn policy_client(
+    fn new_client(
         transport: Box<dyn HubTransport>,
     ) -> Result<HubClient, Box<dyn std::error::Error>> {
         let creds = Credentials {
@@ -682,7 +607,13 @@ mod tests {
             machine_id: "m".to_owned(),
             machine_secret: "tks_1".to_owned(),
         };
-        let mut client = HubClient::new(creds, transport, false)?;
+        Ok(HubClient::new(creds, transport, false)?)
+    }
+
+    fn policy_client(
+        transport: Box<dyn HubTransport>,
+    ) -> Result<HubClient, Box<dyn std::error::Error>> {
+        let mut client = new_client(transport)?;
         client.post(AgentEndpoint::Heartbeat, "{}")?;
         Ok(client)
     }
@@ -797,9 +728,10 @@ mod tests {
 
         let transport = AcceptAll::default();
         let heartbeats = Arc::clone(&transport.heartbeats);
-        let client = policy_client(Box::new(transport))?;
-        let mut ctx = context(&dir.path().join("idle"), sources.clone(), client)?;
-        ctx.capture_traces(&source_files(&sources, None));
+        let client = new_client(Box::new(transport))?;
+        let mut ctx = context(&dir.path().join("idle"), sources, client)?;
+        ctx.collect(None)?;
+        ctx.sync_events();
 
         // Only the first pass has a pending chunk to refresh the idle timer.
         for expected_heartbeats in [1, 2] {
@@ -918,11 +850,7 @@ mod tests {
             (tokonomi_core::model::Tool::Codex, vec![codex_dir]),
             (tokonomi_core::model::Tool::Antigravity, vec![ag_dir]),
         ]);
-        let mut ctx = context(
-            dir.path(),
-            sources.clone(),
-            policy_client(Box::new(ExcludePolicy))?,
-        )?;
+        let mut ctx = context(dir.path(), sources, policy_client(Box::new(ExcludePolicy))?)?;
         ctx.store.commit_local_scan_batch(
             &tokonomi_store::SourceCursor {
                 source_path: "/seed".to_owned(),
@@ -949,8 +877,8 @@ mod tests {
                 parent_session_id: None,
             }],
         )?;
-        ctx.attribution.hydrate(&ctx.store)?;
-        ctx.capture_traces(&source_files(&sources, None));
+        ctx.collector = Collector::new(&ctx.store)?;
+        ctx.collect(None)?;
         ctx.sync_traces(false);
         assert_eq!(ctx.chunks_uploaded, 0);
         let local = ctx.store.local_machine_id()?;

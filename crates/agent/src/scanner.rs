@@ -7,10 +7,10 @@ use tokonomi_integrations::registry::Registry;
 use tokonomi_store::{StoreError, TokonomiStore};
 
 mod attribution;
-pub(crate) use attribution::{ProjectAttribution, agent_sources, scan_into_store};
+pub use attribution::{Collector, agent_sources, scan_into_store};
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
-pub(crate) struct ScannedFile<'a> {
+struct ScannedFile<'a> {
     pub store: &'a mut TokonomiStore,
     pub tool: Tool,
     pub path: &'a Path,
@@ -232,7 +232,7 @@ fn scan_events(
     })
 }
 
-pub(crate) fn scan_files(
+fn scan_files(
     store: &mut TokonomiStore,
     sources: &SourcesConfig,
     changed: Option<&[PathBuf]>,
@@ -303,10 +303,7 @@ pub(crate) fn scan_files(
 }
 
 #[cfg(test)]
-pub(crate) fn source_files(
-    sources: &SourcesConfig,
-    changed: Option<&[PathBuf]>,
-) -> Vec<(Tool, PathBuf)> {
+fn source_files(sources: &SourcesConfig, changed: Option<&[PathBuf]>) -> Vec<(Tool, PathBuf)> {
     Discovery::collect(sources, changed).files
 }
 
