@@ -5,7 +5,7 @@ use tokonomi_core::trace::blob_key;
 
 use super::{HubStore, parse_tool, to_i64, to_u64};
 use crate::schema::trace_chunks;
-use crate::{ChunkBlobStore, ChunkUpload, HubStoreError, PutChunkOutcome, TraceChunkRecord};
+use crate::hub::{ChunkBlobStore, ChunkUpload, HubStoreError, PutChunkOutcome, TraceChunkRecord};
 
 #[derive(Clone, Queryable, Selectable, Insertable)]
 #[diesel(table_name = trace_chunks)]
@@ -69,7 +69,7 @@ impl HubStore {
             upload.seq,
         );
         match blobs.put(&key, &upload.compressed) {
-            Err(crate::BlobError::AlreadyExists(_)) => return Ok(PutChunkOutcome::Conflict),
+            Err(crate::hub::BlobError::AlreadyExists(_)) => return Ok(PutChunkOutcome::Conflict),
             other => other?,
         }
         diesel::insert_into(trace_chunks::table)

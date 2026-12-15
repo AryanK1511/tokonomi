@@ -8,7 +8,7 @@ use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use super::usage::{EVENT_COLUMNS, HubEventRow, USAGE_TABLE, row_to_event};
 use super::{HubStore, parse_tool, to_u64};
 use crate::schema::{sessions, trace_chunks};
-use crate::{HubStoreError, SessionDetailRecord, SessionListFilter, SessionRollup};
+use crate::hub::{HubStoreError, SessionDetailRecord, SessionListFilter, SessionRollup};
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = sessions)]

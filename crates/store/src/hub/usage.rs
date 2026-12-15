@@ -9,7 +9,7 @@ use tokonomi_store::REFRESH_SESSION_SQL;
 
 use super::{HubStore, parse_tool, to_i64, to_u64};
 use crate::schema::usage_events;
-use crate::{HubStoreError, HubUsageEvent, IngestOutcome, SessionRollup, UsageQueryFilter};
+use crate::hub::{HubStoreError, HubUsageEvent, IngestOutcome, SessionRollup, UsageQueryFilter};
 
 #[derive(Queryable, QueryableByName, Selectable)]
 #[diesel(table_name = usage_events)]
@@ -256,7 +256,7 @@ impl HubStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NewMachine, SessionListFilter};
+    use crate::hub::{NewMachine, SessionListFilter};
     use tokonomi_core::model::Tool;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

@@ -7,7 +7,7 @@ use super::HubStore;
 use super::indexing::delete_chunk_docs;
 use super::traces::ChunkRow;
 use crate::schema::{sessions, trace_chunks};
-use crate::{ChunkBlobStore, DeletionReport, HubStoreError, TraceDeletion};
+use crate::hub::{ChunkBlobStore, DeletionReport, HubStoreError, TraceDeletion};
 
 impl HubStore {
     fn target_chunks(

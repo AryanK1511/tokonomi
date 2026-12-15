@@ -9,7 +9,7 @@ use super::indexing::load_chunk_text;
 use super::traces::ChunkRow;
 use super::{HubStore, parse_tool};
 use crate::schema::trace_chunks;
-use crate::{
+use crate::hub::{
     ChunkBlobStore, HubStoreError, SearchFilter, SessionTranscript, TraceHit, TranscriptTurn,
     TranscriptTurnKind,
 };
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn ranked_hits_resolve_to_session_turns() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::{ChunkUpload, LocalFsBlobStore, NewMachine};
+        use crate::hub::{ChunkUpload, LocalFsBlobStore, NewMachine};
         use tokonomi_core::trace::{compute_source_hash, encode_chunk};
         let dir = tempfile::tempdir()?;
         let store = HubStore::open(&dir.path().join("tokonomi.sqlite"))?;

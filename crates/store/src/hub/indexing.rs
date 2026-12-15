@@ -9,7 +9,7 @@ use tokonomi_core::trace::{
 use super::traces::ChunkRow;
 use super::{HubStore, parse_tool};
 use crate::schema::trace_chunks;
-use crate::{ChunkBlobStore, HubStoreError, IndexReport};
+use crate::hub::{ChunkBlobStore, HubStoreError, IndexReport};
 
 fn kind_str(kind: TraceDocKind) -> Result<String, HubStoreError> {
     match serde_json::to_value(kind) {

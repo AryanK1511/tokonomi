@@ -20,6 +20,9 @@ diesel::table! {
         synced_at -> Nullable<BigInt>,
         provider -> Nullable<Text>,
         response_hash -> Nullable<Text>,
+        billing_method -> Nullable<Text>,
+        plan -> Nullable<Text>,
+        actual_spend_nanodollars -> Nullable<Text>,
     }
 }
 
@@ -79,16 +82,53 @@ diesel::table! {
         blob_key -> Text,
         compressed_bytes -> BigInt,
         parser_version -> BigInt,
+        captured_at_us -> BigInt,
+        project -> Nullable<Text>,
+        synced_at_us -> Nullable<BigInt>,
         indexed_at_us -> Nullable<BigInt>,
+        capture_pattern_hashes -> Nullable<Text>,
     }
 }
 
+diesel::table! {
+    source_cursors (source_path) {
+        source_path -> Text,
+        file_id -> Nullable<Text>,
+        byte_offset -> BigInt,
+        last_row_idx -> Nullable<BigInt>,
+        checkpoint_json -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    trace_cursors (source_path) {
+        source_path -> Text,
+        file_id -> Nullable<Text>,
+        byte_offset -> BigInt,
+        last_row_idx -> Nullable<BigInt>,
+        last_meta_idx -> Nullable<BigInt>,
+        next_seq -> BigInt,
+        source_hash -> Text,
+    }
+}
+
+diesel::table! {
+    integration_inventory (machine_id, integration_id) {
+        machine_id -> Text,
+        integration_id -> Text,
+        metadata -> Text,
+        advertised -> Bool,
+    }
+}
+
+diesel::joinable!(integration_inventory -> machines (machine_id));
 diesel::joinable!(usage_events -> machines (machine_id));
 diesel::joinable!(join_tokens -> machines (machine_id));
 diesel::joinable!(sessions -> machines (machine_id));
 diesel::joinable!(trace_chunks -> machines (machine_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    integration_inventory,
     join_tokens,
     machines,
     sessions,

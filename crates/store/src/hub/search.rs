@@ -2,7 +2,7 @@ use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Nullable, Text};
 
 use super::{HubStore, parse_tool, to_u64};
-use crate::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
+use crate::hub::{HubStoreError, SEARCH_LIMIT_CAP, SearchFilter, TraceHit};
 
 const SEARCH_SQL: &str = "
 SELECT trace_fts.machine_id AS machine_id, trace_fts.tool AS tool, trace_fts.session_id AS session_id,
