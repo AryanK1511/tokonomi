@@ -287,12 +287,9 @@ impl Registry {
         if builtin(tool).is_some_and(|m| m.trace.is_none())
             && let Some(batch) = &mut batch
         {
-            use crate::sources::usage::portable_identifier;
+            use crate::sources::usage::{portable_identifier, portable_provider};
             batch.events.retain_mut(|e| {
-                if e.provider
-                    .as_deref()
-                    .is_some_and(|p| !portable_identifier(p))
-                {
+                if e.provider.as_deref().is_some_and(|p| !portable_provider(p)) {
                     e.provider = None;
                 }
                 if e.project
@@ -380,4 +377,51 @@ pub fn validate_inventory(items: &mut [InventoryItem]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-SYNC-2 R-INT-5 R-INT-8
+    #[test]
+    fn provider_account_labels_are_omitted_without_losing_model_versions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut registry = Registry::builtin();
+        registry.register_jsonl(include_str!("../tests/fixtures/fourth/manifest.json"))?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("session.jsonl");
+        for (tool, records) in [
+            (
+                "muse_code",
+                concat!(
+                    r#"{"stream":{"id":"s"},"payload_type":"runtime.session.metadata","payload":{"record":{"model_id":"m@v1","provider_id":"user@example.org"}}}"#,
+                    "\n",
+                    r#"{"stream":{"id":"s"},"recorded_at":1767225601000000,"sequence":2,"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":1,"output_tokens":2}}}}"#,
+                ),
+            ),
+            (
+                "pi",
+                concat!(
+                    r#"{"type":"session","id":"s"}"#,
+                    "\n",
+                    r#"{"type":"message","id":"r","message":{"role":"assistant","model":"m@v1","provider":"user@example.org","timestamp":1767225601000,"usage":{"input":1,"output":2}}}"#,
+                ),
+            ),
+            (
+                "fourth",
+                r#"{"sid":"s","at":"2026-01-01T00:00:01Z","result":{"id":"r","model":"m@v1"},"via":"user@example.org","usage":{"in":1,"out":2}}"#,
+            ),
+        ] {
+            std::fs::write(&file, format!("{records}\n"))?;
+            let batch = registry
+                .read(tool.parse()?, &file, None)?
+                .ok_or("empty batch")?;
+            assert_eq!(batch.events.len(), 1);
+            assert_eq!(batch.events[0].provider, None, "{tool}");
+            assert_eq!(batch.events[0].model, "m@v1");
+            assert!(!format!("{batch:?}").contains("user@example.org"));
+        }
+        Ok(())
+    }
 }

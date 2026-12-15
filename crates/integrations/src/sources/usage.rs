@@ -19,9 +19,14 @@ pub(crate) fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
 }
 
+pub(crate) fn portable_provider(value: &str) -> bool {
+    !value.contains('@') && portable_identifier(value)
+}
+
 pub(crate) fn provider_id(value: &Value) -> Option<String> {
-    text(value)
-        .filter(|s| !s.contains('@') && portable_identifier(s))
+    value
+        .as_str()
+        .filter(|s| portable_provider(s))
         .map(str::to_owned)
 }
 
