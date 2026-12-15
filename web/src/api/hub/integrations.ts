@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { HttpError } from "../http";
 import { hubFetch } from "./client";
 import { hubKeys } from "./keys";
 import type { IntegrationsResponse } from "./generated/IntegrationsResponse";
@@ -58,16 +59,24 @@ export function useSaveIntegrationMutation(
   callbacks?: MutationCallbacks<SavedIntegration, SaveIntegration>,
 ) {
   const client = useQueryClient();
+  function refresh(id: string) {
+    return Promise.all(
+      [hubKeys.integrations(), hubKeys.integration({ id }), hubKeys.config()].map((queryKey) =>
+        client.invalidateQueries({ queryKey }),
+      ),
+    );
+  }
   return useMutation({
     mutationFn: saveIntegration,
-    ...callbacks,
     onSuccess: async (...args) => {
-      await Promise.all(
-        [hubKeys.integrations(), hubKeys.integration({ id: args[1].id }), hubKeys.config()].map(
-          (queryKey) => client.invalidateQueries({ queryKey }),
-        ),
-      );
+      await refresh(args[1].id);
       return callbacks?.onSuccess?.(...args);
+    },
+    onError: async (...args) => {
+      const [error, variables] = args;
+      if (error instanceof HttpError && (error.status === 409 || error.status === 428))
+        await refresh(variables.id);
+      return callbacks?.onError?.(...args);
     },
   });
 }
