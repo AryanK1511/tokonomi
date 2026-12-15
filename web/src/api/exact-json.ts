@@ -13,7 +13,7 @@ export function parseMetricsJson(text: string): unknown {
 function parseIntegers(text: string, config: boolean): unknown {
   return json.parse(text, (key, value, { source }) => {
     if (typeof value !== "number" || source == null) return value;
-    if (config && key === "custom_monthly_usd") return source;
+    if (config && key === "price_usd") return source;
     if (Number.isSafeInteger(value)) return value;
     if (/^-?\d+$/.test(source)) return BigInt(source);
     throw new SyntaxError("Expected an integer for " + key);
