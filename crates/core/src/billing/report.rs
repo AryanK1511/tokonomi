@@ -134,6 +134,9 @@ pub fn monthly_report<'e>(
         .iter()
         .map(|s| (s.id.as_str(), Usage::default()))
         .collect();
+    let events = events
+        .into_iter()
+        .filter(|(_, event)| event.timestamp >= month.start && event.timestamp <= month.through);
     let spend = collect_spend(config, catalog, events, |source, tokens, cost| {
         if let Some(group) = source.subscription_id.and_then(|id| usage.get_mut(id)) {
             group.record(tokens, cost);

@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_core::pricing::{PricingConfig, grouped_prices, price_events};
+use tokonomi_core::pricing::{grouped_prices, price_events};
 use tokonomi_hub_store::{HubUsageEvent, UsageQueryFilter};
 use ts_rs::TS;
 
@@ -179,7 +179,6 @@ pub(crate) async fn attribution_route(
     };
 
     let catalog = state.configured_prices();
-    let empty_cfg = PricingConfig::default();
 
     let mut groups: BTreeMap<String, GroupAccumulator> = BTreeMap::new();
     let mut total_tokens = 0u64;
@@ -289,8 +288,7 @@ pub(crate) async fn attribution_route(
         groups.insert("unattributed".to_owned(), missing);
     }
 
-    let total_cost_nanodollars =
-        price_events(&all_raw_events, &catalog, &empty_cfg).total_cost_nanodollars;
+    let total_cost_nanodollars = price_events(&all_raw_events, &catalog).total_cost_nanodollars;
 
     let priced_groups = grouped_prices(
         groups.iter().map(|(key, acc)| (key, acc.events.as_slice())),
