@@ -12,6 +12,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 struct BlockFirstWrite {
     disk: LocalFsBlobStore,
+    writes: Mutex<Vec<String>>,
     entered: Mutex<Option<Sender<String>>>,
     release: Mutex<Receiver<()>>,
 }
@@ -23,6 +24,7 @@ impl BlockFirstWrite {
         (
             Arc::new(Self {
                 disk: LocalFsBlobStore::new(root),
+                writes: Mutex::default(),
                 entered: Mutex::new(Some(entered)),
                 release: Mutex::new(gate),
             }),
@@ -47,7 +49,12 @@ impl ChunkBlobStore for BlockFirstWrite {
                 .recv_timeout(LIMIT * 2)
                 .map_err(std::io::Error::other)?;
         }
-        self.disk.put(key, bytes)
+        self.disk.put(key, bytes)?;
+        self.writes
+            .lock()
+            .map_err(|_| std::io::Error::other("write log poisoned"))?
+            .push(key.to_owned());
+        Ok(())
     }
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BlobError> {
         self.disk.get(key)
@@ -586,5 +593,80 @@ fn live_agent_delivers_new_usage_while_earlier_trace_upload_is_blocked() -> Test
             .iter()
             .any(|chunk| chunk.session_id == "s1")
     );
+    Ok(())
+}
+
+// Covers: R-DISC-6 R-PASS-1
+#[test]
+fn watcher_interleaves_new_capture_with_pending_history_and_resumes_the_backlog() -> TestResult {
+    use tokonomi_agent::watcher::ShutdownSignal;
+    let fx = Fixture::new()?;
+    second_log(&fx)?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&fx.config)?)?;
+    config["sources"]["codex"] = json!({"enabled":false});
+    // FSEvents reports the canonical /private/var path for macOS temporary directories.
+    config["sources"]["claude_code"]["projects_dirs"] =
+        json!([fx.dir.path().join("claude").canonicalize()?]);
+    fs::write(&fx.config, config.to_string())?;
+    let reader = TokonomiStore::open(&fx.dir.path().join("tokonomi.sqlite"))?;
+    let (archive, waiting, release) = BlockFirstWrite::new(fx.dir.path());
+    let writer = Arc::clone(&archive);
+    let stop = ShutdownSignal::new();
+    let shutdown = stop.clone();
+    let args = fx.args("run", &[]);
+    let worker = std::thread::spawn(move || {
+        tokonomi_cli::agent_cmd::run_agent_with_archive(
+            &args,
+            &|| Box::new(Recorder::default()),
+            shutdown,
+            writer,
+        )
+        .map_err(|e| e.to_string())
+    });
+    let result: TestResult = (|| {
+        waiting.recv_timeout(LIMIT)?;
+        let path = fx.dir.path().join("claude/proj/s3.jsonl");
+        fs::write(
+            &path,
+            CLAUDE_LINE
+                .replace("s1", "s3")
+                .replace("m1", "m3")
+                .replace("r1", "r3"),
+        )?;
+        fs::File::open(&path)?.set_modified(SystemTime::UNIX_EPOCH)?;
+        // A committed event proves the watcher has debounced and dispatched this change.
+        if !wait_until(|| {
+            reader
+                .list_sessions(None)
+                .is_ok_and(|rows| rows.iter().any(|r| r.session_id == "s3"))
+        }) {
+            return Err("live usage did not reach the store during historical capture".into());
+        }
+        release.send(())?;
+        if !wait_until(|| {
+            reader
+                .list_trace_chunks(None)
+                .is_ok_and(|rows| rows.len() == 3)
+        }) {
+            return Err("capture did not finish both live and historical sources".into());
+        }
+        Ok(())
+    })();
+    drop(release);
+    stop.trigger();
+    worker.join().map_err(|_| "agent panicked")??;
+    result?;
+    let chunks = reader.list_trace_chunks(None)?;
+    let keys = archive.writes.lock().map_err(|_| "write log poisoned")?;
+    let sessions: Vec<_> = keys
+        .iter()
+        .filter_map(|key| {
+            chunks
+                .iter()
+                .find(|c| c.blob_key == *key)
+                .map(|c| c.session_id.as_str())
+        })
+        .collect();
+    assert_eq!(sessions, ["s1", "s3", "s2"]);
     Ok(())
 }

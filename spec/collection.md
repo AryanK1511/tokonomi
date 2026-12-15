@@ -45,13 +45,18 @@ Keep each built-in **Integration** in one folder under `crates/integrations/src/
 - `R-INT-8` [golden, negative]: When a coding **Tool** reports different **Providers** or **Models** within one **Session**, its **Integration** shall preserve each response’s own values and leave a missing provider unknown. OpenCode reads `providerID` or `model.providerID` alongside `modelID` or `model.id`.
 - `R-INT-9` [lint, negative]: The registry shall expose only coding **Tool** integrations. The CLI shall omit and reject `tokonomi account` commands and collection shall neither read provider credentials nor poll account, quota or managed-agent endpoints.
 
+## Local history
+
+- `R-INT-10` [golden, negative, differential]: When scanning an enabled **Integration**, the reader shall include all available records in recognized logs, snapshots and databases regardless of age, preserving original event times, identities, token counts, charges, **Session** relationships and **Project** attribution under the same rules as live usage.
+- `R-INT-11` [golden, negative, differential]: When a source has a rotation suffix (`.N` for a positive integer or `.YYYY-MM-DD`), a compression suffix (`.zst` or `.gz`) or both in that order, the **Integration** shall apply its existing directory and filename rules to the underlying name and read the decoded file as its plain counterpart. Only complete standalone database snapshots qualify as compressed databases. Unrelated files and multi-file archive containers remain excluded.
+- `R-INT-12` [differential, negative]: When active, rotated, archived or compressed copies overlap on one **Machine**, collection shall merge matching **Usage Events** under `R-ST-1` and count each response once, including after a restart or a change of filename. Distinct responses with equal counts shall remain distinct.
+
 ## Explicit Non-Goals
 
 - V1 covers coding activity on machines running Tokonomi. Managed cloud imports, standalone API monitoring, OAuth, account balances, executable plugins, generic ingestion and independent integration updates are outside v1.
 - Never proxy or intercept API requests between coding tools and model providers.
 - Never require OAuth, provider API keys, or external network access for local collection or `tokonomi local`.
 - Never store prompt text, assistant completions, tool inputs, or source code in `UsageEvent` or `usage_events`; the **Trace Archive** holds **Trace Chunks** and the **Tokonomi Store** indexes their searchable text (see `spec/store.md`).
-- Never backfill legacy compressed archives or Codex `archived_sessions`.
 
 ---
 
@@ -89,14 +94,15 @@ Default source root: `~/.claude/projects/` (overridable via config or CLI).
 
 ## OpenAI Codex Parser (`CX`)
 
-Default source root: `~/.codex/sessions/` (overridable via config or CLI; excludes `~/.codex/archived_sessions/`).
+Codex uses the source folders in `R-INIT-3` unless overridden by config or CLI.
 
 - `R-CX-1` [golden]: When reading a Codex rollout JSONL file, the Codex parser shall extract `session_id` from `session_meta` (`payload.id` or `payload.session_id`), track the active `model` from each `turn_context` (`payload.model` or `payload.collaboration_mode.settings.model`), and emit `UsageEvent` records exclusively from `event_msg` records with `payload.type = "token_count"` and non-null `payload.info`, ignoring duplicate `token_usage_record` mirrors.
 - `R-CX-2` [golden, proptest]: When `payload.info.last_token_usage` is parsed, the Codex parser shall set `input_tokens = raw.input_tokens.saturating_sub(raw.cached_input_tokens)`, `cache_read_tokens = raw.cached_input_tokens`, `cache_write_5m_tokens = raw.cache_write_input_tokens`, `thinking_tokens = raw.reasoning_output_tokens`, and `output_tokens = raw.output_tokens.saturating_sub(raw.reasoning_output_tokens)` when `last_usage_includes_reasoning` is true or omitted (keeping `output_tokens = raw.output_tokens` when `last_usage_includes_reasoning` is explicitly false).
 - `R-CX-3` [golden]: When consecutive `token_count` records in a session report identical `payload.info.total_token_usage`, the Codex parser shall suppress the duplicate snapshot and emit only the first occurrence.
 - `R-CX-4` [golden]: When `session_meta` contains a `payload.source` object with a `subagent` field or a non-empty `payload.parent_thread_id`, the Codex parser shall mark all events in that session with `is_subagent = true` and populate `subagent_id` from the subagent label or session ID.
 - `R-CX-5` [golden, proptest]: When resuming a Codex rollout file from a saved byte offset and checkpoint state, the Codex parser shall preserve carried-over `session_id`, active `model`, `is_subagent`, `subagent_id`, last `total_token_usage`, and event sequence index so incremental parses produce identical `UsageEvent` records and event IDs to a full single-pass parse.
-- `R-CX-6` [negative, golden]: If a Codex JSONL line fails JSON parsing, if `token_count` has `payload.info = null`, or if a rollout file resides under `archived_sessions`, then the Codex parser shall skip malformed or null records (recording a `ParseWarning` on malformed JSON) and exclude `archived_sessions` from active scans.
+- `R-CX-6` [negative, golden]: If a Codex JSONL line fails JSON parsing or a `token_count` has `payload.info = null`, then the Codex parser shall skip that record, record a `ParseWarning` for malformed JSON and continue with subsequent lines.
+- `R-CX-7` [golden, differential]: When scanning Codex sources, the **Integration** shall process rollouts in both `sessions` and `archived_sessions` within the selected roots, including `.jsonl` and `.jsonl.zst`, with the same checkpoint and event sequence rules under `R-CX-5`.
 
 ---
 

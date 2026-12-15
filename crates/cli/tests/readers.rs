@@ -22,6 +22,18 @@ fn scan(
     Ok(once)
 }
 
+fn check_compressed_copy(home: &Path, original: &Path, expected: &[UsageEvent]) -> TestResult {
+    let packed = tokonomi_core::trace::encode_chunk(&fs::read(original)?)?;
+    let mut name = original.as_os_str().to_owned();
+    name.push(".1.zst");
+    fs::write(name, packed.compressed)?;
+    // A fresh store must get the same result even after the original disappears.
+    fs::remove_file(original)?;
+    let events = scan(home, &mut TokonomiStore::open_in_memory()?)?;
+    assert_eq!(events, expected, "rotated {}", original.display());
+    Ok(())
+}
+
 fn buckets(e: &UsageEvent) -> [u64; 6] {
     let t = e.tokens;
     [
@@ -77,7 +89,7 @@ fn real_roots_disjoint_buckets_checkpoints_and_mirror_rejection() -> TestResult 
     Ok(())
 }
 
-// Covers: R-INT-7 R-DISC-2 INV-5
+// Covers: R-INT-10 R-INT-11 R-INT-7 R-DISC-2 INV-5
 #[test]
 fn mutable_opencode_and_kilo_sqlite_assistant_snapshots_update_existing_identity() -> TestResult {
     for (id, relative) in [
@@ -109,11 +121,13 @@ fn mutable_opencode_and_kilo_sqlite_assistant_snapshots_update_existing_identity
             assert_eq!(buckets(e), [33, output, 2, 7, 3, 0]);
             assert_eq!(&e.event_id, key.get_or_insert_with(|| e.event_id.clone()));
         }
+        drop(db);
+        check_compressed_copy(home.path(), &path, &store.list_local_unsynced_events(99)?)?;
     }
     Ok(())
 }
 
-// Covers: R-INT-7 R-INT-4
+// Covers: R-INT-10 R-INT-11 R-INT-7 R-INT-4
 #[test]
 fn goose_ledger_excludes_reconciliation_and_openclaw_mirrors_collapse() -> TestResult {
     for (path,sql,total) in [
@@ -124,16 +138,17 @@ fn goose_ledger_excludes_reconciliation_and_openclaw_mirrors_collapse() -> TestR
  ]{
  let temp=tempfile::tempdir()?;
  let db=temp.path().join(path);fs::create_dir_all(db.parent().ok_or("parent")?)?;
- Connection::open(db)?.execute_batch(sql)?;
+ Connection::open(&db)?.execute_batch(sql)?;
  let events=scan(temp.path(),&mut TokonomiStore::open_in_memory()?)?;
  assert_eq!(events.len(),1,"{path}");
  assert_eq!(events[0].tokens.total(),total);
  assert_eq!(events[0].timestamp.as_millisecond(),1767225601000);
+ check_compressed_copy(temp.path(), &db, &events)?;
  }
     Ok(())
 }
 
-// Covers: R-INT-7 R-INT-4
+// Covers: R-INT-10 R-INT-11 R-INT-7 R-INT-4
 #[test]
 fn vscode_task_snapshots_distinguish_cached_input_by_format() -> TestResult {
     for (extension, tool, input) in [
@@ -155,11 +170,12 @@ fn vscode_task_snapshots_distinguish_cached_input_by_format() -> TestResult {
         assert_eq!(events[0].tool.as_str(), tool);
         assert_eq!(buckets(&events[0]), [input, 3, 0, 2, 1, 0]);
         assert_eq!(events[0].model, "m");
+        check_compressed_copy(temp.path(), &path, &events)?;
     }
     Ok(())
 }
 
-// Covers: R-INT-7 R-INT-4
+// Covers: R-INT-10 R-INT-11 R-INT-7 R-INT-4
 #[test]
 fn hermes_only_counts_measured_api_calls_with_session_context() -> TestResult {
     let temp = tempfile::tempdir()?;
@@ -174,10 +190,11 @@ fn hermes_only_counts_measured_api_calls_with_session_context() -> TestResult {
     assert_eq!(events[0].session_id, "s");
     assert_eq!(buckets(&events[0]), [5, 3, 0, 2, 1, 0]);
     assert_eq!(events[0].provider.as_deref(), Some("anthropic"));
+    check_compressed_copy(temp.path(), &dir.join("agent.log"), &events)?;
     Ok(())
 }
 
-// Covers: R-INT-7 R-INT-4
+// Covers: R-INT-10 R-INT-11 R-INT-7 R-INT-4
 #[test]
 fn warp_counts_only_individual_generation_metadata() -> TestResult {
     // warp-proto-apis c70916a6, Task.messages.request_metadata. Second row has two spans.
@@ -198,6 +215,8 @@ fn warp_counts_only_individual_generation_metadata() -> TestResult {
     );
     assert_eq!(event.timestamp.as_second(), 1767225603);
     assert_eq!(buckets(event), [8, 3, 0, 2, 1, 0]);
+    drop(db);
+    check_compressed_copy(temp.path(), &dir.join("warp.sqlite"), &events)?;
     Ok(())
 }
 
@@ -279,5 +298,43 @@ fn claude_nested_session_uses_parent_path_only_for_distinct_child_ids() -> TestR
             compute_event_id(Tool::ClaudeCode, session, &format!("{file}:req"))
         );
     }
+    Ok(())
+}
+
+// Covers: R-INT-10 R-INT-11 R-INT-12
+#[test]
+fn archived_snapshots_and_line_logs_match_each_live_reader() -> TestResult {
+    let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/local_sources.json"))?;
+    let mut missing = Vec::new();
+    for case in fixtures {
+        let home = tempfile::tempdir()?;
+        let path = home
+            .path()
+            .join(case["path"].as_str().ok_or("missing path")?);
+        fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
+        if let Some(rows) = case["rows"].as_array() {
+            let mut file = fs::File::create(&path)?;
+            for row in rows {
+                writeln!(file, "{row}")?;
+            }
+        } else {
+            fs::write(&path, case["snapshot"].to_string())?;
+        }
+        let live = scan(home.path(), &mut TokonomiStore::open_in_memory()?)?;
+        assert_eq!(live.len(), 1, "{}", case["tool"]);
+        let packed = tokonomi_core::trace::encode_chunk(&fs::read(&path)?)?;
+        let mut rotated = path.as_os_str().to_owned();
+        rotated.push(".2026-01-02.zst");
+        fs::write(rotated, packed.compressed)?;
+        assert_eq!(
+            scan(home.path(), &mut TokonomiStore::open_in_memory()?)?,
+            live
+        );
+        fs::remove_file(path)?;
+        if scan(home.path(), &mut TokonomiStore::open_in_memory()?)? != live {
+            missing.push(case["tool"].clone());
+        }
+    }
+    assert!(missing.is_empty(), "history differs for {missing:?}");
     Ok(())
 }

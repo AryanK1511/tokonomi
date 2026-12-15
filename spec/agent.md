@@ -21,9 +21,12 @@ All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R
 
 ## Discovery and collection
 
-- `R-DISC-1` [golden, negative]: When starting or periodically rescanning, the **Agent** shall discover enabled local **Tools** at registered or configured roots only, scan available history under existing cursor and **Capture Policy** rules and respect explicit disables across upgrades.
+- `R-DISC-1` [golden, negative]: When starting or periodically rescanning, the standalone **Agent** and the **Hub**’s embedded collector shall discover all eligible history under `R-INT-10` through `R-INT-12` at registered or configured roots only, including on upgrade with existing cursors and no reset. Both collectors respect disabled **Tools**, the **Capture Policy** and the existing sync rules. The same discovery applies to usage scans by `tokonomi local` before report filters are applied.
 - `R-DISC-2` [negative]: If a source fails to open or decode as a supported format, then the **Agent** shall retain its last committed **Source Cursor**, record a redacted error for that **Integration** and continue scanning other sources.
 - `R-DISC-3` [golden]: When a scan succeeds, the **Agent** shall update that **Integration**’s last success time and clear its previous error.
+- `R-DISC-5` [golden, negative]: When a full scan discovers multiple sources, each pass shall start with the most recently modified files across **Tools**, break ties by **Tool** ID and path, and preserve each reader’s record order. Source modification times affect scheduling only.
+- `R-DISC-6` [golden, negative]: While a historical scan is running, the watcher shall process debounced live changes between historical sources without waiting for the entire scan to finish. After each batch of changes, each pass with pending history shall advance at least one historical source before taking another batch.
+- `R-DISC-7` [golden, negative]: When revisiting compressed history, each pass shall skip decoding unchanged files it has finished, retry unfinished sources from its last committed cursor and re-evaluate replaced files. A corrupt or incomplete compressed stream shall follow `R-DISC-2` and `R-PASS-7` without marking that source complete or preventing the next source from being processed.
 
 ### Concurrent collection
 
@@ -32,6 +35,7 @@ All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R
 - `R-PASS-3` [differential, negative]: When collection resumes after interruption, each collector shall resume usage from the **Source Cursor** and capture from the **Trace Cursor** independently, even if the source has not changed. For unchanged input the resulting events, totals and **Trace Chunks** shall match one uninterrupted run without duplicates. Neither collector shall stage transcript copies between passes.
 - `R-PASS-4` [golden, negative]: If a source disappears, is truncated or is replaced before capture can read the original content, then the collector shall issue a diagnostic identifying the affected **Tool** and reporting the missing **Trace** as unavailable, preserve committed usage and existing chunks, and continue with other sources. Replacement content shall follow `R-ST-3` and `R-STOR-9` without filling the gap with bytes from another generation.
 - `R-PASS-7` [golden, negative]: If capture encounters a retryable error for one source, then the collector shall report the failure, continue capturing other sources and retry from the last committed **Trace Cursor** on the next eligible pass without requiring new **Usage Events**.
+- `R-PASS-8` [golden, differential, negative]: Where an **Integration** supports **Traces** and the **Capture Policy** permits capture, the collector shall apply the same chunking and export rules to decoded history as to live sources. A moved, rotated or compressed copy of the same **Session** on one **Machine** shall contribute only previously uncaptured content, without duplicating search hits or restoring deleted or expired **Trace Chunks**. Repeated text at distinct positions in the original source remains distinct.
 
 ### Fleet discovery
 

@@ -59,7 +59,13 @@ fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestR
         bare,
         SourcesConfig::from([
             (Tool::ClaudeCode, vec![h.join(".claude/projects")]),
-            (Tool::Codex, vec![h.join(".codex/sessions")]),
+            (
+                Tool::Codex,
+                vec![
+                    h.join(".codex/sessions"),
+                    h.join(".codex/archived_sessions")
+                ]
+            ),
             (
                 Tool::Antigravity,
                 vec![h.join(".gemini/antigravity-cli/conversations")]
@@ -77,7 +83,13 @@ fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestR
         resolved.dirs(Tool::ClaudeCode),
         vec![h.join(".claude/projects")]
     );
-    assert_eq!(resolved.dirs(Tool::Codex), vec![h.join(".codex/sessions")]);
+    assert_eq!(
+        resolved.dirs(Tool::Codex),
+        vec![
+            h.join(".codex/sessions"),
+            h.join(".codex/archived_sessions")
+        ]
+    );
     assert_eq!(
         resolved.dirs(Tool::Antigravity),
         vec![
@@ -85,6 +97,22 @@ fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestR
             h.join(ORCA).join("s-a/conversations"),
             h.join(ORCA).join("s-b/conversations"),
         ]
+    );
+    Ok(())
+}
+
+// Covers: R-INIT-3
+#[test]
+fn explicit_codex_folders_do_not_expand_into_sibling_archives() -> TestResult {
+    let home = TempDir::new()?;
+    let active = home.path().join(".codex/sessions");
+    fs::create_dir_all(home.path().join(".codex/archived_sessions"))?;
+    let configured: SourcesSection = serde_json::from_value(serde_json::json!({
+        "codex": {"sessions_dirs": [active]}
+    }))?;
+    assert_eq!(
+        resolve_sources(&configured, home.path()).dirs(Tool::Codex),
+        [active]
     );
     Ok(())
 }

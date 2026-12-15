@@ -161,3 +161,45 @@ fn antigravity_reader_reads_readonly_incrementally_by_idx() -> Result<(), Box<dy
     assert_eq!(res3.events[0].tokens.input_tokens, 900);
     Ok(())
 }
+
+// Covers: R-INT-10 R-INT-11
+#[test]
+fn compressed_antigravity_database_preserves_conversation_and_row_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let db = dir.path().join("conversation.db");
+    let zipped = dir.path().join("conversation.db.zst");
+    {
+        let conn = Connection::open(&db)?;
+        conn.execute_batch("CREATE TABLE steps(idx INTEGER PRIMARY KEY,metadata BLOB);
+                            CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB,size INTEGER DEFAULT 0);")?;
+        conn.execute(
+            "INSERT INTO steps VALUES (1,?1)",
+            [make_step_blob(1_796_580_900)],
+        )?;
+        conn.execute(
+            "INSERT INTO gen_metadata(idx,data) VALUES (1,?1)",
+            [make_gen_blob(1, 15, 4, 3, "req-1")],
+        )?;
+    }
+    let registry = tokonomi_integrations::registry::Registry::builtin();
+    let live = registry
+        .read(Tool::Antigravity, &db, None)?
+        .ok_or("missing live batch")?;
+    assert_eq!(live.events.len(), 1);
+    std::fs::write(
+        &zipped,
+        tokonomi_core::trace::encode_chunk(&std::fs::read(&db)?)?.compressed,
+    )?;
+    std::fs::remove_file(db)?;
+    let snapshot = registry
+        .read(Tool::Antigravity, &zipped, None)?
+        .ok_or("missing archived batch")?;
+    assert_eq!(snapshot.events, live.events);
+    assert!(
+        registry
+            .read(Tool::Antigravity, &zipped, Some(&snapshot.cursor))?
+            .is_none()
+    );
+    Ok(())
+}

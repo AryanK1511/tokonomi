@@ -398,3 +398,54 @@ fn claude_only_reports_explicit_response_charges_and_keeps_zero() -> ResultTest 
     }
     Ok(())
 }
+
+// Covers: R-INT-10 R-INT-11 R-CL-2
+#[test]
+fn compressed_and_rotated_subagent_logs_preserve_usage_and_reject_unrelated_files() -> ResultTest {
+    let dir = tempfile::tempdir()?;
+    let sub = dir.path().join("parent/subagents");
+    fs::create_dir_all(&sub)?;
+    let registry = Registry::builtin();
+    let tool = Tool::ClaudeCode;
+    for name in [
+        "notes.txt.zst",
+        "agent.jsonl.zip",
+        "agent.jsonl.0",
+        "agent.jsonl.gz.2",
+        "agent.jsonl.bak",
+        "agent.jsonl.1.tar.gz",
+    ] {
+        assert!(!registry.accepts(tool, &sub.join(name)), "{name}");
+    }
+    let plain = sub.join("agent-child.jsonl");
+    fs::write(
+        &plain,
+        concat!(
+            r#"{"type":"assistant","sessionId":"child","requestId":"r1","timestamp":"2026-02-11T00:00:00Z","message":{"id":"m1","model":"claude-opus-4","actual_spend_nanodollars":120,"usage":{"input_tokens":7,"output_tokens":3}}}"#,
+            "\n"
+        ),
+    )?;
+    let expected = registry
+        .read(tool, &plain, None)?
+        .ok_or("missing plain log")?;
+    assert_eq!(expected.events.len(), 1);
+    assert!(expected.events[0].is_subagent);
+    assert_eq!(expected.events[0].actual_spend_nanodollars, Some(120));
+    for name in [
+        "agent-child.jsonl.2",
+        "agent-child.jsonl.2026-02-11",
+        "agent-child.jsonl.gz",
+        "agent-child.jsonl.1.gz",
+    ] {
+        let path = sub.join(name);
+        if name.ends_with(".gz") {
+            fs::write(&path, include_bytes!("fixtures/claude/subagent.jsonl.gz"))?;
+        } else {
+            fs::copy(&plain, &path)?;
+        }
+        let actual = registry.read(tool, &path, None)?.ok_or("missing history")?;
+        assert_eq!(actual.events, expected.events, "{name}");
+        assert!(registry.read(tool, &path, Some(&actual.cursor))?.is_none());
+    }
+    Ok(())
+}
