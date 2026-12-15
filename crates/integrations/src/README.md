@@ -42,31 +42,33 @@ Set an exact model alias or override USD rates per million tokens in **Settings*
 
 You can set prices and map usage under **Settings → Subscriptions**. A provider identifies the service behind a response. It does not determine how you paid. The Agent reads local coding activity and requires no provider credentials.
 
+Claude Code, Codex and OpenCode keep explicit `billing_method` and `actual_spend_nanodollars` fields on a response when present. Codex also reads the plan from that response’s token-count rate limits. A missing charge stays unknown. A reported zero charge stays zero. Tool cost estimates and service tiers cannot establish a charge.
+
 ## Supported inputs
 
 The linked manifests define every discovery root and file selector. Folder overrides for the original tools keep their old config keys. Other tools use `sources.<id>.dirs`. Controls for an absent machine do not change that machine's config.
 
 | Tool | Accepted usage evidence |
 | --- | --- |
-| [Claude Code](tools/claude_code/manifest.rs) | Assistant records in project JSONL, including subagents |
-| [Codex](tools/codex/manifest.rs) | Session rollouts and token-count checkpoints |
-| [Antigravity](tools/antigravity/manifest.rs) | Conversation SQLite databases, including Orca-hosted conversations |
-| [Muse Code](tools/muse_code/manifest.rs) | [Streaming session records](https://dev.meta.ai/docs/cookbook/audit-agent-sessions) with measured model completions, including [Orca envelopes](https://github.com/stablyai/orca/blob/main/src/main/muse-usage/muse-usage-record-parser.ts) |
-| [Grok Build](tools/grok_build/manifest.rs) | [Completed inferences](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/session/acp_session_impl/turn.rs) with model context in the bounded unified log |
-| [OpenCode](tools/opencode/manifest.rs) | [Assistant messages](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/opencode.rs) from the SQLite message tables or legacy message JSON |
-| [Gemini CLI](tools/gemini_cli/manifest.rs) | [Chat recordings](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/chatRecordingService.ts) in session JSON and JSONL |
-| [Copilot CLI](tools/copilot_cli/manifest.rs) | [Session usage receipts](https://github.com/ccusage/ccusage/blob/main/rust/adapters/copilot/tests/fixtures/session-state/session-receipts/events.jsonl) |
-| [Pi](tools/pi/manifest.rs) | [Session header and assistant message usage](https://docs.pi.dev/latest/session-format) |
-| [OpenClaw](tools/openclaw/manifest.rs) | [Session JSONL and SQLite transcript records](https://docs.openclaw.ai/reference/session-management-compaction/store) with matching identities counted once |
-| [Qwen Code](tools/qwen_code/manifest.rs) | [Version 1 usage records](https://github.com/QwenLM/qwen-code/blob/main/packages/core/src/services/tokenUsageService.ts) |
-| [Kimi Code](tools/kimi_code/manifest.rs) | [Turn-scoped agent wire usage](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/kimi.rs) |
-| [Amp](tools/amp/manifest.rs) | [Assistant usage in thread snapshots](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/amp.rs) |
-| [Cline](tools/cline/manifest.rs) | [Assistant metrics](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/cline.rs) and completed VS Code request records |
-| [Roo Code](tools/roo_code/manifest.rs) | Task snapshots with model and measured request counters |
-| [Kilo Code](tools/kilo_code/manifest.rs) | Task snapshots and Kilo message databases |
-| [Goose](tools/goose/manifest.rs) | [SQLite usage ledger](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/goose.rs), excluding carried-forward totals |
-| [Hermes Agent](tools/hermes/manifest.rs) | Session-tagged API calls with response IDs in the main and profile agent logs |
-| [Warp](tools/warp/manifest.rs) | SQLite task messages with single-generation, single-model [request metadata](https://github.com/warpdotdev/warp-proto-apis/blob/c70916a6c1b491a5a430b1e9ae839ed14b30b99d/apis/multi_agent/v1/task.proto) |
+| [Claude Code](claude_code/manifest.rs) | Assistant records in project JSONL, including subagents |
+| [Codex](codex/manifest.rs) | Session rollouts and token-count checkpoints |
+| [Antigravity](antigravity/manifest.rs) | Conversation SQLite databases, including Orca-hosted conversations |
+| [Muse Code](muse_code/manifest.rs) | [Streaming session records](https://dev.meta.ai/docs/cookbook/audit-agent-sessions) with measured model completions, including [Orca envelopes](https://github.com/stablyai/orca/blob/main/src/main/muse-usage/muse-usage-record-parser.ts) |
+| [Grok Build](grok_build/manifest.rs) | [Completed inferences](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/session/acp_session_impl/turn.rs) with model context in the bounded unified log |
+| [OpenCode](opencode/manifest.rs) | [Assistant messages](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/opencode.rs) from the SQLite message tables or legacy message JSON |
+| [Gemini CLI](gemini_cli/manifest.rs) | [Chat recordings](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/chatRecordingService.ts) in session JSON and JSONL |
+| [Copilot CLI](copilot_cli/manifest.rs) | [Session usage receipts](https://github.com/ccusage/ccusage/blob/main/rust/adapters/copilot/tests/fixtures/session-state/session-receipts/events.jsonl) |
+| [Pi](pi/manifest.rs) | [Session header and assistant message usage](https://docs.pi.dev/latest/session-format) |
+| [OpenClaw](openclaw/manifest.rs) | [Session JSONL and SQLite transcript records](https://docs.openclaw.ai/reference/session-management-compaction/store) with matching identities counted once |
+| [Qwen Code](qwen_code/manifest.rs) | [Version 1 usage records](https://github.com/QwenLM/qwen-code/blob/main/packages/core/src/services/tokenUsageService.ts) |
+| [Kimi Code](kimi_code/manifest.rs) | [Turn-scoped agent wire usage](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/kimi.rs) |
+| [Amp](amp/manifest.rs) | [Assistant usage in thread snapshots](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/amp.rs) |
+| [Cline](cline/manifest.rs) | [Assistant metrics](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/cline.rs) and completed VS Code request records |
+| [Roo Code](roo_code/manifest.rs) | Task snapshots with model and measured request counters |
+| [Kilo Code](kilo_code/manifest.rs) | Task snapshots and Kilo message databases |
+| [Goose](goose/manifest.rs) | [SQLite usage ledger](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/goose.rs), excluding carried-forward totals |
+| [Hermes Agent](hermes/manifest.rs) | Session-tagged API calls with response IDs in the main and profile agent logs |
+| [Warp](warp/manifest.rs) | SQLite task messages with single-generation, single-model [request metadata](https://github.com/warpdotdev/warp-proto-apis/blob/c70916a6c1b491a5a430b1e9ae839ed14b30b99d/apis/multi_agent/v1/task.proto) |
 
 ### Deliberate limits
 
@@ -75,7 +77,7 @@ The linked manifests define every discovery root and file selector. Folder overr
 
 ## Add a built-in
 
-1. Pick a stable lowercase ID beginning with a letter, using letters, digits or underscores up to 64 bytes. Add a folder under [tools](tools) with `mod.rs`, `manifest.rs`, any source-specific code and an attributed PNG when available. See [icon licensing](LOGOS.md).
-2. For an existing format, reuse the appropriate [shared reader](sources). [Pi](tools/pi/manifest.rs) shows a reader registration with no tool-specific parser. Declare a trace codec only for supported archive formats.
+1. Pick a stable lowercase ID beginning with a letter, using letters, digits or underscores up to 64 bytes. Add a folder directly under [the integration source root](.) with `mod.rs`, `manifest.rs`, any source-specific code and an attributed PNG when available. See [icon licensing](LOGOS.md).
+2. For an existing format, reuse the appropriate [shared reader](sources). [Pi](pi/manifest.rs) shows a reader registration with no tool-specific parser. Declare a trace codec only for supported archive formats.
 3. Add the folder name once to the corresponding registration in [registry.rs](registry.rs). The compiler checks the ID against the folder name. New IDs do not need a schema column, dashboard list or application version of their own.
 4. In the project's spec-definition stage, supply a redacted success and failure sample and link the relevant requirements. See the [reader oracles](../../cli/tests/readers.rs), [portable fixture](../tests/fixtures/fourth), [registry checks](../tests/registry_oracles.rs). Exercise replacement, incomplete writes, repeated scans and policy exclusions where applicable.
