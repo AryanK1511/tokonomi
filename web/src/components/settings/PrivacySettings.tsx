@@ -30,9 +30,8 @@ export function PrivacySettings({ config, update }: SettingsProps) {
     update((c) => ({ ...c, hub: { ...c.hub, logging: { ...c.hub?.logging, ...patch } } }));
   }
   function setOverride(id: string, entry?: HubMachineConfigEntry) {
-    const next = { ...overrides };
-    if (entry) next[id] = entry;
-    else delete next[id];
+    const next = entry ? { ...overrides, [id]: entry } : { ...overrides };
+    if (!entry) delete next[id];
     update((c) => ({ ...c, hub: { ...c.hub, machines: next } }));
   }
   const id = machineId.trim();
