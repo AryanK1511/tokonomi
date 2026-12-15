@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hubFetchMock } from "./hub-fetch";
@@ -9,6 +9,30 @@ const requests = vi.fn(hubFetchMock);
 const edit = (name: string, value: string) =>
   fireEvent.change(screen.getByLabelText(name), { target: { value } });
 const save = () => screen.getByRole("button", { name: "Save config.json" });
+
+function mockConfigRefresh() {
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal(
+    "EventSource",
+    vi.fn(() => stream),
+  );
+  return async () => {
+    hub.config.usage_mappings = [{ tool: "codex", api: true }];
+    hub.simulateExternalConfigEdit();
+    act(() => {
+      stream.dispatchEvent(
+        new MessageEvent("config_changed", {
+          data: JSON.stringify({ type: "config_changed", revision: hub.currentRevision() }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(requests.mock.calls.filter(([url]) => String(url) === "/api/v1/config")).toHaveLength(
+        2,
+      ),
+    );
+  };
+}
 
 describe("Settings", () => {
   beforeEach(() => {
@@ -102,6 +126,65 @@ describe("Settings", () => {
       }),
     );
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
+  });
+
+  // Covers: R-VIEW-7 R-VIEW-18 R-CFG-15
+  it.each([
+    ["subscriptions", "Add mapping"],
+    ["subscriptions", "Edit openai"],
+    ["pricing", "Add alias"],
+    ["pricing", "Override rates"],
+  ])("keeps the opening revision across a live refresh of %s · %s", async (section, action) => {
+    const user = userEvent.setup();
+    const refresh = mockConfigRefresh();
+    const etag = hub.currentEtag();
+    renderAppAt("/settings?section=" + section);
+    await user.click(await screen.findByRole("button", { name: action }));
+    if (action === "Add mapping") edit("Tool", "opencode");
+    if (action === "Edit openai") edit("Price (USD)", "42");
+    if (action === "Add alias") {
+      edit("Recorded model ID", "version");
+      edit("Price as model ID", "base");
+    }
+    if (action === "Override rates") {
+      edit("Recorded model ID", "new_model");
+      for (const field of [
+        "Input",
+        "Output",
+        "Thinking",
+        "Cache read",
+        "Cache write · 5m",
+        "Cache write · 1h",
+      ])
+        edit(field, "1");
+    }
+    await refresh();
+    const external = structuredClone(hub.config);
+    await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+    await user.click(save());
+    const write = requests.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(new Headers(write?.[1]?.headers).get("If-Match")).toBe(etag);
+    expect(hub.config).toEqual(external);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/409 Conflict/);
+    expect(screen.getByRole("button", { name: "Discard changes" })).toBeEnabled();
+  });
+
+  // Covers: R-VIEW-7
+  it("adopts refreshed settings when cancelling a clean modal and preserves existing edits", async () => {
+    const user = userEvent.setup();
+    const refresh = mockConfigRefresh();
+    renderAppAt("/settings?section=subscriptions");
+    await user.click(await screen.findByRole("button", { name: "Add mapping" }));
+    await refresh();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Edit mapping 1" })).toBeVisible();
+    expect(save()).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Remove mapping 1" }));
+    await user.click(screen.getByRole("button", { name: "Add mapping" }));
+    await user.keyboard("{Escape}");
+    expect(save()).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Edit mapping 1" })).toBeNull();
   });
 
   // Covers: R-VIEW-7 R-VIEW-18 R-STYLE-3
