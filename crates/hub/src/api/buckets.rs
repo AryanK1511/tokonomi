@@ -30,12 +30,16 @@ pub(super) struct BurnPointDto {
 }
 
 impl Activity {
-    fn bounds(&self, timestamp: Timestamp) -> Result<(i64, i64), jiff::Error> {
+    pub(super) fn bounds(
+        &self,
+        interval: &str,
+        timestamp: Timestamp,
+    ) -> Result<(i64, i64), jiff::Error> {
         let zone = &self.zone;
-        let (start, end) = match self.interval {
+        let (start, end) = match interval {
             "minute" | "hour" => {
                 // Floor in the offset at this instant, preserving both copies of a repeated hour.
-                let size = if self.interval == "minute" {
+                let size = if interval == "minute" {
                     60_000_000
                 } else {
                     3_600_000_000
@@ -57,7 +61,7 @@ impl Activity {
             }
             _ => {
                 let date = zone.to_datetime(timestamp).date();
-                let (first, next) = match self.interval {
+                let (first, next) = match interval {
                     "week" => {
                         let monday =
                             date.checked_sub(date.weekday().to_monday_zero_offset().days())?;
@@ -90,7 +94,7 @@ impl Activity {
             let time = row.event.timestamp.as_microsecond();
             if !(bounds.0..bounds.1).contains(&time) {
                 bounds = self
-                    .bounds(row.event.timestamp)
+                    .bounds(self.interval, row.event.timestamp)
                     .map_err(|_| bad_request("interval outside supported dates"))?;
             }
             groups.entry(bounds).or_default().push(&row.event);

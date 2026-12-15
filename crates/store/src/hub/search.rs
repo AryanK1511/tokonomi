@@ -19,8 +19,11 @@ WHERE trace_fts MATCH ?1
     AND (?3 IS NULL OR trace_fts.tool = ?3)
     AND (?4 IS NULL OR s.project = ?4)
     AND (?5 IS NULL OR trace_fts.session_id = ?5)
-    AND (?6 IS NULL OR trace_fts.timestamp_us >= ?6)
-    AND (?7 IS NULL OR trace_fts.timestamp_us < ?7)
+    -- Undated turns (e.g. Antigravity steps) inherit their filtered session's scope.
+    AND ((?8 IS NOT NULL AND trace_fts.timestamp_us IS NULL) OR (
+        (?6 IS NULL OR trace_fts.timestamp_us >= ?6)
+        AND (?7 IS NULL OR trace_fts.timestamp_us < ?7)
+    ))
     AND (?8 IS NULL OR (trace_fts.machine_id, trace_fts.tool, trace_fts.session_id) IN (
         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
         FROM json_each(?8)

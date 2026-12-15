@@ -79,6 +79,12 @@ impl AttributionDim {
 #[ts(rename = "AttributionRow")]
 struct AttributionRowDto {
     key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    start_us: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    end_us: Option<i64>,
     label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -242,8 +248,19 @@ pub(crate) async fn attribution_route(
             } else {
                 ratio_bps(row_tokens, total_tokens)
             };
-            AttributionRowDto {
+            let day = if dim == AttributionDim::Day {
+                Some(
+                    scope
+                        .bounds("day", acc.events[0].timestamp)
+                        .map_err(|_| bad_request("invalid day range"))?,
+                )
+            } else {
+                None
+            };
+            Ok(AttributionRowDto {
                 key,
+                start_us: day.map(|(start, _)| start),
+                end_us: day.map(|(_, end)| end),
                 label: acc.label,
                 tool: acc.tool,
                 machine_id: acc.machine_id,
@@ -256,9 +273,9 @@ pub(crate) async fn attribution_route(
                 event_count: u64::try_from(acc.events.len()).unwrap_or(u64::MAX),
                 session_count: u64::try_from(acc.sessions.len()).unwrap_or(u64::MAX),
                 by_tool_nanodollars: super::ByToolNanodollars(priced.by_tool),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, Response>>()?;
 
     if dim == AttributionDim::Day {
         rows.sort_by(|a, b| b.key.cmp(&a.key));
