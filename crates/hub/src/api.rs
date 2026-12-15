@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use tokonomi_integrations::registry::{builtin, tool_filter};
 
 use axum::Json;
@@ -7,10 +6,11 @@ use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use serde_json::json;
 use tokonomi_core::model::Tool;
-use tokonomi_hub_store::SubagentFilter;
 
+mod activity;
 mod assets;
 mod billing;
+mod buckets;
 pub(crate) use billing::billing_route;
 mod attribution;
 mod integrations;
@@ -98,37 +98,6 @@ impl crate::HubState {
             return Ok(Some(id));
         }
         parse_optional_tool(raw)
-    }
-}
-
-fn report_query<T: serde::de::DeserializeOwned>(
-    state: &crate::HubState,
-    raw: Option<&str>,
-) -> Result<(T, BTreeSet<Tool>), String> {
-    let mut fields = Vec::new();
-    let mut tools = BTreeSet::new();
-    let pairs: Vec<(String, String)> =
-        serde_urlencoded::from_str(raw.unwrap_or_default()).map_err(|e| e.to_string())?;
-    for (key, value) in pairs {
-        if key == "tool" {
-            tools.extend(state.parse_tool(Some(&value))?);
-        } else {
-            fields.push((key, value));
-        }
-    }
-    let encoded = serde_urlencoded::to_string(fields).map_err(|e| e.to_string())?;
-    let parsed = serde_urlencoded::from_str(&encoded).map_err(|e| e.to_string())?;
-    Ok((parsed, tools))
-}
-
-fn parse_subagent_filter(raw: Option<&str>) -> Result<SubagentFilter, String> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None | Some("all") => Ok(SubagentFilter::All),
-        Some("only" | "true") => Ok(SubagentFilter::Only),
-        Some("exclude" | "false") => Ok(SubagentFilter::Exclude),
-        Some(other) => Err(format!(
-            "invalid subagents filter `{other}`; expected all, only, or exclude"
-        )),
     }
 }
 

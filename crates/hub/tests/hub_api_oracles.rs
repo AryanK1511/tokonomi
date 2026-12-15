@@ -1385,7 +1385,10 @@ async fn attribution_keys_shares_day_order_and_all_machine_filter_are_exact() ->
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["key"], json!("unattributed"));
     assert_eq!(rows[0]["share_bps"].as_u64(), Some(7_500));
-    assert_eq!(rows[1]["key"], json!(format!("local:{machine}:/work/alpha")));
+    assert_eq!(
+        rows[1]["key"],
+        json!(format!("local:{machine}:/work/alpha"))
+    );
     assert_eq!(rows[1]["label"], json!("work/alpha"));
     assert_eq!(rows[1]["share_bps"].as_u64(), Some(2_500));
 

@@ -2,27 +2,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
 use axum::extract::{RawQuery, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
-use tokonomi_core::billing::spend;
+use jiff::Timestamp;
+use serde::Serialize;
+use tokonomi_core::billing::{ReportingMonth, spend};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_core::pricing::{grouped_prices, price_events};
-use tokonomi_hub_store::UsageQueryFilter;
+use tokonomi_core::pricing::price_events;
 use ts_rs::TS;
 
-use super::billing::{SpendDto, billing_period, monthly_billing};
+use super::activity::Activity;
+use super::billing::{SpendDto, monthly_billing};
+use super::buckets::BurnPointDto;
 use super::machines::{MachineSummaryDto, build_machine_summaries};
-use super::{bad_request, format_ts_us, parse_range, ratio_bps};
-use crate::{HubState, error_response, store_err};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OverviewQuery {
-    range: Option<String>,
-    month: Option<String>,
-    time_zone: Option<String>,
-}
+use super::{bad_request, format_ts_us, ratio_bps};
+use crate::HubState;
 
 #[derive(Serialize, TS)]
 #[ts(export, rename = "ToolUsageSummary")]
@@ -37,21 +30,15 @@ struct ToolUsageSummaryDto {
 }
 
 #[derive(Serialize, TS)]
-#[ts(rename = "BurnPoint")]
-struct BurnPointDto {
-    bucket: String,
-    by_tool_nanodollars: super::ByToolNanodollars,
-    #[ts(type = "number | bigint")]
-    total_nanodollars: u64,
-    #[ts(type = "number | bigint")]
-    total_tokens: u64,
-}
-
-#[derive(Serialize, TS)]
 #[ts(export, rename = "OverviewResponse")]
 struct OverviewResponseDto {
     range: &'static str,
     generated_at: String,
+    interval: &'static str,
+    #[ts(type = "number | null")]
+    since_us: Option<i64>,
+    #[ts(type = "number")]
+    until_us: i64,
     total_tokens: TokenCounts,
     #[ts(type = "number | bigint")]
     cost_nanodollars: u64,
@@ -79,52 +66,32 @@ struct OverviewResponseDto {
 pub(crate) async fn overview_route(
     State(state): State<HubState>,
     RawQuery(raw): RawQuery,
-) -> Response {
-    let (query, selected) = match super::report_query::<OverviewQuery>(&state, raw.as_deref()) {
-        Ok(parsed) => parsed,
-        Err(e) => return bad_request(e),
-    };
-    let now_us = state.clock.now_us();
-    let (range_label, since_us) = match parse_range(query.range.as_deref(), now_us) {
-        Ok(parsed) => parsed,
-        Err(err) => return bad_request(err),
-    };
-
-    let config = state.with_document(Clone::clone);
+) -> Result<impl IntoResponse, Response> {
+    let (scope, rows) = Activity::load(&state, raw.as_deref(), &["month"])?;
+    let config = &scope.config;
+    let now_us = scope.now_us;
     let catalog = config.configured_prices(state.price_catalog());
-    let (month, zone) = match billing_period(
-        &config,
-        query.month.as_deref(),
-        query.time_zone.as_deref(),
-        now_us,
-    ) {
-        Ok(period) => period,
-        Err(response) => return response,
-    };
-    // ROI covers the entire reporting month regardless of the activity filters.
-    let monthly = match monthly_billing(&state, &config, &catalog, &month) {
-        Ok(report) => report.overall,
-        Err(response) => return response,
-    };
-
-    let mut rows = match state.store.query_usage_events(&UsageQueryFilter {
-        since_us,
-        ..UsageQueryFilter::default()
-    }) {
-        Ok(rows) => rows,
-        Err(err) => return error_response(&store_err(err)),
-    };
-
-    rows.retain(|row| selected.is_empty() || selected.contains(&row.event.tool));
-    let machines = match build_machine_summaries(&state, now_us, &catalog, &selected) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let zone = &scope.zone;
+    let month = ReportingMonth::new(
+        scope.get("month"),
+        zone,
+        Timestamp::from_microsecond(now_us).unwrap_or(Timestamp::UNIX_EPOCH),
+    )
+    .map_err(|e| bad_request(e.message))?;
+    // ROI covers the entire reporting month regardless of activity filters.
+    let monthly = monthly_billing(&state, config, &catalog, &month)?.overall;
 
     let raw_events: Vec<UsageEvent> = rows.iter().map(|r| r.event.clone()).collect();
     let report = price_events(&raw_events, &catalog);
+    let machines = build_machine_summaries(
+        &state,
+        now_us,
+        &catalog,
+        &rows,
+        report.total_cost_nanodollars,
+    )?;
     let activity_spend = spend(
-        &config,
+        config,
         &catalog,
         rows.iter().map(|row| (row.machine_id.as_str(), &row.event)),
     );
@@ -135,9 +102,6 @@ pub(crate) async fn overview_route(
     let mut tokens_by_tool: BTreeMap<Tool, TokenCounts> = BTreeMap::new();
     let mut events_by_tool: BTreeMap<Tool, u64> = BTreeMap::new();
     let mut sessions_by_tool: BTreeMap<Tool, BTreeSet<(String, String)>> = BTreeMap::new();
-    let mut events_by_day: BTreeMap<String, Vec<UsageEvent>> = BTreeMap::new();
-    let mut tokens_by_day: BTreeMap<String, u64> = BTreeMap::new();
-
     for row in &rows {
         let ev = &row.event;
         total_tokens = total_tokens.saturating_add(&ev.tokens);
@@ -154,14 +118,6 @@ pub(crate) async fn overview_route(
             .entry(ev.tool)
             .or_default()
             .insert((row.machine_id.clone(), ev.session_id.clone()));
-
-        let day = zone.to_datetime(ev.timestamp).date().to_string();
-        events_by_day
-            .entry(day.clone())
-            .or_default()
-            .push(ev.clone());
-        let d_tok = tokens_by_day.entry(day).or_insert(0);
-        *d_tok = d_tok.saturating_add(ev.tokens.total());
     }
 
     let by_tool: Vec<ToolUsageSummaryDto> = tokens_by_tool
@@ -178,23 +134,7 @@ pub(crate) async fn overview_route(
         })
         .collect();
 
-    let prices = grouped_prices(
-        events_by_day
-            .iter()
-            .map(|(key, events)| (key, events.as_slice())),
-        &catalog,
-        report.total_cost_nanodollars,
-    );
-    let burn_series: Vec<BurnPointDto> = prices
-        .into_iter()
-        .map(|(bucket, day)| BurnPointDto {
-            by_tool_nanodollars: super::ByToolNanodollars(day.by_tool),
-            total_nanodollars: day.total_nanodollars,
-            total_tokens: tokens_by_day.get(&bucket).copied().unwrap_or(0),
-            bucket,
-        })
-        .collect();
-
+    let burn_series = scope.series(&rows, &catalog, report.total_cost_nanodollars)?;
     let total_input_side = total_tokens
         .input_tokens
         .saturating_add(total_tokens.cache_read_tokens)
@@ -205,7 +145,12 @@ pub(crate) async fn overview_route(
     let total_machine_count = machines.len();
 
     let dto = OverviewResponseDto {
-        range: range_label,
+        range: scope.range,
+        interval: scope.interval,
+        since_us: scope
+            .since_us
+            .or_else(|| burn_series.first().map(|p| p.start_us)),
+        until_us: scope.until_us,
         generated_at: format_ts_us(now_us),
         total_tokens,
         cost_nanodollars: report.total_cost_nanodollars,
@@ -227,5 +172,5 @@ pub(crate) async fn overview_route(
         unpriced_models: report.unpriced_models.into_iter().collect(),
         unpriced_events: report.unpriced_events,
     };
-    (StatusCode::OK, Json(dto)).into_response()
+    Ok(Json(dto))
 }
