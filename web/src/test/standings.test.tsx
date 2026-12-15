@@ -1,36 +1,34 @@
-import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { Standings } from "@/components/podium/Standings";
-import { hubFixture } from "./hub-fixture";
+import { screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { renderAppAt } from "./render-app";
+import { hubFetchMock } from "./hub-fetch";
+import { hubFixture as hub } from "./hub-fixture";
 
-describe("Agent standings", () => {
-  it("ranks the current range independently of tool order without WebGL", () => {
-    const tools = hubFixture.getOverview().by_tool;
-    const { rerender } = render(<Standings tools={tools} />);
-    const ranks = () => within(screen.getByRole("list")).getAllByRole("listitem");
-    expect(ranks()[0]).toHaveTextContent("#1 Claude Code");
-    const next = tools.map((item) => ({
-      ...item,
-      api_cost_nanodollars: item.tool === "codex" ? 0 : item.tool === "antigravity" ? 2 : 1,
-    }));
-    rerender(<Standings tools={next} />);
-    expect(ranks()).toHaveLength(2);
-    expect(ranks()[0]).toHaveTextContent("#1 Antigravity");
-    expect(ranks()[1]).toHaveTextContent("#2 Claude Code");
-    expect(next[0].tool).toBe("claude_code");
-  });
+beforeEach(() => {
+  hub.reset();
+  vi.stubGlobal("fetch", hubFetchMock);
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  it("breaks equal costs consistently and leaves an unpriced period empty", () => {
-    const tools = hubFixture.getOverview().by_tool.map((item) => ({
-      ...item,
-      api_cost_nanodollars: 10_000_000_000,
-    }));
-    const { rerender } = render(<Standings tools={tools} />);
-    const order = screen.getByRole("list").textContent;
-    rerender(<Standings tools={[...tools].reverse()} />);
-    expect(screen.getByRole("list").textContent).toBe(order);
-    rerender(<Standings tools={tools.map((item) => ({ ...item, api_cost_nanodollars: 0 }))} />);
-    expect(screen.queryByRole("list")).toBeNull();
-    expect(screen.getByText("No priced usage in this period.")).toBeInTheDocument();
-  });
+// Covers: R-VIEW-1 R-VIEW-2 R-STYLE-3
+it("shows the leading contributors and expands Other without losing tokens or value", async () => {
+  const report = hub.getOverview();
+  const tools = Array.from({ length: 10 }, (_, i) => "custom_" + i);
+  const amounts = Object.fromEntries(tools.map((tool, i) => [tool, i + 1]));
+  const point = { ...report.burn_series[0], by_tool_nanodollars: amounts, by_tool_tokens: amounts,
+    total_tokens: 55, total_nanodollars: 55 };
+  const by_tool = tools.map((tool) => ({
+    ...report.by_tool[0], tool, cost_nanodollars: amounts[tool],
+  }));
+  vi.spyOn(hub, "getOverview").mockReturnValue({ ...report, burn_series: [point], by_tool });
+  renderAppAt("/");
+  const legend = within(await screen.findByRole("list", { name: "Chart series" }));
+  const expand = legend.getByRole("button", { name: /Other/ });
+  expect(legend.getAllByRole("listitem")[0]).toHaveTextContent("Custom 9");
+  await userEvent.click(expand);
+  for (let id = 0; id < 10; id++) expect(legend.getByText("Custom " + id)).toBeVisible();
+  expect(screen.getByRole("button", { name: /Show sessions for.*55 tokens/ })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "API-equivalent value" }));
+  expect(await screen.findByRole("button", { name: /Show sessions for.*0\.000000055/ })).toBeVisible();
 });

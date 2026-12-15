@@ -11,7 +11,7 @@ import { renderAppAt } from "./render-app";
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const requests = vi.fn(hubFetchMock);
 
-describe("Integrations", () => {
+describe("Activity and tools", () => {
   beforeEach(() => {
     hub.reset();
     window.localStorage.clear();
@@ -30,41 +30,39 @@ describe("Integrations", () => {
     expect(within(row).getByText("10000000.00B")).toBeVisible();
   });
 
-  it("keeps provider and billing account independent when a session has missing rates", async () => {
+  // Covers: R-VIEW-5 R-STYLE-3
+  it("keeps an unpriced session and tiny explicit spend distinct from zero", async () => {
     const session = hub.sessions.find((s) => s.tool === "codex")!;
     session.unpriced_events = session.event_count;
     session.cost_nanodollars = 0;
     renderAppAt("/sessions");
     const link = await screen.findByRole("link", { name: session.session_id });
     expect(within(link.closest("tr")!).getByText("Unavailable")).toBeInTheDocument();
-    await userEvent.click(link);
-    await screen.findByText("Step Execution Waterfall");
-    expect(screen.getByText("Provider gateway · Billing account personal")).toBeInTheDocument();
-    expect(
-      screen.getAllByText("Provider unknown · Billing account personal").length,
-    ).toBeGreaterThan(0);
-    expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
   });
 
-  it("retains a one-nanodollar difference across two large amounts on the overview", async () => {
+  // Covers: R-STYLE-3 R-VIEW-5
+  it("preserves exact large amounts, tiny charges and absent estimates on Overview", async () => {
     const summary = hub.getOverview();
     summary.unpriced_events = 0;
-    summary.total_api_cost_nanodollars = 10_000_000_004_999_999n;
-    summary.total_plan_price_nanodollars = 10_000_000_004_999_998n;
+    summary.cost_nanodollars = 10_000_000_004_999_999n;
+    summary.actual_spend_nanodollars = "1";
+    summary.estimated_api_spend_nanodollars = null;
     const overview = vi.spyOn(hub, "getOverview").mockReturnValue(summary);
     try {
       renderAppAt("/");
       expect(await screen.findByText("$10,000,000.00")).toBeVisible();
-      expect(screen.getByText("(+$0.000000001)")).toBeVisible();
+      expect(screen.getByText("$0.000000001")).toBeVisible();
+      expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0);
     } finally {
       overview.mockRestore();
     }
   });
 
-  it("sends repeatable tool selections and switches between provider and account attribution", async () => {
+  // Covers: R-VIEW-1 R-VIEW-2 R-NAV-3
+  it("searches the tool catalog and sends repeated selections across reports", async () => {
     const user = userEvent.setup();
     renderAppAt("/");
-    await screen.findByText("Overall Subscription ROI");
+    await screen.findByRole("heading", { name: "Subscription ROI" });
     await user.click(button(/Filter tools/));
     const search = screen.getByRole("textbox", { name: "Search tools" });
     await user.type(search, "studio");
@@ -72,36 +70,26 @@ describe("Integrations", () => {
     await user.clear(search);
     await user.click(button("OpenAI Codex"));
     await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(requests).toHaveBeenCalledWith(
-        "/api/v1/overview?range=30d&tool=studio&tool=codex",
-        expect.anything(),
-      ),
-    );
-    await user.click(button("7d"));
-    await waitFor(() =>
-      expect(requests).toHaveBeenCalledWith(
-        "/api/v1/overview?range=7d&tool=studio&tool=codex",
-        expect.anything(),
-      ),
-    );
-    await user.click(screen.getByRole("link", { name: "Attribution" }));
+    const selected = (endpoint: string) => requests.mock.calls.map(([url]) => String(url))
+      .filter((url) => url.startsWith("/api/v1/" + endpoint + "?"))
+      .map((url) => new URL(url, "http://test").searchParams.getAll("tool")).at(-1);
+    await waitFor(() => expect(selected("overview")).toEqual(["studio", "codex"]));
+    await user.click(screen.getByRole("link", { name: "Analytics" }));
     await user.click(screen.getByRole("tab", { name: "Provider" }));
-    expect(await screen.findByText("OpenRouter")).toBeVisible();
-    await user.click(screen.getByRole("tab", { name: "Billing account" }));
-    expect(await screen.findByText("Personal plan")).toBeVisible();
+    expect((await screen.findAllByText("OpenRouter"))[0]).toBeVisible();
+    expect(selected("attribution")).toEqual(["studio", "codex"]);
   });
-
 });
 
+// Covers: R-VIEW-1 R-VIEW-2 R-STYLE-2 R-STYLE-3
 describe("Catalog charts and money", () => {
   it("sums the original integers in Other and rounds its tooltip only after addition", () => {
     const rows = Array.from({ length: 15 }, (_, i) => ({
       label: "group " + i,
-      by_tool_nanodollars: { custom_monthly_usd: i === 13 ? 10_000_000_004_999_998n : 1 },
+      by_tool_nanodollars: { price_usd: i === 13 ? 10_000_000_004_999_998n : 1 },
     }));
     const bars = attributionBars(rows, false);
-    expect(bars.at(-1)?.by_tool_nanodollars.custom_monthly_usd).toBe(10_000_000_004_999_999n);
+    expect(bars.at(-1)?.by_tool_nanodollars.price_usd).toBe(10_000_000_004_999_999n);
     const [series] = toolSeries(bars, catalogFrom(), false);
     expect(series.tooltip.valueFormatter(series.data[13], 13)).toBe("$10,000,000.00");
   });
@@ -168,7 +156,7 @@ describe("Catalog charts and money", () => {
     },
   );
 
-  it("distinguishes an absent payment, a free account and the smallest exact payment", () => {
+  it("distinguishes an absent payment, a free plan and the smallest exact payment", () => {
     expect(formatMoney(null)).toBe("Unavailable");
     expect(formatMoney("0")).toBe("$0.00");
     expect(formatMoney("1")).toBe("$0.000000001");

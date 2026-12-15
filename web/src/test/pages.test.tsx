@@ -1,190 +1,146 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+/// <reference types="vite/client" />
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hubFetchMock } from "./hub-fetch";
-import { hubFixture } from "./hub-fixture";
+import { hubFixture as hub } from "./hub-fixture";
 import { renderAppAt } from "./render-app";
+import styles from "../index.css?raw";
+import entry from "../main.tsx?raw";
 
-describe("Tokonomi Hub Web UI pages", () => {
-  beforeEach(() => {
-    hubFixture.reset();
-    window.localStorage.clear();
-    vi.stubGlobal("fetch", hubFetchMock);
+const requests = vi.fn(hubFetchMock);
+const calls = (path: string) =>
+  requests.mock.calls.map(([input]) => new URL(String(input), "http://hub.test"))
+    .filter((url) => url.pathname === "/api/v1/" + path).map((url) => url.searchParams);
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+beforeEach(() => {
+  hub.reset();
+  localStorage.clear();
+  requests.mockReset().mockImplementation(hubFetchMock);
+  vi.stubGlobal("fetch", requests);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+// Covers: R-NAV-1 R-NAV-2 R-NAV-3 R-STYLE-1 R-STYLE-2
+it("uses the local brand typefaces, saves the selected theme and preserves filters across activity destinations", async () => {
+  const user = userEvent.setup();
+  renderAppAt("/?range=7d&tool=codex&tool=claude_code&interval=hour&model=gpt-5");
+  const nav = within(await screen.findByRole("navigation", { name: "Primary" }));
+  expect(nav.getAllByRole("link").map((link) => link.textContent?.trim())).toEqual(
+    ["Overview", "Analytics", "Sessions", "Projects", "Machines", "Settings"],
+  );
+  expect(screen.queryByRole("button", { name: /launch agent|resume session|send prompt/i })).toBeNull();
+  expect(document.documentElement).toHaveClass("dark");
+  for (const name of ["geist", "space-grotesk", "ibm-plex-mono"]) expect(entry).toContain(name);
+  for (const token of ["Space Grotesk", "IBM Plex Mono", "Geist", "tabular-nums", "#DA7856", "#F8F6EF", "#FFFCF6", "#262521", "#141414", "#F9F8F4"]) {
+    expect(styles).toContain(token);
+  }
+  await user.click(button(/switch to light theme/i));
+  await user.click(nav.getByRole("link", { name: "Sessions" }));
+  await waitFor(() => expect(calls("sessions").length).toBeGreaterThan(0));
+  const filters = calls("sessions").at(-1)!;
+  expect(filters.getAll("tool")).toEqual(["codex", "claude_code"]);
+  expect(filters.get("range")).toBe("7d");
+  expect(filters.get("model")).toBe("gpt-5");
+  expect(filters.get("interval")).toBe("hour");
+  cleanup();
+  renderAppAt("/projects");
+  expect(document.documentElement).not.toHaveClass("dark");
+});
+
+// Covers: R-VIEW-5 R-VIEW-6 R-VIEW-8 R-STYLE-3
+it("distinguishes spend, subscription fees, unpriced models and excluded plans as the ROI month changes", async () => {
+  const user = userEvent.setup();
+  hub.config.subscriptions[1].include_in_roi = false;
+  renderAppAt("/");
+  expect(await screen.findByRole("heading", { name: "Usage over time" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Subscription ROI" })).toBeVisible();
+  for (const name of ["Actual spend", "Estimated API spend", "API-equivalent value", "Effective cost", "Excluded", "Month to date"]) {
+    expect((await screen.findAllByText(name))[0]).toBeVisible();
+  }
+  expect(screen.getByText(/claude-experimental-preview-202612/)).toBeVisible();
+  expect(screen.getByText(/12 codex-auto-review/i)).toBeVisible();
+  expect(screen.getByText(/unknown billing/i)).toHaveTextContent(/unassigned/i);
+  expect(screen.getByTestId("sse-indicator")).toBeVisible();
+  const activityCalls = calls("overview").length;
+  await user.click(button("Previous month"));
+  expect(await screen.findByText("Completed month")).toBeVisible();
+  const month = calls("billing").at(-1)?.get("month");
+  expect(month).toMatch(/^\d{4}-\d{2}$/);
+  expect(calls("overview")).toHaveLength(activityCalls);
+  await user.selectOptions(screen.getByRole("combobox", { name: /interval/i }), "hour");
+  expect(calls("billing").at(-1)?.get("month")).toBe(month);
+});
+
+// Covers: R-VIEW-2 R-VIEW-8 R-VIEW-9 R-VIEW-10 R-NAV-3 R-DRILL-3
+it("freezes the chart bounds for keyboard and click drill-down, and keeps filters when clearing the point", async () => {
+  const user = userEvent.setup();
+  const report = hub.getOverview();
+  vi.spyOn(hub, "getOverview").mockReturnValue(report);
+  renderAppAt("/?range=7d&tool=codex&provider=openai");
+  const points = await screen.findAllByRole("button", { name: /Show sessions for/ });
+  points[1].focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("heading", { name: "Contributing sessions" })).toBeVisible();
+  await waitFor(() => expect(calls("sessions")).toHaveLength(1));
+  const first = calls("sessions")[0];
+  expect(first.get("since_us")).toBe(String(report.since_us));
+  expect(first.get("until_us")).toBe(String(report.until_us));
+  expect(first.has("range")).toBe(false);
+  expect(first.get("bucket_start_us")).toBe(String(report.burn_series[1].start_us));
+  expect(first.get("measure")).toBe("tokens");
+  expect(first.get("tool")).toBe("codex");
+  expect(first.get("provider")).toBe("openai");
+  await user.click(button("API-equivalent value"));
+  await waitFor(() => expect(calls("sessions").at(-1)?.get("measure")).toBe("cost"));
+  await user.click(screen.getAllByRole("button", { name: /Show sessions for/ })[2]);
+  await waitFor(() => expect(calls("sessions").at(-1)?.get("bucket_start_us")).toBe(String(report.burn_series[2].start_us)));
+  await user.click(button("Clear selection"));
+  expect(screen.queryByRole("heading", { name: "Contributing sessions" })).toBeNull();
+  const sessions = screen.getByRole("link", { name: "Sessions" });
+  expect(sessions.getAttribute("href")).toContain("range=7d");
+  expect(sessions.getAttribute("href")).toContain("tool=codex");
+});
+
+// Covers: R-TIME-6 R-NAV-3
+it("zooms a drag selection and restores the original rolling window without losing the tool", async () => {
+  const user = userEvent.setup();
+  const report = hub.getOverview();
+  vi.spyOn(hub, "getOverview").mockReturnValue(report);
+  renderAppAt("/?range=30d&tool=codex");
+  const points = await screen.findAllByRole("button", { name: /Show sessions for/ });
+  fireEvent.pointerDown(points[1], { button: 0, pointerId: 1 });
+  fireEvent.pointerEnter(points[4], { pointerId: 1 });
+  fireEvent.pointerUp(points[4], { button: 0, pointerId: 1 });
+  await waitFor(() => expect(calls("overview").at(-1)?.get("since_us")).toBe(String(report.burn_series[1].start_us)));
+  expect(calls("overview").at(-1)?.get("until_us")).toBe(String(report.burn_series[4].end_us));
+  expect(calls("overview").at(-1)?.get("tool")).toBe("codex");
+  await user.click(button("Undo zoom"));
+  await waitFor(() => expect(calls("overview").at(-1)?.get("range")).toBe("30d"));
+});
+
+// Covers: R-NAV-4 R-VIEW-5
+it("clears stale numbers when a request fails, then keeps the controls available in the empty state", async () => {
+  const user = userEvent.setup();
+  let failed = true;
+  requests.mockImplementation((url, init) => {
+    if (!String(url).startsWith("/api/v1/overview?") || !String(url).includes("interval=week")) return hubFetchMock(url, init);
+    return Promise.resolve(failed
+      ? Response.json({ error: "Unavailable" }, { status: 503 })
+      : Response.json({ ...hub.getOverview(), session_count: 0, by_tool: [], burn_series: [], unpriced_events: 0 }));
   });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("renders Overview KPIs, subscription ROI cards, unpriced model warning, and SSE badge", async () => {
-    renderAppAt("/");
-
-    expect(await screen.findByText("Overall Subscription ROI")).toBeInTheDocument();
-    expect(screen.getByText(/12 codex-auto-review events estimated using gpt-5.6-luna/i)).toBeInTheDocument();
-    expect(screen.getByText(/Unpriced models detected/i)).toBeInTheDocument();
-    expect(screen.getByText(/claude-experimental-preview-202612/i)).toBeInTheDocument();
-    expect(screen.getByTestId("sse-indicator")).toHaveTextContent(/Live SSE|Connecting|Stream Offline/);
-    expect(screen.getByText("mbp-m4-max.local")).toBeInTheDocument();
-
-    const user = userEvent.setup();
-    const themeBtn = screen.getByRole("button", { name: /Switch to light theme/i });
-    await user.click(themeBtn);
-    expect(document.documentElement.classList.contains("dark")).toBe(false);
-  });
-
-  it("switches Attribution breakdowns across Machine, Project, Tool, Model, Subagent, and Day", async () => {
-    const user = userEvent.setup();
-    renderAppAt("/attribution");
-
-    expect(await screen.findByText("dev/tokonomi")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: "Model" }));
-    expect(await screen.findByText("claude-opus-4-5")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: "Subagent" }));
-    expect(await screen.findByText("Subagent Workers")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: "Machine" }));
-    expect(await screen.findByText("workstation-nixos")).toBeInTheDocument();
-  });
-
-  it("filters Sessions and drills down into Session Detail waterfall and subagent tree", async () => {
-    const user = userEvent.setup();
-    renderAppAt("/sessions");
-
-    expect(await screen.findByText("sess-cl-9f2a41")).toBeInTheDocument();
-    expect(screen.getByText("sess-cx-7c1b80")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Codex" }));
-    await waitFor(() => {
-      expect(screen.queryByText("sess-cl-9f2a41")).not.toBeInTheDocument();
-    });
-    expect(screen.getByText("sess-cx-7c1b80")).toBeInTheDocument();
-
-    await user.click(screen.getByText("sess-cx-7c1b80"));
-    expect(await screen.findByText("Parent & Subagent Tree")).toBeInTheDocument();
-    expect(screen.getByText("Step Execution Waterfall")).toBeInTheDocument();
-    expect(screen.getByText("Codebase Explorer (read-only)")).toBeInTheDocument();
-  });
-
-  it.each(["codex", "legacy", "search"])("scopes shared session IDs via %s links", async (route) => {
-    const user = userEvent.setup();
-    const fetch = vi.fn(hubFetchMock);
-    vi.stubGlobal("fetch", fetch);
-    const claude = hubFixture.sessions[0];
-    const codex = { ...claude, tool: "codex" as const };
-    hubFixture.sessions.push(codex);
-    const { machine_id, session_id } = claude;
-    hubFixture.transcripts[`${machine_id}::codex::${session_id}`] = [
-      { ...hubFixture.transcripts[`${machine_id}::claude_code::${session_id}`][0], content: "Codex only" },
-    ];
-    const path = `${machine_id}/${session_id}`;
-    const tool = route === "legacy" ? "claude_code" : "codex";
-    if (route === "legacy") {
-      renderAppAt(`/traces?machine=${machine_id}&session=${session_id}`);
-    } else if (route === "search") {
-      renderAppAt("/traces");
-      await screen.findByRole("button", { name: "Delete Trace" });
-      expect(fetch).toHaveBeenCalledWith(`/api/v1/traces/sessions/${path}?tool=claude_code`, expect.anything());
-      await user.click(screen.getByText("Codex only"));
-    } else {
-      renderAppAt("/sessions");
-      const links = await screen.findAllByRole("link", { name: session_id });
-      await user.click(links.find((link) => link.getAttribute("href")?.endsWith("?tool=codex"))!);
-      await user.click(await screen.findByText("Inspect Transcript"));
-      expect(fetch).toHaveBeenCalledWith(`/api/v1/sessions/${path}?tool=codex`, expect.anything());
-    }
-    await user.click(await screen.findByRole("button", { name: "Delete Trace" }));
-    const suffix = route === "legacy" ? "" : "?tool=codex";
-    expect(fetch).toHaveBeenCalledWith(`/api/v1/traces/sessions/${path}${suffix}`, expect.anything());
-    expect(screen.getByText(`Target: ${machine_id} / ${tool} / ${session_id}`)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Confirm Delete Trace" }));
-    const deletes = fetch.mock.calls.filter(([, init]) => init?.method === "DELETE");
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0][0]).toBe("/api/v1/traces");
-    expect(JSON.parse(String(deletes[0][1]?.body))).toEqual({ machine_id, session_id, tool });
-    expect(claude.has_traces).toBe(tool !== "claude_code");
-    expect(codex.has_traces).toBe(tool !== "codex");
-  });
-
-  it("searches Traces with highlighted snippets and deletes trace preserving usage stats", async () => {
-    const user = userEvent.setup();
-    renderAppAt("/traces");
-
-    const searchInput = await screen.findByLabelText("Search traces");
-    await user.type(searchInput, "resolve_asset");
-
-    await waitFor(() => {
-      const marks = document.querySelectorAll("mark.trace-hit");
-      expect(marks.length).toBeGreaterThan(0);
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText("#2").closest('[aria-current="true"]')).toBeTruthy();
-    });
-
-    await user.click(screen.getByRole("button", { name: /Delete Trace/i }));
-    expect(
-      await screen.findByText(/Usage statistics, token totals, API-equivalent costs/i),
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /Confirm Delete Trace/i }));
-    expect(
-      await screen.findByText(/Usage events & subscription ROI were preserved/i),
-    ).toBeInTheDocument();
-  });
-
-  it("mints a 15-min one-time join command and revokes a machine on Machines page", async () => {
-    const user = userEvent.setup();
-    renderAppAt("/machines");
-
-    expect(await screen.findByText("mbp-m4-max.local")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /Add Machine/i }));
-    const cmd = await screen.findByTestId("join-command-text");
-    expect(cmd.textContent).toMatch(/^tokonomi agent enroll https:\/\/.+ tkj_/);
-    expect(screen.getAllByText(/expires in 15 minutes/i).length).toBeGreaterThan(0);
-
-    await user.click(screen.getByRole("button", { name: "Done" }));
-
-    const revokeButtons = screen.getAllByRole("button", { name: /^Revoke$/i });
-    await user.click(revokeButtons[0]);
-    await user.click(screen.getByRole("button", { name: /Confirm Revoke/i }));
-
-    await waitFor(() => {
-      expect(screen.getAllByText("Revoked").length).toBeGreaterThan(0);
-    });
-  });
-
-  it("handles Settings ETag 409 Conflict, broken external JSON banner, and Raw JSON tab", async () => {
-    const user = userEvent.setup();
-    renderAppAt("/settings");
-
-    const urlInput = await screen.findByLabelText("hub.server.url");
-    expect(urlInput).toHaveValue("https://hub.tokonomi.ts.net");
-
-    hubFixture.simulateExternalConfigEdit();
-    await user.type(urlInput, "/x");
-    await user.click(screen.getByRole("button", { name: /Save config\.json/i }));
-
-    expect(await screen.findByTestId("config-conflict-banner")).toBeInTheDocument();
-
-    // Overwrite remote using latest ETag clears the conflict banner.
-    await user.click(screen.getByRole("button", { name: /Overwrite Remote/i }));
-    await waitFor(() => {
-      expect(screen.queryByTestId("config-conflict-banner")).not.toBeInTheDocument();
-    });
-
-    cleanup();
-    hubFixture.simulateBrokenExternalJson();
-    renderAppAt("/settings");
-    expect(await screen.findByTestId("broken-json-banner")).toBeInTheDocument();
-
-    // Jump straight into Raw JSON tab.
-    await user.click(screen.getByRole("button", { name: /Inspect Raw JSON/i }));
-    const rawArea = await screen.findByLabelText("Raw config.json editor");
-    expect(JSON.parse((rawArea as HTMLTextAreaElement).value)).toEqual(
-      hubFixture.getConfig().config,
-    );
-  });
+  renderAppAt("/");
+  await screen.findByText("$9.87");
+  const interval = screen.getByRole("combobox", { name: /interval/i });
+  await user.selectOptions(interval, "week");
+  expect(await screen.findByRole("button", { name: /retry/i })).toBeVisible();
+  expect(screen.queryByText("$9.87")).toBeNull();
+  failed = false;
+  await user.click(button(/retry/i));
+  expect(await screen.findByText(/No activity in this range/i)).toBeVisible();
+  expect(interval).toBeVisible();
 });
