@@ -826,3 +826,218 @@ fn trace_syncer_warns_and_skips_missing_or_corrupt_local_blobs_without_stalling(
     assert_eq!(out.warnings.len(), 2);
     Ok(())
 }
+
+// Covers: R-LFT-11 R-CL-2 R-CX-1 R-CX-4 R-AGNT-13
+#[test]
+fn trace_archive_uses_recorded_session_ids_even_when_filenames_differ() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut store = TokonomiStore::open_in_memory()?;
+    let blobs = MemBlobStore::default();
+    let capture = tokonomi_integrations::config::default_capture();
+    let now = Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    for (tool, path, line, id) in [
+        (
+            Tool::Codex,
+            "rollout-2026-01-01-00000000-0000-0000-0000-000000000000.jsonl",
+            r#"{"type":"session_meta","payload":{"session_id":"codex-child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}"#,
+            "codex-child",
+        ),
+        (
+            Tool::ClaudeCode,
+            "parent/subagents/agent-a.jsonl",
+            r#"{"type":"assistant","sessionId":"claude-child"}"#,
+            "claude-child",
+        ),
+        (
+            Tool::ClaudeCode,
+            "parent/subagents/agent-b.jsonl",
+            r#"{"type":"assistant","sessionId":"parent"}"#,
+            "parent",
+        ),
+        (
+            Tool::ClaudeCode,
+            "parent/subagents/agent-c.jsonl",
+            r#"{"type":"assistant","agentId":"worker"}"#,
+            "parent",
+        ),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().ok_or("parent directory")?)?;
+        fs::write(&path, format!("{line}\n"))?;
+        let result = TraceCapturer::new()
+            .capture_jsonl_file(&mut store, &blobs, &capture, tool, &path, None, now)?;
+        assert_eq!(result.chunks_captured, 1);
+        let cursor = store
+            .get_trace_cursor(&path.to_string_lossy())?
+            .ok_or("trace cursor")?;
+        let chunks = store.list_trace_chunks(None)?;
+        let chunk = chunks
+            .iter()
+            .find(|c| c.source_hash == cursor.source_hash)
+            .ok_or("chunk")?;
+        assert_eq!(chunk.session_id, id);
+        if tool == Tool::Codex {
+            let metadata = tokonomi_agent::trace_source::extract_jsonl_source_metadata(tool, &path);
+            assert_eq!(metadata.parent_session_id.as_deref(), Some("parent"));
+        }
+    }
+    assert_eq!(store.list_trace_chunks(None)?.len(), 4);
+    Ok(())
+}
+
+// Covers: R-SYNC-1 R-SYNC-2 R-SYNC-3 R-LFT-9 R-LFT-15
+#[test]
+fn offline_history_retries_preserve_each_response_and_exclude_local_context() -> TestResult {
+    use tokonomi_core::model::BillingMethod;
+    let dir = TempDir::new()?;
+    let path = dir.path().join("db");
+    let mut first = make_event(Tool::Codex, "s", "1", None)?;
+    first.provider = Some("openai".into());
+    first.model = "gpt-5".into();
+    first.billing_method = Some(BillingMethod::Subscription);
+    first.plan = Some("plus".into());
+    let mut second = make_event(Tool::Codex, "s", "2", None)?;
+    second.provider = Some("openrouter".into());
+    second.billing_method = Some(BillingMethod::Api);
+    second.actual_spend_nanodollars = Some(0);
+    let mut expected = [first, second];
+    expected.sort_by(|a, b| a.event_id.cmp(&b.event_id));
+    TokonomiStore::open(&path)?.commit_local_scan_batch(
+        &SourceCursor {
+            source_path: "/private/home/account@example.org/log.jsonl".into(),
+            checkpoint_json: Some(
+                r#"{"subscription_id":"local-mapping","cost":123,"api_key":"private"}"#.into(),
+            ),
+            ..Default::default()
+        },
+        &expected,
+    )?;
+    let mut store = TokonomiStore::open(&path)?;
+    let recorder = Recorder::new(vec![
+        Ok((200, POLICY_BASIC)),
+        Err("lost ingest response"),
+        Ok((200, POLICY_BASIC)),
+    ]);
+    let mut hub = client(&recorder)?;
+    let now = Instant::now();
+    let mut syncer = EventSyncer::new();
+    let mut drain = |store: &mut TokonomiStore, usage, elapsed| {
+        syncer.drain_once(
+            store,
+            &mut hub,
+            &tokonomi_integrations::config::default_capture(),
+            &SyncPolicy {
+                usage,
+                traces: false,
+            },
+            now + Duration::from_secs(elapsed),
+            Timestamp::now(),
+            &mut FixedRng(0),
+        )
+    };
+    assert_eq!(drain(&mut store, false, 0)?, SyncOutcome::Idle);
+    assert_eq!(store.list_local_unsynced_events(10)?.len(), 2);
+    assert!(matches!(
+        drain(&mut store, true, 1)?,
+        SyncOutcome::RetryScheduled { .. }
+    ));
+    assert_eq!(store.list_local_unsynced_events(10)?.len(), 2);
+    assert_eq!(
+        drain(&mut store, true, 90)?,
+        SyncOutcome::Synced {
+            batches_sent: 1,
+            events_synced: 2
+        }
+    );
+    assert_eq!(drain(&mut store, true, 91)?, SyncOutcome::Idle);
+    assert!(store.list_local_unsynced_events(10)?.is_empty());
+    assert_eq!(store.list_usage_events(None)?.len(), 2);
+    let calls = recorder.requests();
+    let ingests: Vec<_> = calls
+        .iter()
+        .filter(|r| r.url.ends_with("/ingest"))
+        .collect();
+    assert_eq!(ingests.len(), 2);
+    assert_eq!(ingests[0].body, ingests[1].body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ingests[0].body)?,
+        serde_json::json!({"events":expected})
+    );
+    let mut remote = TokonomiStore::open_in_memory()?;
+    remote.create_remote_machine("m_remote", "laptop", b"secret", 1_000)?;
+    for request in ingests {
+        let body: Value = serde_json::from_slice(&request.body)?;
+        let events: Vec<UsageEvent> = serde_json::from_value(body["events"].clone())?;
+        remote.ingest_remote_events("m_remote", &events)?;
+    }
+    let uploaded = remote.list_usage_events(Some("m_remote"))?;
+    assert_eq!(uploaded.len(), 2);
+    assert_eq!(
+        uploaded.iter().map(|(_, e)| e.tokens.total()).sum::<u64>(),
+        250
+    );
+    Ok(())
+}
+
+// Covers: R-SYNC-1 R-SYNC-3 R-LFT-9 R-LFT-11 R-LFT-16
+#[test]
+fn prior_trace_history_can_retry_with_capture_and_usage_upload_disabled() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut store = TokonomiStore::open_in_memory()?;
+    let blobs = MemBlobStore::default();
+    let path = dir.path().join("history.jsonl");
+    fs::write(&path, "{\"type\":\"user\"}\n")?;
+    let mut capture = tokonomi_integrations::config::default_capture();
+    let now = Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    let mut capturer = TraceCapturer::new();
+    let mut read = |store: &mut TokonomiStore, policy: &CapturePolicy| {
+        capturer.capture_jsonl_file(store, &blobs, policy, Tool::ClaudeCode, &path, None, now)
+    };
+    assert_eq!(read(&mut store, &capture)?.chunks_captured, 1);
+    capture.traces = false;
+    fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n")?;
+    assert_eq!(read(&mut store, &capture)?.chunks_captured, 0);
+    fs::remove_file(path)?;
+    let recorder = Recorder::new(vec![
+        Ok((200, POLICY_BASIC)),
+        Err("lost upload response"),
+        Ok((200, POLICY_BASIC)),
+    ]);
+    let mut hub = client(&recorder)?;
+    hub.post(AgentEndpoint::Heartbeat, "{}")?;
+    let mut syncer = TraceSyncer::new(Instant::now());
+    let mut drain = |store: &mut TokonomiStore, traces| {
+        syncer.drain_once(
+            store,
+            &blobs,
+            &mut hub,
+            &capture,
+            &SyncPolicy {
+                usage: false,
+                traces,
+            },
+            false,
+            now,
+            &mut |_| {},
+        )
+    };
+    assert_eq!(drain(&mut store, false)?.chunks_uploaded, 0);
+    assert_eq!(recorder.requests().len(), 1);
+    assert_eq!(drain(&mut store, true)?.chunks_uploaded, 0);
+    assert_eq!(store.list_local_unsynced_chunks(10)?.len(), 1);
+    assert_eq!(drain(&mut store, true)?.chunks_uploaded, 1);
+    assert_eq!(drain(&mut store, true)?.chunks_uploaded, 0);
+    let requests = recorder.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].headers, requests[2].headers);
+    assert_eq!(requests[1].body, requests[2].body);
+    let chunks = store.list_trace_chunks(None)?;
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(
+        requests[1].header("X-Tokonomi-Source-Hash"),
+        Some(chunks[0].source_hash.as_str())
+    );
+    assert_eq!(requests[1].header("X-Tokonomi-Seq"), Some("0"));
+    assert_eq!(decode_chunk(&requests[1].body)?, b"{\"type\":\"user\"}\n");
+    Ok(())
+}
