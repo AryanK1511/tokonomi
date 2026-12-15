@@ -517,7 +517,9 @@ pub fn run_agent_with(
 ) -> Result<String, CliError> {
     if let Some((first, rest)) = args.split_first() {
         if first == "enroll" {
-            let local_machine_id = peek_local_machine_id(&default_db_path()).ok().flatten();
+            let config = load_config(None, &default_config_path())?;
+            let db = config.db_path.unwrap_or_else(default_db_path);
+            let local_machine_id = peek_local_machine_id(&db)?;
             return run_agent_enroll(
                 rest,
                 transport().as_ref(),
