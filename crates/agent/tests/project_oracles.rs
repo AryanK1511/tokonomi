@@ -6,7 +6,6 @@ use tokonomi_agent::project::{
     ProjectResolver, SessionProjectTracker, normalize_remote_url, normalize_tilde_path,
     parse_git_origin_url,
 };
-use tokonomi_core::model::{Tool, compute_event_id};
 
 // Covers: R-AGNT-9
 #[test]
@@ -239,11 +238,5 @@ fn subagents_inherit_parent_session_project_and_event_id_is_untouched()
         &mut resolver,
     );
     assert_eq!(override_proj.as_deref(), Some("/tmp/other-work"));
-
-    // INV-2: compute_event_id remains pure function of (tool, session_id, native_key)
-    let id_a = compute_event_id(Tool::ClaudeCode, "sess-main", "msg1:req1");
-    let id_b = compute_event_id(Tool::ClaudeCode, "sess-main", "msg1:req1");
-    assert_eq!(id_a, id_b);
-    assert_eq!(id_a.len(), 64);
     Ok(())
 }

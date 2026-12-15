@@ -98,7 +98,7 @@ mod tests {
         }
     }
 
-    // Covers: R-CLI-1 R-CLI-2 R-PR-3 R-BILL-1 R-BILL-6
+    // Covers: R-CLI-1 R-CLI-2 R-PR-3 R-BILL-1
     #[test]
     fn local_report_distinguishes_unpriced_free_partial_and_subcent_values()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -182,6 +182,4 @@ mod tests {
         assert!(json["breakdowns"][0].get("unpriced_events").is_none());
         Ok(())
     }
-
-    // Covers: R-CLI-1 R-BILL-3 R-PR-4
 }

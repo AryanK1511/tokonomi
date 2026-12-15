@@ -84,19 +84,6 @@
   .point-details { max-width: 80vw; inset-inline: auto 0 !important; }
 }
 
-.initial-scan { margin-bottom: 16px; color: var(--text-secondary); font-size: 13px; }
-.initial-scan > div { display: flex; gap: 4px 16px; align-items: baseline; flex-wrap: wrap; }
-.initial-scan strong { color: var(--text-primary); font-weight: 500; }
-.initial-scan .scan-warning { color: var(--status-warn); }
-.initial-scan b { margin-left: auto; color: var(--accent); font: 500 13px var(--font-mono); }
-.initial-scan progress {
-  display: block; width: 100%; height: 5px; margin-top: 9px; appearance: none;
-  overflow: hidden; border: 0; border-radius: 3px; background: var(--bg-elevated);
-}
-.initial-scan progress::-webkit-progress-bar { background: var(--bg-elevated); }
-.initial-scan progress::-webkit-progress-value { background: var(--accent); }
-.initial-scan progress::-moz-progress-bar { background: var(--accent); }
-
 .metrics .breakdown-toggle {
   display: inline-flex; align-items: center; gap: 3px; margin-left: 10px;
   color: var(--text-secondary); font-weight: 500; min-height: 24px;

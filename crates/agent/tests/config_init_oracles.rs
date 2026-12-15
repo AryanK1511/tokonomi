@@ -16,30 +16,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const ORCA: &str = "Library/Application Support/orca/agy-sessions";
 
-fn write_claude_account(home: &Path, body: &str) -> TestResult {
-    fs::write(home.join(".claude.json"), body)?;
-    Ok(())
-}
-
-fn codex_line(timestamp: &str, plan: &str) -> String {
-    format!(
-        r#"{{"timestamp":"{timestamp}","type":"event_msg","payload":{{"type":"token_count","info":null,"rate_limits":{{"limit_id":"codex","plan_type":"{plan}"}}}}}}"#
-    )
-}
-
-fn write_codex_log(
-    home: &Path,
-    rel: &str,
-    lines: &[String],
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let path = home.join(".codex/sessions").join(rel);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&path, lines.join("\n") + "\n")?;
-    Ok(path)
-}
-
 fn dir_entries(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -245,16 +221,9 @@ fn expected_initial_config(h: &Path) -> serde_json::Value {
 
 // Covers: R-INIT-9
 #[test]
-fn initial_config_writes_absolute_defaults_independent_of_accounts() -> TestResult {
+fn initial_config_writes_absolute_defaults() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
-    write_claude_account(h, r#"{"oauthAccount":{"organizationType":"claude_pro"}}"#)?;
-    write_codex_log(
-        h,
-        "2026/12/10/rollout-a.jsonl",
-        &[codex_line("2026-12-10T10:00:00Z", "plus")],
-    )?;
-
     let raw = expected_initial_config(h);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&initial_config_json(h))?,
@@ -353,44 +322,5 @@ fn deleted_config_mid_run_keeps_last_valid_config_and_is_not_recreated() -> Test
     assert_eq!(loader.reload_if_changed(), ConfigReloadOutcome::Unchanged);
     assert_eq!(loader.active().watcher.debounce_ms, 777);
     assert!(!path.exists());
-    Ok(())
-}
-
-// Covers: R-INIT-21
-#[test]
-fn initializer_ignores_auth_json_and_writes_no_other_account_values() -> TestResult {
-    let home = TempDir::new()?;
-    let h = home.path();
-    write_claude_account(
-        h,
-        r#"{"oauthAccount":{"organizationType":"claude_pro","emailAddress":"leak-me@example.com","accountUuid":"uuid-leak-me","displayName":"Leaky Name","organizationName":"Leak Org"},"userID":"user-leak-me"}"#,
-    )?;
-    fs::create_dir_all(h.join(".codex"))?;
-    fs::write(
-        h.join(".codex/auth.json"),
-        r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-leak-me","tokens":{"id_token":"x.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIn19.y"}}"#,
-    )?;
-
-    let json = initial_config_json(h);
-    for secret in ["leak-me", "Leaky Name", "Leak Org", "sk-"] {
-        assert!(!json.contains(secret), "initial config leaked `{secret}`");
-    }
-
-    let source = include_str!("../src/init.rs");
-    for forbidden in [
-        ".claude.json",
-        "initial_subscriptions",
-        "auth.json",
-        "find-generic-password",
-        "Keychain",
-        "keychain",
-        "curl",
-        "TcpStream",
-    ] {
-        assert!(
-            !source.contains(forbidden),
-            "config initializer must not reference `{forbidden}`"
-        );
-    }
     Ok(())
 }

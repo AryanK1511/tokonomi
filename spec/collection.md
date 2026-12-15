@@ -1,6 +1,6 @@
 # Tokonomi Specification — Collection: Parsers, Local Scan, Pricing & `tokonomi local`
 
-> Scope: turning local tool logs into priced **Usage Events**. Covers the domain model, deterministic event IDs, the Claude Code / Codex / Antigravity parsers, deduplication, exact integer pricing, scan commits and cursors in the **Tokonomi Store**, the scan watcher, and the `tokonomi local` and `tokonomi pricing update` commands.
+> Scope: turning local tool logs into priced **Usage Events**. Covers the domain model, deterministic event IDs, the integration registry and parsers, deduplication, exact integer pricing, and the `tokonomi local` and `tokonomi pricing update` commands.
 >
 > The database layout lives in `spec/store.md`, the config file in `spec/config.md`, and the long-running **Agent** in `spec/agent.md`.
 
@@ -10,21 +10,6 @@
 - **`crates/integrations` (`tokonomi-integrations`)**: explicit registry, manifests, icons, shared readers and source-specific decoding including the original JSONL parsers and read-only Antigravity SQLite and protobuf reader.
 - **`crates/store` (`tokonomi-store`)**: **Usage Event** upserts, atomic cursor/checkpoint commits and query aggregations over the **Tokonomi Store**.
 - `crates/agent` owns scanning, watching, capture and sync. `crates/cli` parses commands, starts processes and renders local reports. `crates/hub` owns HTTP and embedded dashboard assets.
-
-## V1 delivery and acceptance
-
-Each phase has its own testable outcome. Requirements stay in the subsystem that owns the behavior.
-
-| Phase | Outcome | Acceptance check |
-| --- | --- | --- |
-| 1. Usage and pricing | One calculation for the CLI and Hub | Both reports count all matching usage and distinguish model-rate estimates from recorded charges (`R-BILL-1`, `R-BILL-9`). |
-| 2. Storage and crates | Six Rust crates and one SQLite store | Start fresh, reopen through both entry points and build without the Hub (`R-ARCH-1`, `R-DB-1`, `R-DB-2`). |
-| 3. Integrations | One registry for local coding tools | Add a fixture reader and switch providers mid-session (`R-INT-3`, `R-INT-8`). |
-| 4. Collection and sync | Offline capture and multi-machine reporting | Reconnect and retry without duplicate usage or trace copies (`R-SYNC-1`, `R-STOR-26`, `R-STOR-29`). |
-| 5. Sessions and projects | Interval totals, nested sessions and transcript search | Find a child-only match and reconcile a spike across worktrees (`R-DRILL-1` through `R-DRILL-5`). |
-| 6. Dashboard | One time selection across five activity pages | Select a spike, inspect a transcript, then return to the same selection (`R-NAV-1`, `R-NAV-3`, `R-VIEW-9`). |
-
-- `R-ARCH-1` [lint, golden]: The Rust workspace shall contain only `core`, `integrations`, `store`, `agent`, `hub` and `cli` under `crates/`. The CLI build without its `hub` feature shall run local and Agent commands without linking the **Hub** or building web assets.
 
 ## Integration registry
 
@@ -43,7 +28,6 @@ Keep each built-in **Integration** in one folder under `crates/integrations/src/
 - `R-INT-7` [golden, negative, differential]: When importing additional local formats, the scanner shall count only measured usage with stable response identity, keep mutable snapshots idempotent across updates, ignore mirrored totals and exclude content and unsupported trace formats.
 
 - `R-INT-8` [golden, negative]: When a coding **Tool** reports different **Providers** or **Models** within one **Session**, its **Integration** shall preserve each response’s own values and leave a missing provider unknown. OpenCode reads `providerID` or `model.providerID` alongside `modelID` or `model.id`.
-- `R-INT-9` [lint, negative]: The registry shall expose only coding **Tool** integrations. The CLI shall omit and reject `tokonomi account` commands and collection shall neither read provider credentials nor poll account, quota or managed-agent endpoints.
 
 ## Local history
 
@@ -117,7 +101,7 @@ Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-ho
 - `R-AG-2` [golden]: When `1.20["cascade_id"]` differs from non-empty `1.20["root_cascade_id"]`, or the sibling `conversation_summaries.db` records a non-empty `parent_conversation_id` or `nesting_depth > 0`, the Antigravity parser shall mark emitted events with `is_subagent = true` and set `subagent_id` to `cascade_id`.
 - `R-AG-3` [golden]: When resolving an event timestamp for a `gen_metadata` row, the Antigravity parser shall decode the protobuf timestamp from the linked `steps.metadata` row referenced by top-level field `2` step indices (preferring completion timestamp field `8`, then creation timestamp field `1`), falling back to the conversation summary timestamp or file modification timestamp when unavailable.
 - `R-AG-4` [golden, negative]: If an Antigravity `gen_metadata` row contains no token fields or malformed protobuf bytes, then the Antigravity parser shall ignore that row (recording a `ParseWarning` on malformed protobuf) without emitting a `UsageEvent` or failing the scan.
-- `R-AG-5` [golden, proptest]: When scanning an Antigravity conversation SQLite database incrementally, the Antigravity reader shall open the database read-only, query only `gen_metadata` rows with `idx > last_processed_idx` ordered by `idx ASC`, and advance the cursor to the highest processed `idx`.
+- `R-AG-5` [golden]: When scanning an Antigravity conversation SQLite database incrementally, the Antigravity reader shall open the database read-only, query all `gen_metadata` rows on initial scan or rows with `idx > last_processed_idx` thereafter ordered by `idx ASC`, and advance the cursor to the highest processed non-negative `idx`.
 
 ---
 
@@ -140,24 +124,10 @@ Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-ho
 ## Usage totals and reported charges
 
 - `R-BILL-1` [golden, negative]: When calculating **Reported Charges**, the CLI and **Hub** shall sum each matching **Usage Event**’s explicit charge once, including zero, regardless of whether a **Rate Card** exists. If no matching event has a charge, then the amount shall be absent or null. A missing charge shall never be filled from an estimate.
-- `R-BILL-9` [golden, differential]: When reporting usage, the CLI and **Hub** shall count each matching response once under `R-INT-12` and calculate **API-Equivalent Value** at model rates regardless of plan, payment method or reported charge. Unpriced events shall retain their tokens under `R-PR-3`. Reports shall omit subscription attribution, ROI, unknown or unassigned billing counts and estimated API spend.
 
-## Scan Commits & Cursors (`ST`)
+## Scan Cursors (`ST`)
 
-- `R-ST-1` [golden, proptest]: When upserting a `UsageEvent` into the **Tokonomi Store**, the store shall insert new `event_id` rows with `synced_at = NULL`, and on conflict with an existing `event_id` shall update each token bucket to `MAX(existing, incoming)`, update `timestamp` to `MAX(existing, incoming)`, and reset `synced_at = NULL` when the merged event changes, preserving `synced_at` on identical replay.
-- `R-ST-2` [golden, proptest]: When committing a source scan batch, the store shall persist all parsed `UsageEvent` upserts and the updated source cursor (`source_path`, `file_id`, `byte_offset`, `last_row_idx`, opaque checkpoint JSON) in one atomic SQLite transaction so a failure mid-batch commits neither partial events nor an advanced cursor.
 - `R-ST-3` [golden, negative]: If a tracked JSONL file shrinks below its saved `byte_offset` or its file identity changes due to rotation or replacement, then the scanner shall reset that file's cursor to offset `0` with empty checkpoint state and re-parse from byte `0`.
-- `R-ST-4` [golden]: The store shall open the **Tokonomi Store** in WAL mode with `busy_timeout >= 5000` ms and `synchronous = NORMAL` so concurrent readers (`tokonomi local`) and writers (the watcher) operate without returning `SQLITE_BUSY` under contention.
-- `R-ST-5` [golden, proptest]: When listing the **Local Machine**'s **Unsynced Events**, the store shall return only rows with `synced_at IS NULL` ordered by `(timestamp, event_id)` up to the requested limit, and when marking events synced it shall set `synced_at` only on the named rows so the remaining **Unsynced Events** keep their order.
-- `R-ST-6` [golden, proptest]: When querying **Usage Events** for per-event tiered pricing with optional filters (`since`, `until`, `tool`, `model`, `subagent_filter`), the store shall return all matching **Usage Event** records ordered deterministically by `(timestamp, event_id)` without altering stored token counts.
-
----
-
-## Watcher, Debounce & Periodic Rescan (`WT`)
-
-- `R-WT-1` [golden, proptest]: When filesystem change notifications arrive for watched tool log directories, the watcher shall coalesce bursts within a configurable debounce window defaulting to `300 ms` before triggering an incremental scan of the affected sources.
-- `R-WT-2` [golden]: While running, the watcher shall execute a full scan of all configured tool log directories on startup, on a configurable periodic interval defaulting to `5 minutes`, and immediately upon detecting a sleep/wake clock jump where wall-clock elapsed time exceeds monotonic elapsed time by more than `30 seconds`.
-- `R-WT-3` [negative, golden]: If one or more configured tool log directories do not exist when the watcher starts, then the watcher shall continue watching existing directories without exiting and shall begin scanning missing directories once they appear on a subsequent periodic rescan.
 
 ---
 

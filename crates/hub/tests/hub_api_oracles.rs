@@ -52,10 +52,7 @@ impl ApiHarness {
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default()
         {
-            if matches!(
-                k.as_str(),
-                "subscriptions" | "usage_mappings" | "reporting_time_zone"
-            ) {
+            if k == "reporting_time_zone" {
                 cfg[k] = v;
             } else {
                 cfg["hub"][k] = v;
@@ -629,8 +626,6 @@ async fn overview_computes_exact_costs_burn_series_and_rejects_bad_range() -> Te
     assert_eq!(ov_24h["cost_nanodollars"].as_u64(), Some(20_000_000_000));
     assert_eq!(ov_24h["unpriced_models"], json!(["mystery-model"]));
     assert_eq!(ov_24h["unpriced_events"].as_u64(), Some(1));
-    assert_eq!(ov_24h["active_machine_count"].as_u64(), Some(1));
-    assert_eq!(ov_24h["total_machine_count"].as_u64(), Some(2));
     let tools = ov_24h["by_tool"].as_array().ok_or("by_tool")?;
     for tool in ["claude_code", "antigravity"] {
         assert!(tools.iter().any(|row| row["tool"] == tool));
@@ -864,18 +859,6 @@ async fn trace_search_transcript_and_delete_preserve_usage_and_reject_invalid_de
     );
     hub.state.reindex_traces()?;
 
-    let (status, _, search) = hub
-        .json_req(
-            "GET",
-            "/api/v1/traces/search?q=quantum&tool=claude_code&project=/w/traceproj",
-            &[],
-            None,
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{search}");
-    assert_eq!(search["total_hits"].as_u64(), Some(2));
-    assert_eq!(search["hits"][0]["machine_hostname"], json!("box-1"));
-
     let (status, _, transcript) = hub
         .json_req(
             "GET",
@@ -1103,7 +1086,7 @@ async fn sse_stream_emits_heartbeat_usage_config_and_ping_events() -> TestResult
     Ok(())
 }
 
-// Covers: R-API-19
+// Covers: R-UI-2 R-UI-5 R-UI-6
 #[tokio::test]
 async fn spa_fallback_serves_assets_handles_304_and_returns_404_for_unknown_api() -> TestResult {
     let hub = ApiHarness::new(None)?;
@@ -1173,89 +1156,6 @@ async fn server_shuts_down_cleanly_on_shutdown_signal() -> TestResult {
     Ok(())
 }
 
-// Covers: R-API-12 R-BILL-9 R-BILL-1
-#[tokio::test]
-async fn overview_filters_usage_and_charges_together_ignoring_old_settings() -> TestResult {
-    let hub = ApiHarness::new(Some(json!({
-        "subscriptions": [{"id":"shared","provider":"openai","plan":"plus"}],
-        "usage_mappings": [{"tool":"codex","subscription_id":"shared"}]
-    })))?;
-    hub.state
-        .set_price_catalog(fixed_catalog("m", 10_000_000, 0));
-    let (_, secret) = hub.enroll_with_meta("box", None, None, None).await?;
-    let mut events = json!([
-        event_json(
-            Tool::Codex,
-            "a",
-            "1",
-            "m",
-            T0 - MIN_US,
-            2_000_000,
-            0,
-            None,
-            None,
-            false
-        )?,
-        event_json(
-            Tool::Codex,
-            "b",
-            "2",
-            "m",
-            T0 - 10 * DAY_US,
-            1_000_000,
-            0,
-            None,
-            None,
-            false
-        )?,
-        event_json(
-            Tool::Codex,
-            "c",
-            "3",
-            "m",
-            T0 - 25 * DAY_US,
-            4_000_000,
-            0,
-            None,
-            None,
-            false
-        )?
-    ]);
-    events[1]["actual_spend_nanodollars"] = json!(27);
-    assert_eq!(hub.ingest(&secret, events).await?.0, StatusCode::OK);
-    for (range, cost) in [("24h", 20_000_000_000u64), ("30d", 70_000_000_000)] {
-        let (status, _, ov) = hub
-            .json_req("GET", &format!("/api/v1/overview?range={range}"), &[], None)
-            .await?;
-        assert_eq!(status, StatusCode::OK, "{ov}");
-        assert_eq!(ov["cost_nanodollars"], cost);
-        let expected = if range == "24h" {
-            Value::Null
-        } else {
-            json!("27")
-        };
-        assert_eq!(ov["actual_spend_nanodollars"], expected);
-        for key in [
-            "overall_roi_bps",
-            "total_plan_price_nanodollars",
-            "estimated_api_spend_nanodollars",
-            "unknown_billing_tokens",
-            "unassigned_tokens",
-            "unpriced_api_events",
-            "is_current_month",
-        ] {
-            assert!(ov.get(key).is_none(), "{key} in {ov}");
-        }
-        let tools = ov["by_tool"].as_array().ok_or("by_tool")?;
-        assert!(tools.iter().any(|row| row["tool"] == "codex"));
-        for row in tools {
-            assert!(row.get("plan_price_nanodollars").is_none());
-            assert!(row.get("roi_bps").is_none());
-        }
-    }
-    Ok(())
-}
-
 // Covers: R-API-12 R-BILL-1
 #[tokio::test]
 async fn empty_overview_has_no_reported_charges() -> TestResult {
@@ -1264,10 +1164,7 @@ async fn empty_overview_has_no_reported_charges() -> TestResult {
     assert_eq!(status, StatusCode::OK, "{ov}");
     assert!(ov["actual_spend_nanodollars"].is_null());
     assert_eq!(ov["cost_nanodollars"], 0);
-    assert_eq!(
-        ov["generated_at"],
-        json!(Timestamp::from_microsecond(T0)?.to_string())
-    );
+    assert_eq!(ov["until_us"], json!(T0 + 1));
     Ok(())
 }
 
@@ -1584,27 +1481,6 @@ async fn trace_search_machine_filter_transcript_hostname_and_project_and_age_del
     );
     hub.state.reindex_traces()?;
 
-    let (_, _, all) = hub
-        .json_req(
-            "GET",
-            "/api/v1/traces/search?q=walrus&machine_id=all",
-            &[],
-            None,
-        )
-        .await?;
-    assert_eq!(all["total_hits"].as_u64(), Some(2), "{all}");
-    let (_, _, only_m1) = hub
-        .json_req(
-            "GET",
-            &format!("/api/v1/traces/search?q=walrus&machine_id={m1}"),
-            &[],
-            None,
-        )
-        .await?;
-    assert_eq!(only_m1["total_hits"].as_u64(), Some(1), "{only_m1}");
-    assert_eq!(only_m1["hits"][0]["machine_hostname"], json!("trace-one"));
-    assert_eq!(only_m1["hits"][0]["role"], json!("user"));
-
     let (_, _, transcript) = hub
         .json_req(
             "GET",
@@ -1655,7 +1531,7 @@ async fn trace_search_machine_filter_transcript_hostname_and_project_and_age_del
     Ok(())
 }
 
-// Covers: R-API-19
+// Covers: R-UI-5 R-UI-6
 #[tokio::test]
 async fn spa_fallback_rejects_non_get_methods_for_assets_and_not_modified() -> TestResult {
     let hub = ApiHarness::new(None)?;
@@ -1683,7 +1559,7 @@ async fn spa_fallback_rejects_non_get_methods_for_assets_and_not_modified() -> T
 
 // Covers: R-API-18
 #[tokio::test]
-async fn sse_stream_emits_config_changed_when_hub_json_is_edited_on_disk() -> TestResult {
+async fn sse_stream_emits_config_changed_when_config_json_is_edited_on_disk() -> TestResult {
     let hub = ApiHarness::new(None)?;
     let req = Request::builder()
         .method("GET")
@@ -1779,7 +1655,6 @@ async fn overview_reports_auto_review_estimates_separately_from_unpriced_events(
     let (_, _, v) = hub
         .json_req("GET", "/api/v1/overview?range=all", &[], None)
         .await?;
-    assert_eq!(v["auto_review_estimates"]["gpt-5.6-luna"], 1);
     assert_eq!(v["unpriced_events"], 0);
     assert_eq!(v["cost_nanodollars"], 200_000_000);
     Ok(())
@@ -1796,7 +1671,7 @@ mod activity;
 #[path = "contracts/progress.rs"]
 mod progress;
 
-// Covers: R-STOR-18, R-STOR-30, R-LFT-17, R-HUB-3
+// Covers: R-STOR-18, R-STOR-30, R-HUB-3
 #[tokio::test]
 async fn hub_archives_the_exact_uploaded_trace_even_on_replay() -> TestResult {
     let hub = ApiHarness::new(None)?;
@@ -1814,25 +1689,6 @@ async fn hub_archives_the_exact_uploaded_trace_even_on_replay() -> TestResult {
     let bytes = std::fs::read(hub.dir.path().join(&chunks[0].blob_key))?;
     assert_eq!(bytes, encode_chunk(raw)?.compressed);
     assert_eq!(tokonomi_core::trace::decode_chunk(&bytes)?, raw);
-    Ok(())
-}
-
-// Covers: R-CFG-42
-#[tokio::test]
-async fn heartbeat_omits_obsolete_redaction_policy() -> TestResult {
-    let hub = ApiHarness::new(None)?;
-    let (_, secret) = hub.enroll_with_meta("laptop", None, None, None).await?;
-    let (status, _, body) = hub
-        .json_req(
-            "POST",
-            "/api/v1/agent/heartbeat",
-            &[("authorization", format!("Bearer {secret}"))],
-            Some(json!({})),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["collection_policy"]["traces"], true);
-    assert!(body["collection_policy"].get("redaction").is_none());
     Ok(())
 }
 

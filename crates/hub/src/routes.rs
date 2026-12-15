@@ -1,6 +1,6 @@
-use axum::extract::{DefaultBodyLimit, State};
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
 use tokonomi_core::trace::MAX_LINE_BYTES;
 
 use crate::config::{get_config_route, put_config_route};
@@ -26,10 +26,6 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/integrations/{id}",
             get(api::integration_route).put(api::update_integration_route),
         )
-        .route(
-            "/api/v1/initial-scan",
-            get(|State(state): State<HubState>| async move { Json(state.initial_scan.snapshot()) }),
-        )
         .route("/api/v1/overview", get(api::overview_route))
         .route("/api/v1/attribution", get(api::attribution_route))
         .route("/api/v1/sessions", get(api::sessions_route))
@@ -37,7 +33,6 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/sessions/{machine_id}/{session_id}",
             get(api::session_detail_route),
         )
-        .route("/api/v1/traces/search", get(api::trace_search_route))
         .route(
             "/api/v1/traces/sessions/{machine_id}/{session_id}",
             get(api::trace_session_route),

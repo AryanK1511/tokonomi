@@ -61,14 +61,8 @@ impl Scanner<'_> {
         }
         let mut batch = match registry.read(tool, path, saved.as_ref()) {
             Ok(Some(batch)) => batch,
-            Ok(None) => {
-                self.collector.checked(Some(0));
-                return Ok(Some(ScanStats::default()));
-            }
-            Err(_) => {
-                self.collector.checked(None);
-                return Ok(None);
-            }
+            Ok(None) => return Ok(Some(ScanStats::default())),
+            Err(_) => return Ok(None),
         };
         if !self.collector.unresolved.is_empty()
             && batch.events.iter().any(|e| {
@@ -77,7 +71,6 @@ impl Scanner<'_> {
                     .contains(&(tool, e.session_id.clone()))
             })
         {
-            self.collector.checked(None);
             return Ok(None);
         }
         if registry.manifest(tool).is_some() && !batch.warnings.is_empty() {
@@ -124,22 +117,18 @@ impl Scanner<'_> {
         changed: bool,
     ) -> Result<(), StoreError> {
         if !(self.allowed)(tool, path) {
-            self.collector.checked(None);
             return Ok(());
         }
         (self.hook)(ScannedFile {
             collector: self.collector,
             events: &mut batch.events,
         });
-        let inserted = if changed {
+        if changed {
             self.store
                 .commit_local_scan_batch_if(&batch.cursor, &batch.events, || {
                     (self.allowed)(tool, path)
-                })?
-        } else {
-            0
-        };
-        self.collector.checked(Some(inserted));
+                })?;
+        }
         Ok(())
     }
 }
@@ -297,14 +286,6 @@ pub fn scan_sources_with(
     scan_events(store, sources, None, hook)
 }
 
-pub fn scan_paths(
-    store: &mut TokonomiStore,
-    sources: &SourcesConfig,
-    changed_paths: &[PathBuf],
-) -> Result<ScanStats, StoreError> {
-    scan_paths_with(store, sources, changed_paths, &mut |_| {})
-}
-
 pub fn scan_paths_with(
     store: &mut TokonomiStore,
     sources: &SourcesConfig,
@@ -362,9 +343,6 @@ impl ScanPlan {
     ) -> Result<ScanStats, StoreError> {
         let partial = self.partial;
         let mut failed = std::mem::take(&mut self.failed);
-        if let Some(scan) = &collector.initial_scan {
-            scan.discovered(self.files.len());
-        }
         collector.prepare_projects(store, &self.files, allowed, true)?;
         collector.unresolved.clear();
         let mut sc = Scanner {
@@ -415,7 +393,6 @@ impl ScanPlan {
                     totals.files_scanned += 1;
                     visited.insert(tool);
                     if !live {
-                        sc.collector.checked(Some(inserted));
                         finished(tool);
                     }
                     continue;
@@ -429,7 +406,6 @@ impl ScanPlan {
             }
             if blocked.contains(&path) || !allowed(tool, &path) {
                 if !live {
-                    sc.collector.checked(None);
                     finished(tool);
                 }
                 continue;

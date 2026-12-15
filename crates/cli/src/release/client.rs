@@ -225,8 +225,8 @@ fn owner(exe: &Path, home: &Path) -> Owner {
         .map(PathBuf::from)
         .unwrap_or_default();
     if platform()
-        .and_then(|p| super::installer_target(&[], p, home, &local))
-        .is_ok_and(|(dest, _)| dest == exe)
+        .and_then(|p| super::installer_bin(p, home, &local))
+        .is_ok_and(|dest| dest == exe)
         && exe.with_file_name(".tokonomi-installed").is_file()
     {
         return Owner::Installer;

@@ -56,7 +56,6 @@ pub struct Collector {
     resolver: ProjectResolver,
     pub(super) live: bool,
     pub(super) unresolved: BTreeSet<(Tool, String)>,
-    pub(super) initial_scan: Option<tokonomi_core::scan::InitialScan>,
     initial_machine: Option<String>,
     observed: Option<BTreeSet<(Tool, PathBuf)>>,
     trackers: BTreeMap<Tool, SessionProjectTracker>,
@@ -118,18 +117,6 @@ impl Collector {
             self.initial_machine = None;
         }
         Ok(())
-    }
-
-    pub(super) fn checked(&self, inserted: Option<u64>) {
-        if !self.live
-            && let Some(scan) = &self.initial_scan
-        {
-            scan.checked(inserted);
-        }
-    }
-
-    pub fn report_initial_scan(&mut self, scan: tokonomi_core::scan::InitialScan) {
-        self.initial_scan = Some(scan);
     }
 
     pub fn scan_and_capture(
@@ -237,18 +224,14 @@ impl ScanPlan {
         allowed: &dyn Fn(Tool, &Path) -> bool,
         finished: &mut dyn FnMut(Tool),
     ) -> Result<ScanStats, StoreError> {
-        let result = self.scan(
+        self.scan(
             collector,
             store,
             sources,
             &mut |file| file.collector.attribute_batch(file.events),
             allowed,
             finished,
-        );
-        if let Some(scan) = collector.initial_scan.take() {
-            scan.finish(result.is_ok());
-        }
-        result
+        )
     }
 
     pub fn tools(&self) -> impl Iterator<Item = Tool> + '_ {
@@ -383,38 +366,6 @@ fn capture_trace(
 mod tests {
     use super::*;
     use std::fs;
-
-    #[test]
-    fn initial_progress_counts_committed_events_once_including_deferred_files()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use tokonomi_core::scan::{InitialScan, ScanStatus};
-        let dir = tempfile::tempdir()?;
-        let sources = SourcesConfig::from([(Tool::Codex, vec![dir.path().to_owned()])]);
-        let blobs = tokonomi_core::blob::LocalFsBlobStore::new(dir.path());
-        let mut policy = tokonomi_integrations::config::default_capture();
-        policy.traces = false;
-        let mut store = TokonomiStore::open_in_memory()?;
-        let child =
-            r#"{"type":"session_meta","payload":{"id":"child","parent_thread_id":"parent"}}"#;
-        let usage = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3}}}}"#;
-        for name in ["a.jsonl", "b.jsonl"] {
-            fs::write(dir.path().join(name), format!("{child}\n{usage}\n"))?;
-        }
-        for expected in [1, 0] {
-            let scan = InitialScan::default();
-            assert!(scan.snapshot().is_none());
-            scan.start();
-            let mut collector = Collector::new(&store)?;
-            collector.report_initial_scan(scan.clone());
-            collector.scan_and_capture(&mut store, &sources, None, &blobs, &policy)?;
-            let state = scan.snapshot().ok_or("missing progress")?;
-            assert_eq!(state.status, ScanStatus::Complete);
-            assert_eq!((state.checked_files, state.total_files), (2, 2));
-            assert_eq!(state.imported_events, expected);
-            assert_eq!(state.skipped_files, 0);
-        }
-        Ok(())
-    }
 
     #[test]
     fn missing_checkouts_use_rollout_origins_and_git_registrations_without_a_manager()

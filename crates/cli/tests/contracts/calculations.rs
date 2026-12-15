@@ -38,7 +38,7 @@ fn report(root: &Path, fetcher: &MockFetcher, when: Timestamp) -> ResultTest<Val
     )?)?)
 }
 
-// Covers: R-CL-1 R-INT-12 R-INT-13 R-INT-14 R-BILL-1 R-BILL-9
+// Covers: R-CL-1 R-INT-12 R-INT-13 R-INT-14 R-BILL-1
 #[test]
 fn a_fork_counts_inherited_message_request_pairs_only_once_but_keeps_new_work() -> ResultTest {
     let dir = TempDir::new()?;

@@ -57,7 +57,7 @@ A **Usage Event** belonging to the **Local Machine** in the **Tokonomi Store** t
 _Avoid_: Unsent event, pending event
 
 **Unsynced Chunk**:
-A **Trace Chunk** belonging to the **Local Machine** in the **Tokonomi Store** (`synced_at IS NULL`) that a configured remote **Hub** has not yet received.
+A **Trace Chunk** belonging to the **Local Machine** in the **Tokonomi Store** (`synced_at_us IS NULL`) that a configured remote **Hub** has not yet received.
 _Avoid_: Pending blob, unsent chunk
 
 **Session**:

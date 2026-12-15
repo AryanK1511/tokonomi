@@ -13,5 +13,4 @@ pub mod pricing;
 pub mod progress;
 pub mod protobuf;
 pub mod redact;
-pub mod scan;
 pub mod trace;

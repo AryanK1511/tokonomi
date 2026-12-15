@@ -41,8 +41,6 @@ CREATE TABLE usage_events (
     synced_at BIGINT,
     provider TEXT,
     response_hash TEXT,
-    billing_method TEXT CHECK (billing_method IN ('api', 'subscription')),
-    plan TEXT,
     -- SQLite INTEGER is signed. Decimal text preserves every u64, including explicit zero.
     actual_spend_nanodollars TEXT,
     billing_observed_us TEXT,

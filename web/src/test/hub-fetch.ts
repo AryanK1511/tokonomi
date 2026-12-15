@@ -55,7 +55,6 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
       return json(body, status);
     },
   ],
-  ["GET", /^\/api\/v1\/initial-scan$/, () => json(f.getInitialScan())],
   [
     "GET",
     /^\/api\/v1\/overview$/,
@@ -85,17 +84,6 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
     "GET",
     /^\/api\/v1\/sessions\/([^/]+)\/([^/]+)$/,
     (m, q) => orNotFound(f.getSessionDetail(m[1], m[2], opt(q, "tool"))),
-  ],
-  [
-    "GET",
-    /^\/api\/v1\/traces\/search$/,
-    (_, q) =>
-      json(
-        f.searchTraces(q.get("q") ?? "", {
-          tool: opt(q, "tool"),
-          machine_id: opt(q, "machine_id"),
-        }),
-      ),
   ],
   [
     "GET",

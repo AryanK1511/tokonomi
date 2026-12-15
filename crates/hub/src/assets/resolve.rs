@@ -3,15 +3,6 @@ use std::fmt::Write as _;
 use super::asset::{AssetLookup, AssetSource, RawAsset, ResolvedAsset};
 use super::embedded::placeholder_raw;
 
-pub const CANONICAL_SPA_ROUTES: &[&str] = &[
-    "/",
-    "/analytics",
-    "/sessions",
-    "/projects",
-    "/machines",
-    "/settings",
-];
-
 pub const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 pub const CACHE_CONTROL_NO_CACHE: &str = "no-cache";
 pub const CACHE_CONTROL_NO_STORE: &str = "no-store";

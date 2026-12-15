@@ -51,11 +51,6 @@ fn fresh_schema_and_identity_are_installed_once() -> Result<(), Box<dyn std::err
     assert_eq!(HubStore::open(&db)?.local_machine_id()?, original);
     assert_eq!(TokonomiStore::open(&db)?.local_machine_id()?, original);
     assert_eq!(migrations, inspect()?);
-    let conn = rusqlite::Connection::open(db)?;
-    let legacy: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE name IN ('account_connections','account_observations')",
-        [], |r| r.get(0))?;
-    assert_eq!(legacy, 0);
     Ok(())
 }
 

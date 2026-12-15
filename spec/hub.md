@@ -8,7 +8,6 @@
 
 - `crates/hub` serves the API, embedded dashboard, SSE and audit log. It runs the trace indexer and refreshes the **Price Catalog**. It opens the **Tokonomi Store** through `crates/store`.
 - `crates/agent` handles enrollment, credentials, upload and local collection. `crates/cli` starts the requested services and coordinates shutdown.
-- **`crates/core` (`tokonomi-core`)**: credential filtering for diagnostics.
 - **`web/`**: React SPA consuming the exact Hub JSON and SSE contracts in this spec and `spec/config.md`.
 
 ## Formats
@@ -19,7 +18,7 @@
 
 ## Route Split
 
-Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose exactly that prefix. The web UI and admin routes (`POST /api/v1/join-tokens`, `DELETE /api/v1/machines/:id`) have no built-in login and must stay behind Tailscale or the proxy.
+Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose exactly that prefix. The web UI and admin routes (`POST /api/v1/join-tokens`, `DELETE /api/v1/machines/{id}`, `PUT /api/v1/config`, `PUT /api/v1/integrations/{id}`, `DELETE /api/v1/traces`) have no built-in login and must stay behind Tailscale or the proxy.
 
 ---
 
@@ -43,12 +42,11 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 
 - `R-AUTH-10` [golden, negative]: If a request to `/api/v1/agent/ingest`, `/api/v1/agent/traces/chunks`, or `/api/v1/agent/heartbeat` omits `Authorization: Bearer <Machine Secret>`, presents a **Machine Secret** whose SHA-256 digest matches no **Machine**, or matches a **Machine** with non-null `revoked_at_us`, then the **Hub** shall respond `401` without processing the request body.
 - `R-AUTH-11` [golden]: When a request to `/api/v1/agent/heartbeat` presents the **Machine Secret** of a non-revoked **Machine**, the **Hub** shall respond `200` with a JSON body containing `collection_policy` for that **Machine**.
-- `R-AUTH-12` [lint]: The **Hub** shall compare **Machine Secret** digests with a constant-time equality function after the digest lookup.
 - `R-AUTH-13` [golden, negative]: The **Hub** shall serve **Join Token** creation and **Machine** revocation only outside the `/api/v1/agent/` prefix, and shall respond `401` to every `/api/v1/agent/` route that receives no **Join Token** or **Machine Secret**.
 
 ## Revocation (`AUTH`)
 
-- `R-AUTH-14` [golden]: When a **Machine** is revoked via `DELETE /api/v1/machines/:id` or `tokonomi hub machine revoke <id>`, the **Hub** shall set `revoked_at_us` to the current time (keeping the original time if it is already set), keep the **Machine** row and all rows referencing it, and respond `204`.
+- `R-AUTH-14` [golden]: When a **Machine** is revoked via `DELETE /api/v1/machines/{id}` or `tokonomi hub machine revoke <id>`, the **Hub** shall set `revoked_at_us` to the current time (keeping the original time if it is already set), keep the **Machine** row and all rows referencing it, and respond `204`.
 - `R-AUTH-15` [negative]: If a revocation names a `machine_id` that matches no **Machine**, then the **Hub** shall respond `404` and leave `TokonomiStore` unchanged.
 
 ## Audit Log (`AUTH`)
@@ -66,10 +64,6 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 - `R-AUTH-23` [golden]: When the **Agent** sends an ingest, trace chunk, or heartbeat request, the **Agent** shall send `Authorization: Bearer <machine_secret>` from the loaded credentials.
 - `R-AUTH-24` [golden]: When the **Hub** responds `401` to a **Machine Secret** request, the **Agent** shall issue no further Hub requests for the rest of the process and shall return an error instructing the user to re-run `tokonomi agent enroll`.
 
-## Diagnostic credential protection (`AUTH`)
-
-- `R-AUTH-25` [golden, proptest]: When filtering diagnostic text, the credential filter shall replace every `tkj_` or `tks_` prefix followed by one or more base64url characters with `[REDACTED]` and leave all other text unchanged. This filter shall never transform **Trace** content.
-
 ## Trace Chunk Route (`HUB`)
 
 - `R-HUB-1` [golden, negative]: If an authenticated `/api/v1/agent/traces/chunks` request names a Tool absent from the **Machine**'s **Collection Policy** `tools`, then the **Hub** shall respond `200` with the current `collection_policy` and store no blob and no `trace_chunks` row.
@@ -78,7 +72,6 @@ Agent-facing routes live under `/api/v1/agent/` so a reverse proxy can expose ex
 
 ## Trace Indexer & Live Updates (`HUB`, `LFT`)
 
-- `R-HUB-4` [golden]: While `tokonomi hub serve` is running, the **Hub** shall call `TokonomiStore::index_pending` on a background thread every `5` seconds independently of usage ingestion and **Trace** capture, so a stored **Trace Chunk** becomes searchable without a request.
 - `R-LFT-21` [golden]: While `tokonomi hub serve` is running, the **Hub** shall run `index_pending` on startup and every `5` seconds across both **Local Machine** and remote **Machine** `trace_chunks`, and shall check SQLite `PRAGMA data_version` on the same loop, broadcasting an SSE `usage_updated` event whenever another SQLite connection or external process commits new data.
 
 ## Machine telemetry and store queries (`API`)
@@ -114,7 +107,6 @@ The catalog returns `integrations`, each with display metadata, capabilities and
 ## Usage and charges
 
 - `R-ACCT-1` [golden, negative]: When reporting usage, the **Hub** shall distinguish **Tool**, **Provider** and **Model** per event and preserve unknowns without deriving a provider from a model name.
-- `R-ACCT-6` [negative]: The **Hub** shall return `404` for `GET /api/v1/billing` and omit plan detection, subscription information and billing methods from integration and session responses.
 
 ## Shared activity filters
 
@@ -127,11 +119,11 @@ The catalog returns `integrations`, each with display metadata, capabilities and
 ## Hub pricing, overview and attribution API (`API`)
 
 - `R-API-11` [golden, lint]: The **Hub** shall initialize its active **Price Catalog** from the **Cached Catalog** or an empty catalog when unavailable, allow replacing it at runtime without restarting, and compute all API-equivalent costs, **Reported Charges**, and percentage shares across HTTP endpoints strictly in integer `u64`/`u128` arithmetic without floating-point operations.
-- `R-API-12` [golden, negative]: When serving `GET /api/v1/overview`, the **Hub** shall return filtered tokens, **API-Equivalent Value** (`cost_nanodollars`), **Reported Charges** (`actual_spend_nanodollars`) under `R-BILL-1`, unpriced counts and models, auto-review estimates, per-tool and machine summaries and a time series with token and value totals per bucket. The same range and filters shall apply to every total under `R-BILL-9`.
+- `R-API-12` [golden, negative]: When serving `GET /api/v1/overview`, the **Hub** shall return filtered tokens, **API-Equivalent Value** (`cost_nanodollars`), **Reported Charges** (`actual_spend_nanodollars`) under `R-BILL-1`, unpriced counts and models, per-tool summaries and a time series with token and value totals per bucket. The same range and filters shall apply to every total.
 - `R-API-13` [golden, negative]: When serving `GET /api/v1/attribution`, the **Hub** shall group matching usage by `project` (default), `machine`, `tool`, `model`, `provider`, `subagent` or `day` and return tokens, integer API-equivalent cost, shares in basis points and per-tool contributions. Unknown values remain in the totals. Unknown groupings or query parameters return `400`.
 - `R-API-22` [golden, negative, differential]: When multiple copies share a **Response Identity**, the **Hub** shall credit the original **Machine** and **Session** where recorded origin proves them, otherwise the first copy accepted by the **Hub**. For existing ties with no receipt order it shall use ascending machine ID, session ID and event ID. New origin evidence shall move credit without duplicating it. **Machine** filters shall never transfer credit to another copy.
 - `R-API-24` [golden, differential]: When summarizing activity, the **Hub** shall apply `R-API-22` before filtering and grouping, preserve the **Reported Charges** evidence under `R-STOR-38` once and reconcile tokens, charges and **API-Equivalent Value** across Overview, charts, attribution, **Projects**, **Machines** and contributing **Sessions**. Each copy’s session history shall remain accessible and identify where its usage was counted.
-- `R-API-25` [golden, negative]: When serving Overview, the **Hub** shall expose filtered tokens and known value by bucket, missing prices and counts, unresolved repairs, and the applied **Rate Cards** by **Model**, source, tier and observation time. The response shall distinguish the last catalog check from the applied price date, identify estimates and reconcile component values to the rounded total.
+- `R-API-25` [golden, negative]: When serving Overview, the **Hub** shall expose filtered tokens and known value by bucket, missing prices and counts, and the applied **Rate Cards** by **Model**, source, tier and observation time. The response shall distinguish the last catalog check from the applied price date, identify estimates and reconcile component values to the rounded total.
 - `R-DRILL-1` [golden, differential]: When grouping or filtering **Projects**, the **Hub** shall use the normalized Git origin across worktrees and **Machines**, otherwise a path scoped to its **Machine**, otherwise an Unattributed group. Equal display names shall not combine distinct keys.
 
 ## Sessions, Traces & Machines API (`API`)
@@ -143,7 +135,7 @@ The catalog returns `integrations`, each with display metadata, capabilities and
 - `R-DRILL-5` [golden, negative]: When returning transcript matches, the **Hub** shall include the matching **Session**, snippet and a locator resolving to its exact turn within that session. It shall limit results to the selected scope and label truncated matches. Multiple hits shall not multiply usage. A search with no hits returns an empty list.
 
 For example, a parent uses 100 tokens before the selected hour. During the hour its child uses 60 tokens and an unrelated session uses 40. The point is 100 tokens, with rows of 60 and 40 in that order. Expanding the first row shows the 60-token child. The 100 earlier tokens appear only in the full session history.
-- `R-API-15` [golden, negative]: When `GET /api/v1/traces/search` is requested with `q` and optional `tool`, `machine_id`, `project`, `session_id`, `since_us`, and `until_us` filters, the **Hub** shall respond `200` with ranked FTS5 hits; when `GET /api/v1/traces/sessions/{machine_id}/{session_id}` is requested, the **Hub** shall respond `200` with ordered transcript turns, or `404` if no `trace_chunks` exist for that **Session**.
+- `R-API-15` [golden, negative]: When `GET /api/v1/traces/sessions/{machine_id}/{session_id}` is requested, the **Hub** shall respond `200` with ordered transcript turns, or `404` if no `trace_chunks` exist for that **Session**.
 - `R-API-16` [golden, negative]: When `DELETE /api/v1/traces` receives a valid deletion target (`machine_id`, `project`, `(machine_id, session_id)` with optional `tool`, or `older_than_days >= 1`), the **Hub** shall delete only the matching `trace_chunks`, blobs, and FTS5 entries, preserve all `usage_events` and **Sessions** rows, and respond `200` with `deleted_chunks`, `deleted_sessions`, and `usage_events_preserved = true`; if the request specifies no target, an incompatible combination of targets, `session_id` without `machine_id`, or `older_than_days = 0`, then the **Hub** shall respond `400` and delete nothing.
 - `R-API-17` [golden]: When `GET /api/v1/machines` is requested, the **Hub** shall respond `200` with every **Machine** carrying status `"revoked"` when `revoked_at_us` is set, `"online"` when not revoked and `last_seen_at_us` is within `10 minutes` (`600_000_000` microseconds) of the current clock, and `"offline"` otherwise, together with telemetry, last contact, active tools, unresolved usage repairs by **Tool**, and the credited event count, tokens and API-equivalent value for the selected activity window. Current enrollment and online status remain independent of historical filters.
 
@@ -159,7 +151,6 @@ For example, a parent uses 100 tokens before the selected hour. During the hour 
 ## SSE Stream, Embedded SPA Fallback & Graceful Shutdown (`API`)
 
 - `R-API-18` [golden]: While a client is connected to `GET /api/v1/stream`, the **Hub** shall stream `text/event-stream` Server-Sent Events emitting `usage_updated` when ingest stores events and with `event_count = 0` for the **Local Machine** when active **Rate Cards** change, `machine_heartbeat` when a **Machine** heartbeats, `config_changed` when `PUT /api/v1/config` or a background **Tokonomi Config** reload activates a new **Revision**, and periodic `ping` events.
-- `R-API-19` [golden, negative]: When a request does not match an API route, the **Hub** shall resolve it through the embedded asset resolver in `crates/hub`, returning `200` with `Content-Type`, `Cache-Control`, `ETag`, and asset bytes on `Found`, `304 Not Modified` with `ETag` and `Cache-Control` on `NotModified`, and `404 Not Found` on `NotFound`, and if a request targets any unknown `/api` or `/api/*` path, then the **Hub** shall respond `404` without serving HTML.
 - `R-API-20` [golden]: When `tokonomi_hub::serve` receives a shutdown signal (`SIGINT` or Unix `SIGTERM`), the **Hub** shall stop accepting new connections, finish in-flight requests, and return `Ok(())`.
 - `R-API-21` [golden, negative]: While `tokonomi hub serve` is running, the **Hub** shall refresh missing or stale sources in the background at startup and when each source reaches 24 hours since its last successful check, publish the merged **Cached Catalog** without restart, and stop refreshing on shutdown. If a source fails, the **Hub** shall retain its last valid rates and retry that source after one minute, doubling the delay up to one hour until success resets the delay.
 
@@ -168,7 +159,6 @@ For example, a parent uses 100 tokens before the selected hour. During the hour 
 - `R-HUB-5` [golden]: When invoked as `tokonomi hub machine list`, the CLI shall print one line per **Machine**, including the **Local Machine**, in creation order with its ID, hostname, and `active` or `revoked`, tab-separated.
 - `R-HUB-6` [golden]: When invoked as `tokonomi hub traces reindex`, the CLI shall run `TokonomiStore::reindex` against the configured database and report the indexed and skipped chunk counts and each warning.
 - `R-HUB-7` [golden, negative]: When invoked as `tokonomi hub traces delete` with exactly one of `--machine <id>`, `--project <project>`, or `--session <machine_id> <tool> <session_id>`, the CLI shall run `TokonomiStore::delete_traces` for that target and report the number of chunks deleted, and if no valid target is given, then the CLI shall return a usage error and delete nothing.
-- `R-HUB-8` [golden, negative]: When invoked as `tokonomi dashboard`, the CLI shall reject it as an unknown subcommand with a non-zero exit status, and `tokonomi --help` shall omit `dashboard`.
 - `R-HUB-9` [golden]: While `tokonomi hub serve` is running without `--no-scan` and where `hub.local_collection` is `true` (or omitted), the **Hub** process shall start local collection after binding its HTTP listener, watching configured `sources` against the active `--db` path and sibling **Trace Archive** under the host **Capture Policy** (reloading valid **Tokonomi Config** changes live under `R-LFT-7`), running concurrent usage ingestion and **Trace** capture in the same **Hub** process under `R-PASS-1` through `R-PASS-4`, pruning local trace retention (`R-LFT-19`), and updating **Local Machine** telemetry (`R-LFT-3`), without reading `credentials.json` or sending outbound requests to any remote **Hub**.
 - `R-HUB-10` [golden]: Where `--no-scan` is passed to `tokonomi hub serve` or `hub.local_collection` is `false` in **Tokonomi Config** at startup, the **Hub** process shall serve HTTP without starting local collection, without scanning local sources, and without updating **Local Machine** `last_seen_at_us`.
 - `R-HUB-11` [golden, negative]: If the **Hub** fails to bind its HTTP listener on startup, then `tokonomi hub serve` shall return an error without starting local collection; while running with local collection active, when `SIGINT` or `SIGTERM` arrives, the **Hub** process shall stop both the HTTP server and local collection and return `Ok(())`.

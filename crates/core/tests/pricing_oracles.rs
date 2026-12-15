@@ -103,13 +103,20 @@ fn naive_event_picodollars(tokens: &TokenCounts, card: &RateCard) -> u128 {
 #[test]
 fn pricing_source_contains_zero_floating_point_types_and_computes_exact_nanodollars()
 -> Result<(), Box<dyn std::error::Error>> {
-    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let pricing_src = std::fs::read_to_string(src_dir.join("pricing.rs"))?;
-    for forbidden in ["f32", "f64", "as f32", "as f64"] {
-        assert!(
-            !pricing_src.contains(forbidden),
-            "pricing.rs must not use floating-point token `{forbidden}`"
-        );
+    let pricing_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pricing");
+    for entry in std::fs::read_dir(&pricing_dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let src = std::fs::read_to_string(&path)?;
+            let prod = src.split("#[cfg(test)]").next().unwrap_or("");
+            for forbidden in ["f32", "f64", "as f32", "as f64"] {
+                assert!(
+                    !prod.contains(forbidden),
+                    "{} must not use floating-point token `{forbidden}`",
+                    path.display()
+                );
+            }
+        }
     }
 
     let rates = ModelRates {

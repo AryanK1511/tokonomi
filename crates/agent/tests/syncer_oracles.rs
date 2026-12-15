@@ -213,7 +213,7 @@ proptest! {
     }
 }
 
-// Covers: R-AGNT-17
+// Covers: R-AUTH-24
 #[test]
 fn revoked_machine_stops_all_requests_and_keeps_events() -> Result<(), Box<dyn std::error::Error>> {
     let mut store = store_with(&[event(Tool::ClaudeCode, 1)])?;
@@ -235,29 +235,6 @@ fn revoked_machine_stops_all_requests_and_keeps_events() -> Result<(), Box<dyn s
     assert_eq!(store.list_local_unsynced_events(10)?.len(), 1);
     add(&mut store, &event(Tool::ClaudeCode, 2))?;
     assert_eq!(store.list_local_unsynced_events(10)?.len(), 2);
-    Ok(())
-}
-
-// Covers: R-CFG-42, R-CFG-30
-#[test]
-fn legacy_hub_redaction_policy_cannot_authorize_ingest() -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = store_with(&[event(Tool::ClaudeCode, 1)])?;
-    let recorder = Recorder::new(vec![Ok((
-        200,
-        r#"{"collection_policy":{"tools":["claude_code"],"traces":true,"redaction":{"enabled":false}}}"#,
-    ))]);
-    let mut hub = client(&recorder)?;
-    let outcome = drain(
-        &mut EventSyncer::new(),
-        &mut store,
-        &mut hub,
-        Instant::now(),
-        Timestamp::UNIX_EPOCH,
-    )?;
-    assert!(matches!(outcome, SyncOutcome::RetryScheduled { .. }));
-    assert!(hub.policy().is_none());
-    assert_eq!(recorder.requests().len(), 1);
-    assert_eq!(store.list_local_unsynced_events(2)?.len(), 1);
     Ok(())
 }
 

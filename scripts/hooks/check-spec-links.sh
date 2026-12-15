@@ -22,13 +22,11 @@ COVERS_LINE_RE = re.compile(r"//\s*Covers:(?P<rest>.*)$")
 ID_RE = re.compile(r"\b(R-[A-Z]+-[0-9]+|INV-[0-9]+)\b")
 
 spec_files = []
-if Path("SPEC.md").is_file():
-    spec_files.append(Path("SPEC.md"))
 if Path("spec").is_dir():
     spec_files.extend(sorted(Path("spec").glob("**/*.md")))
 
 if not spec_files:
-    print("check-spec-links: no SPEC.md or spec/*.md found yet; skipping.")
+    print("check-spec-links: no spec/*.md found yet; skipping.")
     sys.exit(0)
 
 spec_ids = {}

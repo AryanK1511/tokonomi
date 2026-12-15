@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use jiff::Timestamp;
 use proptest::prelude::*;
 use tempfile::TempDir;
-use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, sha256_hex};
+use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id};
 use tokonomi_core::trace::{blob_key, compute_source_hash, encode_chunk};
 use tokonomi_store::hub::{
     BlobError, ChunkBlobStore, ChunkUpload, HubStore, NewMachine, PutChunkOutcome, SearchFilter,
@@ -523,9 +523,6 @@ fn read_session_transcript_orders_turns_and_skips_corrupt_or_missing_blobs() -> 
     assert_eq!(transcript.turns[3].kind, TranscriptTurnKind::Reply);
     assert_eq!(transcript.turns[3].content, "All done");
     assert_eq!(transcript.turns[3].turn_index, 3);
-
-    // Ensure sha256_hex helper works cleanly for sanity
-    assert_eq!(sha256_hex(b"").len(), 64);
     Ok(())
 }
 

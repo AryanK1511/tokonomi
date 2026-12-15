@@ -19,7 +19,7 @@ function distance(left: string, right: string) {
 
 // A pair of custom palettes may supply identical colors, or match the panel itself.
 // Use a contrasting secondary color in the series while keeping the original badge.
-export function chartColor(color: string, dark: boolean, used: string[]) {
+function chartColor(color: string, dark: boolean, used: string[]) {
   const background = dark ? "#141414" : "#FFFCF6";
   const score = (c: string) =>
     Math.min(distance(c, background) * 0.6, ...used.map((u) => distance(c, u)));

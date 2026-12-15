@@ -6,20 +6,7 @@ async fn report(hub: &ApiHarness) -> Result<Value, Box<dyn Error>> {
     Ok(data)
 }
 
-// Covers: R-ACCT-6
-#[tokio::test]
-async fn billing_endpoint_is_retired() -> TestResult {
-    let hub = ApiHarness::new(None)?;
-    for uri in ["/api/v1/billing", "/api/v1/billing?month=2026-11"] {
-        assert_eq!(
-            hub.req("GET", uri, &[], None).await?.0,
-            StatusCode::NOT_FOUND
-        );
-    }
-    Ok(())
-}
-
-// Covers: R-ACCT-1 R-BILL-1 R-BILL-9 R-PR-3 R-API-12
+// Covers: R-ACCT-1 R-BILL-1 R-PR-3 R-API-12
 #[tokio::test]
 async fn all_machines_count_even_without_prices_or_charges() -> TestResult {
     let hub = ApiHarness::new(None)?;
@@ -96,13 +83,10 @@ async fn provider_groups_keep_unknowns_even_when_the_model_is_identical() -> Tes
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert!(detail.to_string().contains("demo"));
-    for key in ["billing_method", "plan", "subscription_id"] {
-        assert!(!detail.to_string().contains(&format!("\"{key}\":")));
-    }
     Ok(())
 }
 
-// Covers: R-BILL-1 R-BILL-9 R-STOR-38
+// Covers: R-BILL-1 R-STOR-38
 #[tokio::test]
 async fn recorded_charges_survive_replay_and_missing_charges_stay_missing() -> TestResult {
     let hub = ApiHarness::new(None)?;

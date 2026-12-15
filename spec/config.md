@@ -6,7 +6,7 @@
 
 ## Crate Boundaries
 
-- `crates/core` owns config validation, policy resolution and **Project** exclusions. `crates/integrations` supplies source defaults for each **Tool**.
+- `crates/core` owns config document types, core validation, policy resolution and **Project** exclusions. `crates/integrations` supplies source defaults and validates registered **Tool** IDs and `sources` keys.
 - **`crates/agent` (`tokonomi-agent`)**: the config initializer (builds the **Initial Config**, no-clobber file creation), `*` folder expansion in the source resolver, live config reload, and `EventSyncer` **Project** exclusion.
 - **`crates/cli` (`tokonomi-cli`)**: runs the config initializer before loading config, reports creation and failure on `stderr`, and resolves `config.db_path` for Hub commands.
 - **`crates/hub` (`tokonomi-hub`)**: reads and writes the **Tokonomi Config** over `/api/v1/config`, resolves **Collection Policies**, and creates a default config under the same no-clobber rule.
@@ -25,6 +25,8 @@ The default file is `~/.config/tokonomi/config.json`. Omitted `hub.logging.tools
     "wake_jump_threshold_secs": 30
   },
   "reporting_time_zone": null,
+  "model_aliases": {},
+  "pricing_overrides": {},
   "capture": {
     "traces": true,
     "exclude_projects": [],
@@ -70,7 +72,7 @@ Example source overrides with absolute paths under `<home>`
 
 - `R-LFT-6` [golden, negative]: The **Tokonomi Config** parser shall read `~/.config/tokonomi/config.json` with optional `db_path`, `sources`, `watcher`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub` sections using the defaults above when omitted (defaulting `hub.local_collection` to `true`) and parsing `sources` under `R-INIT-1`, `R-INIT-3` and `R-INIT-4`. If any unknown key, invalid tool name, invalid `hub.server.url`, non-boolean `hub.local_collection`, or `capture.trace_retention_days = 0` appears, then the config parser shall reject the file with an error naming the offending field.
 - `R-LFT-7` [golden, negative]: While running, the standalone **Agent** and embedded collector shall check the SHA-256 **Revision** of the **Tokonomi Config** file before each usage or **Trace** pass and reload valid changes without restarting; if a modified **Tokonomi Config** fails parsing or validation, then each collector shall keep the last valid config active and continue scanning.
-- `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks, accepting valid updates to every section (including `db_path`, `sources`, `watcher`, `capture`, `sync`, and `hub.local_collection`) while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) when omitted and rejecting unknown keys.
+- `R-LFT-8` [golden]: When the **Hub** starts or handles `GET /api/v1/config` and `PUT /api/v1/config`, the **Hub** shall read and atomically write the unified **Tokonomi Config** file (default `~/.config/tokonomi/config.json`) with `ETag` and `If-Match` **Revision** checks, accepting valid updates to every section (including `db_path`, `sources`, `watcher`, `reporting_time_zone`, `model_aliases`, `pricing_overrides`, `capture`, `sync`, and `hub.local_collection`) while preserving Agent-owned fields (`db_path`, `sources`, `watcher`, `capture`, `sync`) when omitted and rejecting unknown keys.
 
 ## Sources Parsing & Resolution (`INIT`)
 
@@ -101,9 +103,6 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 - `R-INIT-13` [negative]: If `tokonomi hub serve` cannot create the config directory or file, then the CLI shall exit with a non-zero status and write the path and the OS error to `stderr`.
 - `R-INIT-14` [golden]: If the **Tokonomi Config** file is deleted while the **Agent** is running, then the **Agent** shall keep the last valid config active and shall not recreate the file.
 - `R-INIT-15` [golden]: When `tokonomi hub serve` runs without `--db`, the CLI shall open `config.db_path` where set, otherwise `~/.local/share/tokonomi/tokonomi.sqlite`.
-- `R-INIT-21` [negative, lint]: The config initializer shall read no macOS Keychain item, `<home>/.codex/auth.json`, `<home>/.claude.json` or session logs and shall send no network request.
-
-- `R-CFG-43` [golden, negative]: When loading an existing **Tokonomi Config**, the parser shall ignore the retired top-level keys `subscriptions` and `usage_mappings`. The **Agent** and **Hub** shall omit both keys from config responses and newly written files. All other unknown keys remain subject to `R-CFG-9`.
 
 ## Reporting time zone
 
@@ -115,7 +114,6 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 - `R-CFG-6` [golden, negative]: If `hub.server.url` is not an absolute URL, uses a scheme other than `http` or `https`, contains userinfo, a query, or a fragment, has a path other than empty or `/`, or uses `http` with a host other than `127.0.0.1`, `localhost`, or `[::1]`, then the config parser shall reject the config.
 - `R-CFG-7` [golden]: When the **Hub** starts, the **Hub** shall bind the host and port of `hub.server.url` where it uses `http` (default port 80), and bind `127.0.0.1:7742` where it uses `https`.
 - `R-CFG-9` [negative]: If a **Tokonomi Config** contains an unknown key at any level or a `tools` entry unknown to both the registry and the authenticated fleet inventory, then the config parser shall reject the config with an error naming that key or entry.
-- `R-CFG-42` [golden, negative]: The **Agent** and **Hub** shall omit redaction settings from generated config and policy exchanges and reject `redaction` as an unknown field in `capture`, `hub.logging`, **Machine** overrides and received **Collection Policies**.
 
 ## Config File Lifecycle on the Hub (`CFG`)
 
@@ -145,9 +143,7 @@ A custom definition lives beside the active config at `integrations/<id>/manifes
 - `R-CFG-27` [golden]: If ingest receives **Usage Events** for a Tool absent from the **Machine**'s **Collection Policy** `tools`, then the **Hub** shall respond `200` with the current `collection_policy` and store none of those **Usage Events**.
 - `R-CFG-28` [golden]: If `/api/v1/agent/traces/chunks` receives a chunk while the **Machine**'s **Collection Policy** has `traces = false`, then the **Hub** shall respond `200` with the current `collection_policy` and store nothing.
 - `R-CFG-29` [golden]: When a **Collection Policy** changes, the **Hub** shall leave every stored **Usage Event** and **Trace** unchanged and visible.
-- `R-CFG-30` [golden]: While the **Agent** has not received a **Collection Policy** in the current process, the **Agent** shall send no ingest or trace chunk requests.
 - `R-CFG-31` [golden]: Where a Tool is absent from the **Collection Policy** `tools`, the **Agent** shall still scan and store that Tool's sources in the **Tokonomi Store** as the **Capture Policy** allows, and shall exclude its **Unsynced Events** and **Unsynced Chunks** from upload while leaving them unsynced.
-- `R-CFG-32` [golden]: While the **Collection Policy** has `traces = false`, the **Agent** shall send no trace chunk requests.
 - `R-CFG-33` [golden]: When a **Join Token** is created, the **Hub** shall include `join_command` equal to `tokonomi agent enroll <hub.server.url> <token>` in the response.
 
 ## Changes during collection

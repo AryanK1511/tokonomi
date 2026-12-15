@@ -26,17 +26,14 @@ pub fn serve_hub_with_collector(
         .map_err(|e| CliError::Args(e.to_string()))?;
     let signal = shutdown.clone();
     let mut worker = None;
-    let scan = hub.initial_scan.clone();
     let on_bound = || {
         let Some(collect) = collector else { return };
         let stop = shutdown.clone();
-        let progress = scan.clone();
         let errors = stderr.clone();
         match std::thread::Builder::new()
             .name("local-collection".into())
             .spawn(move || {
                 let result = collect(stop);
-                progress.finish(result.is_ok());
                 if let Err(err) = result
                     && let Ok(mut writer) = errors.lock()
                 {
@@ -45,7 +42,6 @@ pub fn serve_hub_with_collector(
             }) {
             Ok(handle) => worker = Some(handle),
             Err(err) => {
-                scan.finish(false);
                 if let Ok(mut writer) = stderr.lock() {
                     let _ = writeln!(writer, "warning: cannot start local collection: {err}");
                 }
@@ -183,7 +179,6 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
         ["serve"] | ["serve", "--no-scan"] => {
             let hub = load_config(open_hub(&db)?, &config)?;
             let collector: Option<LocalCollectorFn> = if !no_scan && hub.local_collection_enabled() {
-                hub.initial_scan.start();
                 let local=hub.clone();
                 let archive=std::sync::Arc::new(tokonomi_core::blob::LocalFsBlobStore::new(db.parent().unwrap_or(std::path::Path::new("."))));
                 Some(Box::new(move |stop| super::agent::collect_local_with_archive(config, db, stop,archive,local)))

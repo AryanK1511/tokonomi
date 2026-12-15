@@ -140,8 +140,6 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
       "db_path": "/tmp/custom.sqlite",
       "sources": { "claude_code": { "projects_dirs": ["/tmp/claude"] } },
       "watcher": { "debounce_ms": 450, "rescan_interval_secs": 300, "wake_jump_threshold_secs": 30 },
-      "subscriptions": [{"id":"personal","provider":"anthropic","plan":"pro"}],
-      "usage_mappings": [{"tool":"claude_code","subscription_id":"personal"}],
       "capture": {
         "traces": true,
         "exclude_projects": ["github.com/local/keep-me"],
@@ -178,9 +176,6 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     assert_eq!(got["config"]["capture"]["trace_retention_days"], json!(120));
     assert_eq!(got["config"]["sync"]["traces"], json!(false));
 
-    for key in ["subscriptions", "usage_mappings"] {
-        assert!(got["config"].get(key).is_none());
-    }
     let mut updated = got["config"].clone();
     updated["reporting_time_zone"] = json!("America/Toronto");
     let (status, _, _) = send(
@@ -201,9 +196,6 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     assert_eq!(on_disk["capture"]["trace_retention_days"], json!(120));
     assert_eq!(on_disk["sync"]["traces"], json!(false));
     assert_eq!(on_disk["reporting_time_zone"], "America/Toronto");
-    for key in ["subscriptions", "usage_mappings"] {
-        assert!(on_disk.get(key).is_none());
-    }
 
     // Unknown key in PUT must return 400 and leave config unchanged.
     let mut bad = serde_json::from_str::<Value>(&default_tokonomi_config_json())?;
@@ -231,7 +223,7 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     Ok(())
 }
 
-// Covers: R-LFT-8 R-VIEW-7 R-TIME-1 R-CFG-43
+// Covers: R-LFT-8 R-TIME-1
 #[tokio::test]
 async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> TestResult {
     let dir = TempDir::new()?;
@@ -470,21 +462,27 @@ async fn hub_indexes_local_and_remote_chunks_and_emits_sse_on_external_sqlite_co
         "expected SSE usage_updated event, got: {chunk}"
     );
 
-    // Background indexer makes the local chunk searchable via /api/v1/traces/search.
-    let report = state.reindex_traces()?;
-    assert_eq!(report.indexed, 1);
-    let (status, _, search) = send(
-        &state,
-        Method::GET,
-        "/api/v1/traces/search?q=quantum%20toaster",
-        &[],
-        Vec::new(),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let hits = search["hits"].as_array().ok_or("hits array")?;
+    // Background indexer makes the local chunk searchable without manual reindexing.
+    let filter = tokonomi_store::hub::SearchFilter::default();
+    assert!(
+        state
+            .store()
+            .search_traces("quantum toaster", &filter, 10)?
+            .is_empty()
+    );
+    state.spawn_trace_indexer(Duration::from_millis(20));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let hits = loop {
+        let found = state
+            .store()
+            .search_traces("quantum toaster", &filter, 10)?;
+        if !found.is_empty() || std::time::Instant::now() >= deadline {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0]["machine_id"], json!(local_id));
-    assert_eq!(hits[0]["session_id"], json!("local-s1"));
+    assert_eq!(hits[0].machine_id, local_id);
+    assert_eq!(hits[0].session_id, "local-s1");
     Ok(())
 }

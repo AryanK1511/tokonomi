@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 use tempfile::TempDir;
 use tokonomi_agent::watcher::ShutdownSignal;
-use tokonomi_cli::cli::{CliError, run_cli, serve_hub_with_collector};
+use tokonomi_cli::cli::{CliError, serve_hub_with_collector};
 use tokonomi_hub::{AuditWriter, HubState, SystemClock};
 use tokonomi_store::TokonomiStore;
 
@@ -132,37 +132,6 @@ fn local_machine_last_seen_us(db_path: &Path) -> Result<Option<i64>, Box<dyn Err
         .find(|m| m.machine_id == local_id)
         .ok_or("missing local machine record")?;
     Ok(rec.last_seen_at_us)
-}
-
-// Covers: R-HUB-8
-#[test]
-fn dashboard_subcommand_is_removed_from_help_and_rejected() -> TestResult {
-    let help = run_cli(["tokonomi", "--help"])?;
-    assert!(
-        !help.contains("dashboard"),
-        "`tokonomi --help` must omit `dashboard`: {help}"
-    );
-    assert!(
-        help.contains("hub"),
-        "`tokonomi --help` must document `hub`: {help}"
-    );
-
-    let err = run_cli(["tokonomi", "dashboard"])
-        .err()
-        .ok_or("expected `tokonomi dashboard` to be rejected as an unknown subcommand")?;
-    let msg = err.to_string();
-    assert!(
-        msg.contains("unknown subcommand") && msg.contains("dashboard"),
-        "expected unknown subcommand error for `dashboard`, got: {msg}"
-    );
-
-    let home = TempDir::new()?;
-    let output = tokonomi_bin(home.path()).arg("dashboard").output()?;
-    assert!(
-        !output.status.success(),
-        "binary `tokonomi dashboard` must exit non-zero"
-    );
-    Ok(())
 }
 
 // Covers: R-HUB-9, R-HUB-11

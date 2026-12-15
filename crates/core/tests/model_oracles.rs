@@ -199,17 +199,17 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
         .ok()
         .ok_or("invalid ts")?;
     let event = UsageEvent {
-        provider: None,
+        provider: Some("anthropic".to_owned()),
         billing_observed_us: None,
-        actual_spend_nanodollars: None,
-        response_hash: None,
+        actual_spend_nanodollars: Some(1_000),
+        response_hash: Some("a".repeat(64)),
         event_id: compute_event_id(Tool::ClaudeCode, "s1", "k1"),
         tool: Tool::ClaudeCode,
         model: "claude-opus-4-6".to_owned(),
         session_id: "s1".to_owned(),
         is_subagent: false,
         subagent_id: None,
-        project: None,
+        project: Some("github.com/acme/repo".to_owned()),
         parent_session_id: None,
         timestamp: ts,
         tokens: TokenCounts {
@@ -225,6 +225,9 @@ fn usage_event_schema_contains_zero_prompt_or_code_fields() -> Result<(), Box<dy
     let obj = val.as_object().ok_or("expected JSON object")?;
     let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
     let allowed_keys: BTreeSet<&str> = [
+        "provider",
+        "actual_spend_nanodollars",
+        "response_hash",
         "event_id",
         "tool",
         "model",

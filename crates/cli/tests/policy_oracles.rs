@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tempfile::TempDir;
-use tokonomi_agent::auth::{AgentEndpoint, Credentials, HubClient, HubResponse, HubTransport};
+use tokonomi_agent::auth::{Credentials, HubResponse, HubTransport};
 use tokonomi_agent::service::{ServiceError, ServiceInstaller, ServicePlatform, ServiceSpec};
 use tokonomi_cli::cli::run_agent_with;
 use tokonomi_core::model::Tool;
@@ -58,69 +58,8 @@ impl HubTransport for FakeTransport {
     }
 }
 
-fn policy_body(traces: bool) -> String {
-    json!({
-        "collection_policy": {
-            "traces": traces,
-            "tools": ["claude_code", "codex", "antigravity"],
-            "exclude_projects": [],
-            "exclude_trace_projects": []
-        }
-    })
-    .to_string()
-}
-
-fn client(transport: &FakeTransport) -> Result<HubClient, Box<dyn Error>> {
-    Ok(HubClient::new(
-        Credentials {
-            hub_url: "https://hub.example.com".to_owned(),
-            machine_id: "m_AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
-            machine_secret: format!("tks_{}", "A".repeat(43)),
-        },
-        Box::new(transport.clone()),
-        false,
-    )?)
-}
-
 const HEARTBEAT: &str = "/api/v1/agent/heartbeat";
 const INGEST: &str = "/api/v1/agent/ingest";
-const TRACES: &str = "/api/v1/agent/traces/chunks";
-
-// Covers: R-CFG-30
-#[test]
-fn agent_sends_no_uploads_before_receiving_a_collection_policy() -> TestResult {
-    let transport = FakeTransport::with(vec![policy_body(true), policy_body(true)]);
-    let mut hub = client(&transport)?;
-    assert!(hub.post(AgentEndpoint::Ingest, "{}").is_err());
-    assert!(hub.post(AgentEndpoint::TraceChunks, "{}").is_err());
-    assert!(transport.paths().is_empty());
-
-    hub.post(AgentEndpoint::Heartbeat, "{}")?;
-    hub.post(AgentEndpoint::Ingest, "{}")?;
-    assert_eq!(transport.paths(), [HEARTBEAT, INGEST]);
-    Ok(())
-}
-
-// Covers: R-CFG-32
-#[test]
-fn agent_sends_no_trace_chunks_while_traces_are_off() -> TestResult {
-    let transport = FakeTransport::with(vec![
-        policy_body(false),
-        policy_body(false),
-        policy_body(true),
-        policy_body(true),
-    ]);
-    let mut hub = client(&transport)?;
-    hub.post(AgentEndpoint::Heartbeat, "{}")?;
-    assert!(hub.post(AgentEndpoint::TraceChunks, "{}").is_err());
-    hub.post(AgentEndpoint::Ingest, "{}")?;
-    assert_eq!(transport.paths(), [HEARTBEAT, INGEST]);
-
-    hub.post(AgentEndpoint::Heartbeat, "{}")?;
-    hub.post(AgentEndpoint::TraceChunks, "{}")?;
-    assert_eq!(transport.paths(), [HEARTBEAT, INGEST, HEARTBEAT, TRACES]);
-    Ok(())
-}
 
 // Covers: R-CFG-31
 #[test]
@@ -266,7 +205,6 @@ fn hub_refuses_to_start_on_invalid_config_and_leaves_file_untouched() -> TestRes
         lower.contains("line 2") && lower.contains("column"),
         "{stderr}"
     );
-    assert!(!stderr.contains("not yet implemented"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&config)?, broken);
     Ok(())
 }

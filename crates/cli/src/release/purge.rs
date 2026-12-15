@@ -90,7 +90,7 @@ impl Plan {
             std::iter::once(default_cache.as_path()).chain(cache.filter(|p| *p != default_cache))
         {
             let pricing = dir.join("tokonomi/pricing");
-            for name in [LITELLM_CACHE_FILE, MODELS_DEV_CACHE_FILE, "rates"] {
+            for name in [LITELLM_CACHE_FILE, MODELS_DEV_CACHE_FILE] {
                 plan.add(pricing.join(name))?;
             }
         }
@@ -120,9 +120,7 @@ impl Plan {
                     .replace(std::path::MAIN_SEPARATOR, "/");
                 if depth < 3 && entry.file_type().map_err(err)?.is_dir() {
                     self.traces(root, path, depth + 1)?;
-                } else if (depth == 0 && key.ends_with(".zst"))
-                    || tokonomi_core::blob::is_valid_key(&key)
-                {
+                } else if tokonomi_core::blob::is_valid_key(&key) {
                     self.add(path)?;
                 } else {
                     self.kept.push(path);

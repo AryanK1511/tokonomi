@@ -4,7 +4,6 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use tokonomi_cli::cli::run_cli;
 use tokonomi_cli::config::resolve_hub_db_path;
 use tokonomi_integrations::config::parse_tokonomi_config;
 
@@ -226,65 +225,5 @@ fn hub_db_path_prefers_flag_then_config_then_default() -> TestResult {
         resolve_hub_db_path(Some(&explicit), Some(&configured), h),
         explicit
     );
-
-    fs::create_dir_all(&share)?;
-    fs::write(share.join("hub.sqlite"), "")?;
-    assert_eq!(
-        resolve_hub_db_path(None, None, h),
-        share.join("tokonomi.sqlite"),
-        "a leftover hub.sqlite is ignored"
-    );
-    Ok(())
-}
-
-// Covers: R-INIT-6
-#[test]
-fn agent_once_scans_no_folder_of_a_disabled_tool() -> TestResult {
-    let dir = TempDir::new()?;
-    let claude = dir.path().join("claude/proj");
-    fs::create_dir_all(&claude)?;
-    fs::write(
-        claude.join("s1.jsonl"),
-        concat!(
-            r#"{"type":"assistant","sessionId":"s1","isSidechain":false,"requestId":"r1","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":2}}}"#,
-            "\n"
-        ),
-    )?;
-    let cfg = dir.path().join("config.json");
-    let write_cfg = |enabled: bool| -> TestResult {
-        fs::write(
-            &cfg,
-            serde_json::json!({
-                "db_path": dir.path().join(format!("tokonomi-{enabled}.sqlite")),
-                "sources": {
-                    "claude_code": { "enabled": enabled, "projects_dirs": [dir.path().join("claude")] },
-                    "codex": { "sessions_dirs": [] },
-                    "antigravity": { "conversations_dirs": [] }
-                }
-            })
-            .to_string(),
-        )?;
-        Ok(())
-    };
-
-    write_cfg(false)?;
-    let off = run_cli([
-        "tokonomi",
-        "agent",
-        "--config",
-        &cfg.to_string_lossy(),
-        "--once",
-    ])?;
-    assert!(off.starts_with("Scanned 0 files (0 events)"), "{off}");
-
-    write_cfg(true)?;
-    let on = run_cli([
-        "tokonomi",
-        "agent",
-        "--config",
-        &cfg.to_string_lossy(),
-        "--once",
-    ])?;
-    assert!(on.starts_with("Scanned 1 files (1 events)"), "{on}");
     Ok(())
 }

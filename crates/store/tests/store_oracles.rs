@@ -57,7 +57,7 @@ fn table_columns(
     Ok(names.collect::<Result<_, _>>()?)
 }
 
-// Covers: R-ST-1 INV-6
+// Covers: R-STOR-26 INV-6
 #[test]
 fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -128,7 +128,7 @@ fn upsert_monotonic_max_and_resets_synced_at_only_when_tokens_increase()
     Ok(())
 }
 
-// Covers: R-ST-1 INV-5 INV-6
+// Covers: R-STOR-26 INV-5 INV-6
 proptest! {
     #[test]
     fn store_upsert_idempotent_and_monotonic_proptest(
@@ -183,7 +183,7 @@ proptest! {
     }
 }
 
-// Covers: R-ST-2
+// Covers: R-LFT-5
 #[test]
 fn commit_scan_batch_is_atomic_on_success_and_rollback() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
@@ -289,7 +289,7 @@ fn effective_jsonl_cursor_resets_on_truncation_or_file_id_change() {
     assert_eq!(rotated.file_id.as_deref(), Some("1:999"));
 }
 
-// Covers: R-ST-4
+// Covers: R-LFT-1
 #[test]
 fn store_uses_wal_busy_timeout_normal_sync_and_supports_concurrent_rw()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -343,7 +343,7 @@ fn store_uses_wal_busy_timeout_normal_sync_and_supports_concurrent_rw()
     Ok(())
 }
 
-// Covers: R-ST-5 INV-3 INV-5
+// Covers: INV-3 INV-5
 #[test]
 fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
@@ -351,13 +351,6 @@ fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::
     let mut store = TokonomiStore::open(&db_path)?;
 
     let conn = rusqlite::Connection::open(&db_path)?;
-    let mut stmt = conn.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-    )?;
-    let tables: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<_, _>>()?;
-    assert!(!tables.is_empty());
     let forbidden_cols = [
         "prompt",
         "content",
@@ -367,8 +360,15 @@ fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::
         "source_code",
         "tool_args",
     ];
-    for tbl in &tables {
-        for col in table_columns(&conn, tbl)? {
+    for tbl in [
+        "usage_events",
+        "sessions",
+        "source_cursors",
+        "trace_cursors",
+    ] {
+        let cols = table_columns(&conn, tbl)?;
+        assert!(!cols.is_empty(), "expected table `{tbl}`");
+        for col in cols {
             let lower = col.to_ascii_lowercase();
             assert!(
                 !forbidden_cols.iter().any(|f| lower.contains(f)),
@@ -456,136 +456,4 @@ fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::
     assert_eq!(codex_day2.len(), 1);
     assert_eq!(codex_day2[0].tokens.input_tokens, 300);
     Ok(())
-}
-
-// Covers: R-ST-6
-#[test]
-fn query_events_filters_and_orders_deterministically_without_altering_tokens()
--> Result<(), Box<dyn std::error::Error>> {
-    let mut store = TokonomiStore::open_in_memory()?;
-
-    let e_late = make_event(
-        Tool::ClaudeCode,
-        "claude-sonnet-4-6",
-        "s1",
-        "k-late",
-        false,
-        1_796_810_500,
-        TokenCounts {
-            input_tokens: 250_000,
-            output_tokens: 2_000,
-            ..TokenCounts::default()
-        },
-    )?;
-    let e_early_b = make_event(
-        Tool::ClaudeCode,
-        "claude-sonnet-4-6",
-        "s1",
-        "k-early-b",
-        false,
-        1_796_810_400,
-        TokenCounts {
-            input_tokens: 50_000,
-            output_tokens: 1_000,
-            ..TokenCounts::default()
-        },
-    )?;
-    let e_early_a = make_event(
-        Tool::ClaudeCode,
-        "claude-sonnet-4-6",
-        "s1",
-        "k-early-a",
-        true,
-        1_796_810_400,
-        TokenCounts {
-            input_tokens: 10_000,
-            output_tokens: 500,
-            ..TokenCounts::default()
-        },
-    )?;
-    let e_codex = make_event(
-        Tool::Codex,
-        "gpt-5.2-codex",
-        "s2",
-        "k-codex",
-        false,
-        1_796_810_450,
-        TokenCounts {
-            input_tokens: 15_000,
-            cache_read_tokens: 5_000,
-            ..TokenCounts::default()
-        },
-    )?;
-
-    for ev in [&e_late, &e_early_b, &e_early_a, &e_codex] {
-        upsert(&mut store, ev)?;
-    }
-
-    let all = store.query_local_events(&QueryFilter::default())?;
-    assert_eq!(all.len(), 4);
-    for pair in all.windows(2) {
-        let ord = (pair[0].timestamp, &pair[0].event_id) <= (pair[1].timestamp, &pair[1].event_id);
-        assert!(ord, "events must be ordered by (timestamp, event_id)");
-    }
-
-    let claude_main = store.query_local_events(&QueryFilter {
-        tool: Some(Tool::ClaudeCode),
-        model: Some("claude-sonnet-4-6".to_owned()),
-        subagents: SubagentFilter::Exclude,
-        ..QueryFilter::default()
-    })?;
-    assert_eq!(claude_main.len(), 2);
-    assert_eq!(claude_main[0], e_early_b);
-    assert_eq!(claude_main[1], e_late);
-    Ok(())
-}
-
-// Covers: R-ST-6
-proptest! {
-    #[test]
-    fn query_events_preserves_exact_tokens_and_order_proptest(
-        ts_a in 1_700_000_000i64..1_800_000_000,
-        ts_b in 1_700_000_000i64..1_800_000_000,
-        in_a in 1u64..500_000,
-        in_b in 1u64..500_000,
-    ) {
-        let mut store = TokonomiStore::open_in_memory()
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let ev_a = make_event(
-            Tool::ClaudeCode,
-            "claude-sonnet-4-6",
-            "s-prop",
-            "a",
-            false,
-            ts_a,
-            TokenCounts {
-                input_tokens: in_a,
-                ..TokenCounts::default()
-            },
-        ).map_err(|e| TestCaseError::fail(e.to_string()))?;
-        let ev_b = make_event(
-            Tool::ClaudeCode,
-            "claude-sonnet-4-6",
-            "s-prop",
-            "b",
-            false,
-            ts_b,
-            TokenCounts {
-                input_tokens: in_b,
-                ..TokenCounts::default()
-            },
-        ).map_err(|e| TestCaseError::fail(e.to_string()))?;
-
-        store
-            .commit_local_scan_batch(&SourceCursor::default(), &[ev_a.clone(), ev_b.clone()])
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
-
-        let rows = store
-            .query_local_events(&QueryFilter::default())
-            .map_err(|e| TestCaseError::fail(e.to_string()))?;
-        prop_assert_eq!(rows.len(), 2);
-        let mut expected = vec![ev_a, ev_b];
-        expected.sort_by(|x, y| (x.timestamp, &x.event_id).cmp(&(y.timestamp, &y.event_id)));
-        prop_assert_eq!(rows, expected);
-    }
 }

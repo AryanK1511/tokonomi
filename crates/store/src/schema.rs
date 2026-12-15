@@ -20,8 +20,6 @@ diesel::table! {
         synced_at -> Nullable<BigInt>,
         provider -> Nullable<Text>,
         response_hash -> Nullable<Text>,
-        billing_method -> Nullable<Text>,
-        plan -> Nullable<Text>,
         actual_spend_nanodollars -> Nullable<Text>,
         billing_observed_us -> Nullable<Text>,
     }

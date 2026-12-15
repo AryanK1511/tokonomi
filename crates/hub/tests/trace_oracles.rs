@@ -1,7 +1,6 @@
 use std::error::Error;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -9,8 +8,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokonomi_core::trace::encode_chunk;
-use tokonomi_hub::{AuditWriter, Clock, HubState, TRACE_INDEX_INTERVAL, router};
-use tokonomi_store::hub::SearchFilter;
+use tokonomi_hub::{AuditWriter, Clock, HubState, router};
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -228,65 +226,5 @@ async fn valid_chunks_are_stored_deduplicated_and_conflicts_rejected() -> TestRe
         .await?;
     assert_eq!(mismatch, StatusCode::BAD_REQUEST);
     assert_eq!(hub.chunk_rows()?, 1);
-    Ok(())
-}
-
-// Covers: R-HUB-4
-#[tokio::test]
-async fn background_indexer_makes_stored_chunks_searchable() -> TestResult {
-    assert_eq!(TRACE_INDEX_INTERVAL, Duration::from_secs(5));
-    let hub = Hub::new(json!({}))?;
-    let secret = hub.enroll().await?;
-    hub.upload(&secret, &[], CLAUDE_TRACE).await?;
-    let search = || {
-        hub.state
-            .store()
-            .search_traces("zeppelin", &SearchFilter::default(), 10)
-    };
-    assert!(search()?.is_empty());
-
-    hub.state.spawn_trace_indexer(Duration::from_millis(20));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while search()?.is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let hits = search()?;
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].session_id, "s1");
-    Ok(())
-}
-
-// Covers: R-HUB-5, R-HUB-6, R-HUB-7
-#[tokio::test]
-async fn hub_state_lists_machines_reindexes_and_deletes_traces() -> TestResult {
-    let hub = Hub::new(json!({}))?;
-    let secret = hub.enroll().await?;
-    hub.upload(&secret, &[], CLAUDE_TRACE).await?;
-    let local = hub.state.local_machine_id().to_owned();
-    let machines: Vec<_> = hub
-        .state
-        .list_machines()?
-        .into_iter()
-        .filter(|m| m.machine_id != local)
-        .collect();
-    assert_eq!(machines.len(), 1);
-    assert_eq!(machines[0].hostname, "box");
-    assert_eq!(machines[0].revoked_at_us, None);
-
-    let report = hub.state.reindex_traces()?;
-    assert_eq!((report.indexed, report.skipped), (1, 0));
-    let hits = hub
-        .state
-        .store()
-        .search_traces("zeppelin", &SearchFilter::default(), 10)?;
-    assert_eq!(hits.len(), 1);
-
-    let deleted = hub
-        .state
-        .delete_traces(&tokonomi_hub::TraceDeletion::Machine {
-            machine_id: machines[0].machine_id.clone(),
-        })?;
-    assert_eq!(deleted.chunks_deleted, 1);
-    assert_eq!(hub.chunk_rows()?, 0);
     Ok(())
 }

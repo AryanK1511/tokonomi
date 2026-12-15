@@ -12,8 +12,6 @@ use ts_rs::TS;
 use super::activity::Activity;
 use super::buckets::BurnPointDto;
 use super::groups::SessionGroups;
-use super::machines::{MachineSummaryDto, build_machine_summaries};
-use super::{format_ts_us, ratio_bps};
 use crate::HubState;
 
 #[derive(Serialize, TS)]
@@ -32,7 +30,6 @@ struct ToolUsageSummaryDto {
 #[ts(export, rename = "OverviewResponse")]
 struct OverviewResponseDto {
     range: &'static str,
-    generated_at: String,
     interval: &'static str,
     #[ts(type = "number | null")]
     since_us: Option<i64>,
@@ -45,15 +42,9 @@ struct OverviewResponseDto {
     cost_nanodollars: u64,
     actual_spend_nanodollars: Option<String>,
     time_zone: String,
-    active_machine_count: usize,
-    total_machine_count: usize,
     session_count: u64,
-    subagent_share_bps: u64,
-    cache_hit_ratio_bps: u64,
     by_tool: Vec<ToolUsageSummaryDto>,
     burn_series: Vec<BurnPointDto>,
-    machines: Vec<MachineSummaryDto>,
-    auto_review_estimates: BTreeMap<String, u64>,
     unpriced_models: Vec<String>,
     unpriced_events: u64,
 }
@@ -64,21 +55,12 @@ pub(crate) async fn overview_route(
 ) -> Result<impl IntoResponse, Response> {
     let (scope, rows) = Activity::load(&state, raw.as_deref(), &[])?;
     let config = &scope.config;
-    let now_us = scope.now_us;
     let catalog = state.configured_prices(config);
     let zone = &scope.zone;
     let report = price_events(rows.iter().map(|r| &r.event), &catalog);
-    let machines = build_machine_summaries(
-        &state,
-        now_us,
-        &catalog,
-        &rows,
-        report.total_cost_nanodollars,
-    )?;
     let charges = reported_charges(rows.iter().map(|row| &row.event));
 
     let mut total_tokens = TokenCounts::default();
-    let mut subagent_tokens = 0u64;
     let groups = SessionGroups::load(&state)?;
     let mut tokens_by_tool: BTreeMap<Tool, TokenCounts> = BTreeMap::new();
     let mut events_by_tool: BTreeMap<Tool, u64> = BTreeMap::new();
@@ -86,9 +68,6 @@ pub(crate) async fn overview_route(
     for row in &rows {
         let ev = &row.event;
         total_tokens = total_tokens.saturating_add(&ev.tokens);
-        if ev.is_subagent {
-            subagent_tokens = subagent_tokens.saturating_add(ev.tokens.total());
-        }
         let root = groups.event_root(&row.machine_id, ev);
 
         let t_tok = tokens_by_tool.entry(ev.tool).or_default();
@@ -116,15 +95,6 @@ pub(crate) async fn overview_route(
         .collect();
 
     let burn_series = scope.series(&rows, &catalog, report.total_cost_nanodollars)?;
-    let total_input_side = total_tokens
-        .input_tokens
-        .saturating_add(total_tokens.cache_read_tokens)
-        .saturating_add(total_tokens.cache_write_5m_tokens)
-        .saturating_add(total_tokens.cache_write_1h_tokens);
-
-    let active_machine_count = machines.iter().filter(|m| m.status == "online").count();
-    let total_machine_count = machines.len();
-
     let session_count = by_tool.iter().map(|t| t.session_count).sum();
     let dto = OverviewResponseDto {
         range: scope.range,
@@ -133,21 +103,14 @@ pub(crate) async fn overview_route(
             .since_us
             .or_else(|| burn_series.first().map(|p| p.start_us)),
         until_us: scope.until_us,
-        generated_at: format_ts_us(now_us),
         total_tokens,
         cost_nanodollars: report.total_cost_nanodollars,
         actual_spend_nanodollars: charges.map(|amount| amount.to_string()),
         time_zone: zone.iana_name().unwrap_or("UTC").to_owned(),
-        active_machine_count,
-        total_machine_count,
         session_count,
-        subagent_share_bps: ratio_bps(subagent_tokens, total_tokens.total()),
-        cache_hit_ratio_bps: ratio_bps(total_tokens.cache_read_tokens, total_input_side),
         by_tool,
         burn_series,
-        machines,
         pricing: Some(report.pricing),
-        auto_review_estimates: report.auto_review_estimates,
         unpriced_models: report.unpriced_models.into_iter().collect(),
         unpriced_events: report.unpriced_events,
     };

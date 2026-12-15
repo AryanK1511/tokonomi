@@ -36,7 +36,7 @@ fn compressed(path: &Path, text: &str) -> std::io::Result<()> {
     historical(path, &encode_chunk(text.as_bytes())?.compressed, 100)
 }
 
-// Covers: R-INT-10 R-INT-12 R-CX-7 R-DISC-1 R-DISC-7 R-ST-6
+// Covers: R-INT-10 R-INT-12 R-CX-7 R-DISC-1 R-DISC-7
 #[test]
 fn upgrade_backfills_distinct_annual_and_thirty_day_totals_without_reset() -> TestResult {
     let home = TempDir::new()?;

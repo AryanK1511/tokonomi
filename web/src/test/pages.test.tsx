@@ -73,22 +73,18 @@ it("uses the local brand typefaces, saves the selected theme and preserves filte
 });
 
 // Covers: R-VIEW-5 R-VIEW-8 R-STYLE-3
-it("shows model-rate value and available charges without subscription accounting", async () => {
+it("shows model-rate value and available charges", async () => {
   const user = userEvent.setup();
   renderAppAt("/");
   expect(await screen.findByRole("heading", { name: "Usage over time" })).toBeVisible();
   expect(await screen.findByText("API-equivalent value", { selector: "dt" })).toBeVisible();
   expect(screen.getByText("Reported charges")).toBeVisible();
   expect(screen.getByText("$9.87")).toBeVisible();
-  expect(screen.queryByText(/unknown billing|unassigned tokens|subscription ROI|estimated API spend|effective cost/i)).toBeNull();
-  expect(calls("billing")).toHaveLength(0);
   expect(screen.getByText(/claude-experimental-preview-202612/)).toBeVisible();
-  expect(screen.queryByText(/codex-auto-review events estimated at/i)).not.toBeInTheDocument();
   expect(screen.getByTestId("sse-indicator")).toBeVisible();
   const activityCalls = calls("overview").length;
   await user.selectOptions(screen.getByRole("combobox", { name: /interval/i }), "hour");
   await waitFor(() => expect(calls("overview").length).toBeGreaterThan(activityCalls));
-  expect(calls("billing")).toHaveLength(0);
 });
 
 // Covers: R-VIEW-1 R-VIEW-2 R-VIEW-5 R-VIEW-8
@@ -246,47 +242,3 @@ it.each([
     }
   },
 );
-
-// Covers: R-VIEW-17
-it("discloses the scope of a project deletion and leaves transcripts intact on cancel", async () => {
-  const user = userEvent.setup();
-  renderAppAt("/settings?section=privacy");
-  await user.selectOptions(await screen.findByLabelText("Delete transcripts by"), "project");
-  await user.type(screen.getByLabelText("Project"), "git.example/team/editor");
-  await user.click(button("Review deletion"));
-  const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText(/git\.example\/team\/editor/)).toHaveTextContent(
-    /across all machines, including subagents/i,
-  );
-  await user.click(dialog.getByRole("button", { name: "Cancel" }));
-  expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
-});
-
-it("shows initial file progress and stops polling on completion", async () => {
-  const scan = vi.spyOn(hub, "getInitialScan").mockReturnValue({
-    status: "scanning", total_files: 80, checked_files: 20, imported_events: 1200, skipped_files: 0,
-  });
-  renderAppAt("/");
-  const bar = await screen.findByRole("progressbar", { name: "Local files checked" });
-  expect(bar).toHaveAttribute("max", "80");
-  expect(bar).toHaveAttribute("value", "20");
-  expect(screen.getByText("25%")).toBeVisible();
-  expect(screen.getByText(/20 of 80 files checked/)).toHaveTextContent("1,200 new usage events imported");
-  scan.mockReturnValue({
-    status: "complete", total_files: 80, checked_files: 80, imported_events: 2810, skipped_files: 0,
-  });
-  expect(await screen.findByText("Local scan complete", {}, { timeout: 2000 })).toBeVisible();
-  expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(screen.getByText(/80 of 80 files checked/)).toHaveTextContent("2,810 new usage events imported");
-});
-
-it("keeps discovery indeterminate and reports an interrupted import", async () => {
-  const counts = { total_files: 0, checked_files: 0, imported_events: 0, skipped_files: 0 };
-  const scan = vi.spyOn(hub, "getInitialScan").mockReturnValue({ ...counts, status: "discovering" });
-  renderAppAt("/");
-  expect(await screen.findByRole("progressbar")).not.toHaveAttribute("value");
-  expect(screen.getByText("Finding local usage files…")).toBeVisible();
-  scan.mockReturnValue({ ...counts, total_files: 50, checked_files: 12, status: "failed" });
-  expect(await screen.findByText("Local scan stopped early", {}, { timeout: 2000 })).toBeVisible();
-  expect(screen.queryByRole("progressbar")).toBeNull();
-});

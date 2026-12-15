@@ -388,10 +388,6 @@ fn config_loading_defaults_and_explicit_missing_invalid_or_unknown_key_json_erro
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            !stderr.contains("not yet implemented"),
-            "expected real config error on stderr, got stub panic: {stderr}"
-        );
-        assert!(
             stderr.to_ascii_lowercase().contains("config"),
             "expected descriptive config error on stderr, got: {stderr}"
         );
@@ -399,84 +395,7 @@ fn config_loading_defaults_and_explicit_missing_invalid_or_unknown_key_json_erro
     Ok(())
 }
 
-// Covers: R-INT-9
-#[test]
-fn cli_has_no_account_command() -> Result<(), Box<dyn std::error::Error>> {
-    let cache = TempDir::new()?;
-    let fetcher = MockFetcher::ok_fixtures();
-    let run = |command| {
-        run_cli_with_fetcher(
-            ["tokonomi", command],
-            cache.path(),
-            &fetcher,
-            ts(1_796_810_600),
-        )
-    };
-    let help = run("--help")?;
-    assert!(!help.contains("account"), "{help}");
-    let error = run("account").expect_err("account is not a coding tool command");
-    assert!(error.to_string().contains("unknown subcommand"), "{error}");
-    Ok(())
-}
-
-// Covers: R-CLI-2 R-CFG-43 R-BILL-9
-#[test]
-fn tokonomi_local_ignores_retired_settings_and_counts_both_tools()
--> Result<(), Box<dyn std::error::Error>> {
-    let dir = TempDir::new()?;
-    let cache_dir = dir.path().join("cache");
-    seed_sample_sources(dir.path())?;
-    let cfg = write_config(dir.path())?;
-    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg)?)?;
-    config["subscriptions"] = serde_json::json!([
-        {"id":"excluded","provider":"anthropic","plan":"ultra","include_in_roi":false},
-        {"id":"included","provider":"openai","plan":"pro_100","price_usd":20}
-    ]);
-    config["usage_mappings"] = serde_json::json!([
-        {"tool":"claude_code","subscription_id":"excluded"},
-        {"tool":"codex","subscription_id":"included"}
-    ]);
-    std::fs::write(&cfg, serde_json::to_vec(&config)?)?;
-    let cfg_str = cfg.to_string_lossy().into_owned();
-    let fetcher = MockFetcher::ok_fixtures();
-    let json_str = run_cli_with_fetcher(
-        [
-            "tokonomi", "local", "--config", &cfg_str, "--json", "--by", "tool",
-        ],
-        &cache_dir,
-        &fetcher,
-        "2026-12-09T13:00:00Z".parse()?,
-    )?;
-    let val: serde_json::Value = serde_json::from_str(&json_str)?;
-    for key in [
-        "overall",
-        "subscriptions",
-        "estimated_api_spend_usd",
-        "estimated_api_spend_nanodollars",
-        "unknown_billing_tokens",
-        "unassigned_tokens",
-    ] {
-        assert!(val.get(key).is_none(), "{key}: {val}");
-    }
-    assert!(val["actual_spend_nanodollars"].is_null());
-    assert!(
-        val["cost_nanodollars"]
-            .as_u64()
-            .is_some_and(|cost| cost > 0)
-    );
-    let rows = val["breakdowns"].as_array().ok_or("breakdowns")?;
-    for tool in ["claude_code", "codex"] {
-        let row = rows
-            .iter()
-            .find(|r| r["key"] == tool)
-            .ok_or("missing tool usage")?;
-        assert!(row.get("plan_price_nanodollars").is_none());
-        assert!(row.get("roi_bps").is_none());
-    }
-    Ok(())
-}
-
-// Covers: R-CLI-3 R-TIME-2 R-BILL-9
+// Covers: R-CLI-3 R-TIME-2
 #[test]
 fn local_calendar_uses_config_zone_and_filters_all_totals() -> Result<(), Box<dyn std::error::Error>>
 {

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 use tokonomi_hub::assets::{
     AssetLookup, AssetSource, CACHE_CONTROL_IMMUTABLE, CACHE_CONTROL_NO_CACHE,
-    CACHE_CONTROL_NO_STORE, CANONICAL_SPA_ROUTES, EmbeddedAssets, RawAsset, content_type_for_path,
-    resolve_asset, resolve_embedded,
+    CACHE_CONTROL_NO_STORE, EmbeddedAssets, RawAsset, content_type_for_path, resolve_asset,
+    resolve_embedded,
 };
 
 struct MemoryAssets {
@@ -467,48 +467,6 @@ fn serves_placeholder_html_when_dist_absent() {
         resolve_asset(&empty, "/favicon.ico", None),
         AssetLookup::NotFound
     );
-}
-
-// Covers: R-UI-8
-#[test]
-fn canonical_spa_routes_and_session_detail_resolve() {
-    assert_eq!(
-        CANONICAL_SPA_ROUTES,
-        &[
-            "/",
-            "/analytics",
-            "/sessions",
-            "/projects",
-            "/machines",
-            "/settings",
-        ]
-    );
-
-    let bundle = sample_bundle();
-    let empty = MemoryAssets::empty();
-
-    let all_routes = CANONICAL_SPA_ROUTES
-        .iter()
-        .copied()
-        .chain(["/sessions/mbp.local/sess-0192"]);
-
-    for route in all_routes {
-        match resolve_asset(&bundle, route, None) {
-            AssetLookup::Found(asset) => {
-                assert_eq!(asset.content_type, "text/html; charset=utf-8");
-                assert!(!asset.is_placeholder);
-            }
-            other => panic!("expected Found for built route {route}, got {other:?}"),
-        }
-
-        match resolve_asset(&empty, route, None) {
-            AssetLookup::Found(asset) => {
-                assert_eq!(asset.content_type, "text/html; charset=utf-8");
-                assert!(asset.is_placeholder);
-            }
-            other => panic!("expected placeholder Found for unbuilt route {route}, got {other:?}"),
-        }
-    }
 }
 
 // Covers: R-UI-9

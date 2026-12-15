@@ -29,7 +29,7 @@ use crate::cli::{CliError, next_value, system_hostname};
 use crate::config::{
     SourcesConfig, WatcherConfig, default_config_path, default_db_path, home_dir, load_config,
 };
-use crate::scanner::{Collector, ScanStats, agent_sources, scan_into_store};
+use crate::scanner::{Collector, ScanStats, agent_sources};
 use tokonomi_agent::watcher::plan_watch_directories;
 
 pub type TransportFactory<'a> = &'a dyn Fn() -> Box<dyn HubTransport>;
@@ -488,7 +488,6 @@ pub fn collect_local_with_archive(
 ) -> Result<(), CliError> {
     let mut ctx = AgentRunContext::open(&db, config, None, None, Box::new(std::thread::sleep))?;
     ctx.blobs = archive;
-    ctx.collector.report_initial_scan(hub.initial_scan.clone());
     ctx.collection.hub = Some(hub);
     ctx.record_local_activity();
     watch(ctx, &shutdown, None)?;
@@ -657,34 +656,12 @@ pub fn run_agent_with(
         if let Some(result) = run_agent_subcommand(first, rest, transport, installer) {
             return result;
         }
+        return Err(CliError::Args(format!(
+            "unknown `tokonomi agent` subcommand: {first} (expected enroll, run, status, resync, or install-service)"
+        )));
     }
-    let mut config_path: Option<PathBuf> = None;
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--config" => config_path = Some(PathBuf::from(next_value(&mut it, "--config")?)),
-            "--once" => {}
-            other => {
-                return Err(CliError::Args(format!(
-                    "unknown argument for `tokonomi agent`: {other}"
-                )));
-            }
-        }
-    }
-
-    let default_cfg = default_config_path();
-    let config = load_config(config_path.as_deref(), &default_cfg)?;
-    let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
-    let mut store = TokonomiStore::open(&db_path)?;
-    let sources = agent_sources(&config);
-    let plan = plan_watch_directories(&sources);
-    let stats = scan_into_store(&mut store, &sources)?;
-    Ok(format!(
-        "Scanned {} files ({} events); watching {} directories ({} missing)\n",
-        stats.files_scanned,
-        stats.events_upserted,
-        plan.watched.len(),
-        plan.missing.len()
+    Err(CliError::Args(
+        "missing `tokonomi agent` subcommand (expected enroll, run, status, resync, or install-service)".into(),
     ))
 }
 
@@ -1349,25 +1326,13 @@ mod enroll_tests {
     }
 
     #[test]
-    fn agent_scans_configured_sources_and_rejects_unknown_flags() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let cfg = dir.path().join("config.json");
-        std::fs::write(
-            &cfg,
-            serde_json::json!({
-                "db_path": dir.path().join("t.sqlite"),
-                "sources": { "claude_code": { "projects_dirs": [dir.path().join("missing")] },
-                    "codex": { "sessions_dirs": [dir.path().join("missing")] }, "antigravity": { "conversations_dirs": [] } }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let out = run_agent(&args(&["--config", &cfg.display().to_string(), "--once"])).unwrap();
-        assert!(out.starts_with("Scanned 0 files"), "{out}");
-        let err = run_agent(&args(&["--bogus"])).unwrap_err().to_string();
+    fn agent_rejects_missing_or_unknown_subcommand() {
+        let missing = run_agent(&[]).unwrap_err().to_string();
         assert!(
-            err.contains("unknown argument for `tokonomi agent`"),
-            "{err}"
+            missing.contains("missing `tokonomi agent` subcommand"),
+            "{missing}"
         );
+        let err = run_agent(&args(&["--bogus"])).unwrap_err().to_string();
+        assert!(err.contains("unknown `tokonomi agent` subcommand"), "{err}");
     }
 }

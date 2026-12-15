@@ -1,7 +1,6 @@
 use super::err;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
 
 pub fn filename(platform: &str) -> String {
     let ext = if platform.starts_with("windows") {
@@ -10,20 +9,6 @@ pub fn filename(platform: &str) -> String {
         "tar.gz"
     };
     format!("tokonomi-{platform}.{ext}")
-}
-
-pub fn verify_archive_paths(entries: &[(&Path, bool)], executable: &str) -> Result<(), String> {
-    if !matches!(executable, "tokonomi" | "tokonomi.exe")
-        || entries.len() != 2
-        || ![executable, "release.json"].iter().all(|name| {
-            entries
-                .iter()
-                .any(|(path, link)| !*link && path.as_os_str() == *name)
-        })
-    {
-        return Err("expected exactly the executable and release.json as regular files".into());
-    }
-    Ok(())
 }
 
 pub(super) fn pack(platform: &str, executable: &[u8], metadata: &[u8]) -> Result<Vec<u8>, String> {

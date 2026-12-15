@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 use tokonomi_cli::release::installation::{
-    Installation, Operation, Owner, Service, install, uninstall, upgrade,
+    Installation, Operation, Owner, Service, uninstall, upgrade,
 };
 use tokonomi_core::model::sha256_hex;
 
@@ -46,66 +46,6 @@ fn services(path: &Path) -> [Service<'_>; 4] {
             running: true,
         },
     ]
-}
-
-// Covers: R-REL-31, R-REL-34, R-REL-37
-#[test]
-fn conflict_or_failed_stage_leaves_no_second_installation_or_profile_edit() -> Test {
-    let home = TempDir::new()?;
-    let profile = home.path().join(".profile");
-    let bin = home.path().join(".local/bin/tokonomi");
-    let other = home.path().join("brew/tokonomi");
-    fs::create_dir_all(other.parent().ok_or("parent")?)?;
-    fs::write(&other, "homebrew")?;
-    fs::write(&profile, "export USER_SETTING=yes\n")?;
-    let conflict = install(&bin, Some(&other), &profile, &mut |_| Ok(()));
-    assert!(conflict.is_err_and(|e| e.contains(&other.display().to_string())));
-    assert!(!bin.exists());
-    let mut staged = false;
-    let failed = install(&bin, None, &profile, &mut |path| {
-        staged = true;
-        fs::write(path, "partial").map_err(|e| e.to_string())?;
-        Err("failed download".into())
-    });
-    assert!(staged && failed.is_err());
-    assert!(!bin.exists());
-    assert_eq!(fs::read_to_string(&other)?, "homebrew");
-    assert_eq!(fs::read_to_string(&profile)?, "export USER_SETTING=yes\n");
-    assert!(!home.path().join(".local/share/tokonomi").exists());
-    assert!(!home.path().join(".config/tokonomi").exists());
-    Ok(())
-}
-
-// Covers: R-REL-33, R-REL-37, R-REL-30
-#[test]
-fn profile_edits_preserve_existing_entries_and_do_not_duplicate_the_bin_directory() -> Test {
-    for present in [true, false] {
-        let home = TempDir::new()?;
-        let profile = home.path().join(".profile");
-        let dir = home.path().join(".local/bin");
-        let bin = dir.join("tokonomi");
-        let existing = if present {
-            format!("export PATH=\"{}:$PATH\"\n", dir.display())
-        } else {
-            String::new()
-        };
-        let before = format!("export USER_SETTING=yes\n{existing}");
-        fs::write(&profile, &before)?;
-        let message = install(&bin, None, &profile, &mut |path| {
-            fs::write(path, "verified").map_err(|e| e.to_string())
-        })?;
-        assert_eq!(fs::read(&bin)?, b"verified");
-        let after = fs::read_to_string(&profile)?;
-        assert!(after.contains(&before));
-        if present {
-            assert_eq!(after, before);
-        } else {
-            assert!(after.contains("PATH") && (after.contains(".local/bin")));
-            assert!(message.contains("PATH") || message.contains("source"));
-        }
-        assert!(!home.path().join(".local/share/tokonomi").exists());
-    }
-    Ok(())
 }
 
 // Covers: R-REL-38, R-REL-39, R-REL-40, R-REL-41, R-REL-42
@@ -236,11 +176,11 @@ const DATA: [&str; 8] = [
     ".local/share/tokonomi/tokonomi.sqlite",
     ".local/share/tokonomi/tokonomi.sqlite-wal",
     ".local/share/tokonomi/tokonomi.sqlite-shm",
-    ".local/share/tokonomi/traces/chunk.zst",
+    ".local/share/tokonomi/traces/m_local/claude_code/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/00000000.zst",
     ".config/tokonomi/config.json",
     ".config/tokonomi/credentials.json",
-    ".cache/tokonomi/pricing/rates",
-    "xdg/tokonomi/pricing/rates",
+    ".cache/tokonomi/pricing/litellm.json",
+    "xdg/tokonomi/pricing/models_dev.json",
 ];
 const KEEP: [&str; 4] = [
     "custom/custom.sqlite",

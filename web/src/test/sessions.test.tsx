@@ -127,7 +127,6 @@ it("finds child-only matches, opens the exact turn and preserves the search and 
   await user.click(screen.getByRole("link", { name: "Back to Sessions" }));
   expect(await screen.findByRole("searchbox", { name: search })).toHaveValue("needle");
   expect(await screen.findByRole("button", { name: /2 matches/i })).toBeInTheDocument();
-  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/traces/search"))).toBe(false);
 });
 
 // Covers: R-VIEW-14 R-VIEW-15 R-NAV-4

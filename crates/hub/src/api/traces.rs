@@ -1,32 +1,15 @@
-use std::collections::BTreeMap;
-use std::time::Instant;
-
 use axum::Json;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::Tool;
-use tokonomi_store::hub::{
-    SEARCH_LIMIT_CAP, SearchFilter, SessionRollup, TraceDeletion, TranscriptTurnKind,
-};
+use tokonomi_store::hub::{TraceDeletion, TranscriptTurnKind};
 use ts_rs::TS;
 
 use super::sessions::OptionalToolQuery;
 use super::{DAY_US, bad_request, format_ts_us, not_found};
 use crate::{HubState, error_response, store_err};
-
-#[derive(Deserialize)]
-pub(crate) struct TraceSearchQuery {
-    q: Option<String>,
-    tool: Option<String>,
-    machine_id: Option<String>,
-    project: Option<String>,
-    session_id: Option<String>,
-    since_us: Option<i64>,
-    until_us: Option<i64>,
-    limit: Option<usize>,
-}
 
 pub(super) fn doc_kind_to_role(kind: tokonomi_core::trace::TraceDocKind) -> &'static str {
     match kind {
@@ -48,148 +31,11 @@ fn turn_kind_to_role(kind: TranscriptTurnKind) -> &'static str {
 }
 
 #[derive(Serialize, TS)]
-#[ts(rename = "TraceSearchHit")]
-struct TraceSearchHitDto {
-    hit_id: String,
-    machine_id: String,
-    machine_hostname: String,
-    session_id: String,
-    tool: Tool,
-    project: Option<String>,
-    model: String,
-    source_hash: String,
-    seq: u64,
-    timestamp: Option<String>,
-    turn_index: usize,
-    #[ts(type = r#""user" | "assistant" | "tool_call" | "tool_result" | "thinking""#)]
-    role: &'static str,
-    snippet: String,
-    #[ts(type = "number | bigint")]
-    token_count: u64,
-}
-
-#[derive(Serialize, TS)]
-#[ts(export, rename = "TraceSearchResponse")]
-struct TraceSearchResponseDto {
-    query: String,
-    total_hits: usize,
-    elapsed_ms: u64,
-    hits: Vec<TraceSearchHitDto>,
-}
-
-#[derive(Serialize, TS)]
 #[ts(export, rename = "DeleteTracesResponse")]
 struct DeleteTracesResponseDto {
     deleted_chunks: u64,
     deleted_sessions: u64,
     usage_events_preserved: bool,
-}
-
-pub(crate) async fn trace_search_route(
-    State(state): State<HubState>,
-    Query(query): Query<TraceSearchQuery>,
-) -> Response {
-    let started = Instant::now();
-    let tool = match state.parse_tool(query.tool.as_deref()) {
-        Ok(t) => t,
-        Err(err) => return bad_request(err),
-    };
-    let clean = |v: Option<String>| {
-        v.as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "all")
-            .map(str::to_owned)
-    };
-    let filter = SearchFilter {
-        machine_id: clean(query.machine_id),
-        tool,
-        project: clean(query.project),
-        session_id: clean(query.session_id),
-        since_us: query.since_us,
-        until_us: query.until_us,
-    };
-    let q_text = query.q.unwrap_or_default();
-    let limit = query
-        .limit
-        .unwrap_or(SEARCH_LIMIT_CAP)
-        .min(SEARCH_LIMIT_CAP);
-
-    let hits =
-        match state
-            .store
-            .search_transcript_turns(state.blobs.as_ref(), &q_text, &filter, limit)
-        {
-            Ok(h) => h,
-            Err(err) => return error_response(&store_err(err)),
-        };
-    let hostnames: BTreeMap<String, String> = match state.store.list_machine_records() {
-        Ok(recs) => recs
-            .into_iter()
-            .map(|r| (r.machine_id, r.hostname))
-            .collect(),
-        Err(err) => return error_response(&store_err(err)),
-    };
-    let sessions_map: BTreeMap<(String, Tool, String), SessionRollup> =
-        match state.store.list_sessions(None) {
-            Ok(list) => list
-                .into_iter()
-                .map(|s| ((s.machine_id.clone(), s.tool, s.session_id.clone()), s))
-                .collect(),
-            Err(err) => return error_response(&store_err(err)),
-        };
-
-    let dto_hits: Vec<TraceSearchHitDto> = hits
-        .into_iter()
-        .map(|(hit, turn_index, model)| {
-            let host = hostnames
-                .get(&hit.machine_id)
-                .cloned()
-                .unwrap_or_else(|| hit.machine_id.clone());
-            let sess =
-                sessions_map.get(&(hit.machine_id.clone(), hit.tool, hit.session_id.clone()));
-            let project = sess.and_then(|s| s.project.clone());
-            let ts = hit
-                .timestamp_us
-                .or_else(|| sess.map(|s| s.first_event_us))
-                .map(format_ts_us);
-            TraceSearchHitDto {
-                hit_id: format!(
-                    "{}::{}::{}::{}::{}",
-                    hit.machine_id,
-                    hit.tool.as_str(),
-                    hit.source_hash,
-                    hit.seq,
-                    hit.doc_ordinal
-                ),
-                machine_id: hit.machine_id,
-                machine_hostname: host,
-                session_id: hit.session_id,
-                tool: hit.tool,
-                project,
-                model: model.unwrap_or_default(),
-                source_hash: hit.source_hash,
-                seq: hit.seq,
-                timestamp: ts,
-                turn_index,
-                role: doc_kind_to_role(hit.kind),
-                snippet: hit.snippet,
-                token_count: sess.map_or(0, |s| s.tokens.total()),
-            }
-        })
-        .collect();
-
-    let total_hits = dto_hits.len();
-    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    (
-        StatusCode::OK,
-        Json(TraceSearchResponseDto {
-            query: q_text,
-            total_hits,
-            elapsed_ms,
-            hits: dto_hits,
-        }),
-    )
-        .into_response()
 }
 
 #[derive(Serialize, TS)]

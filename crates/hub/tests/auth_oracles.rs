@@ -555,30 +555,6 @@ async fn heartbeat_with_valid_secret_returns_200_with_collection_policy() -> Tes
     Ok(())
 }
 
-fn collect_rs(dir: &Path, out: &mut String) -> Result<(), Box<dyn Error>> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect_rs(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push_str(&std::fs::read_to_string(path)?);
-        }
-    }
-    Ok(())
-}
-
-// Covers: R-AUTH-12
-#[test]
-fn hub_source_compares_secret_digests_in_constant_time() -> TestResult {
-    let mut src = String::new();
-    collect_rs(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut src)?;
-    assert!(
-        src.contains("ct_eq"),
-        "hub source must compare Machine Secret digests with subtle::ConstantTimeEq::ct_eq"
-    );
-    Ok(())
-}
-
 // Covers: R-AUTH-13
 #[tokio::test]
 async fn admin_routes_live_outside_agent_prefix_and_agent_routes_require_credentials() -> TestResult

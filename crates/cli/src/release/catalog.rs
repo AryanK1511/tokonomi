@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -81,32 +80,6 @@ pub fn select(history: &[Release], selector: Option<&str>) -> Result<String, Str
     }
 }
 
-pub fn listing(history: &[Release]) -> String {
-    let mut rows: Vec<_> = published(history).collect();
-    rows.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
-    let mut output = String::new();
-    let stable = select(history, None).ok();
-    let rc = select(history, Some("rc")).ok();
-    for (v, r) in rows {
-        let (channel, active) = if v.stable() {
-            ("stable", &stable)
-        } else {
-            ("rc", &rc)
-        };
-        let marker = if active.as_ref() == Some(&r.label) {
-            "*"
-        } else {
-            " "
-        };
-        let _ = writeln!(
-            output,
-            "{marker} {channel} {} {} {}",
-            r.label, r.commit, r.url
-        );
-    }
-    output
-}
-
 pub(super) fn eligible(target: &str, history: &[Release]) -> Result<(), String> {
     let v = Version::parse(target)?;
     if !v.stable() || published(history).any(|(other, _)| other.stable() && other >= v) {
@@ -117,71 +90,17 @@ pub(super) fn eligible(target: &str, history: &[Release]) -> Result<(), String> 
     Ok(())
 }
 
-pub fn reserve_candidate(
-    version: &str,
-    commit: &str,
-    history: &[Release],
-    reservations: &mut Vec<Release>,
-    retry: Option<&str>,
-) -> Result<String, String> {
-    eligible(version, history)?;
-    let prefix = format!("{version}-rc.");
-    if let Some(label) = retry {
-        if !Version::parse(label)?.stable()
-            && label.starts_with(&prefix)
-            && !history.iter().any(|r| r.published && r.label == label)
-            && reservations
-                .iter()
-                .any(|r| r.label == label && !r.published && r.commit == commit)
-        {
-            return Ok(label.into());
-        }
-        return Err("retry requires an unpublished reservation at the original commit".into());
-    }
-    let next = history
-        .iter()
-        .chain(reservations.iter())
-        .filter_map(|r| number(r.label.strip_prefix(&prefix)?))
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or("RC number exhausted")?;
-    let label = format!("{prefix}{next}");
-    reservations.push(Release {
-        label: label.clone(),
-        commit: commit.into(),
-        published: false,
-        url: String::new(),
-    });
-    Ok(label)
-}
-
-pub fn installer_target(
-    args: &[&str],
+pub fn installer_bin(
     platform: &str,
     home: &Path,
     local_app_data: &Path,
-) -> Result<(PathBuf, String), String> {
+) -> Result<PathBuf, String> {
     if !super::PLATFORMS.contains(&platform) {
         return Err(format!("unsupported platform: {platform}"));
     }
-    let (channel, version, bin) = if platform == "windows-x64" {
-        (
-            "-Channel",
-            "-Version",
-            local_app_data.join("Tokonomi/bin/tokonomi.exe"),
-        )
+    if platform == "windows-x64" {
+        Ok(local_app_data.join("Tokonomi/bin/tokonomi.exe"))
     } else {
-        ("--channel", "--version", home.join(".local/bin/tokonomi"))
-    };
-    let target = match args {
-        [] => "stable",
-        [key, value] if *key == version => {
-            Version::parse(value)?;
-            value
-        }
-        [key, value] if *key == channel && matches!(*value, "stable" | "rc") => value,
-        _ => return Err(format!("expected {channel} stable|rc or {version} <label>")),
-    };
-    Ok((bin, target.to_string()))
+        Ok(home.join(".local/bin/tokonomi"))
+    }
 }

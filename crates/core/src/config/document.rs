@@ -100,11 +100,6 @@ struct RawTokonomiConfig {
     sources: SourcesSection,
     #[serde(default)]
     watcher: WatcherSection,
-    // Read pre-removal config files without reintroducing their settings.
-    #[serde(default, rename = "subscriptions")]
-    _subscriptions: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "usage_mappings")]
-    _usage_mappings: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     reporting_time_zone: Option<String>,
     #[serde(default)]

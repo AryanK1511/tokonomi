@@ -1,13 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn isolated(home: &Path, bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
@@ -102,114 +98,6 @@ fn bare_cli_refuses_unmanaged_update_and_noninteractive_purge_without_creating_c
         assert!(!root.join(".config/tokonomi/config.json").exists());
         assert_eq!(fs::read(&marker)?, b"keep");
         assert!(bin.exists());
-    }
-    Ok(())
-}
-
-// Covers: R-REL-12, R-REL-13, R-REL-16, R-REL-22, R-REL-25, R-REL-28
-#[test]
-fn release_recipes_are_available_without_running_a_nested_build_or_publish() -> Test {
-    let justfile = fs::read_to_string(root().join("justfile"))?;
-    for recipe in [
-        "release-build",
-        "release-check",
-        "release-rc",
-        "release-promote",
-        "release-homebrew",
-        "release-list",
-    ] {
-        let line = justfile
-            .lines()
-            .find(|l| l.split([' ', ':']).next() == Some(recipe))
-            .ok_or_else(|| format!("missing just {recipe}"))?;
-        let (signature, _) = line.split_once(':').ok_or("missing recipe")?;
-        let takes_version = matches!(recipe, "release-promote" | "release-homebrew");
-        assert_eq!(
-            signature.split_whitespace().count(),
-            if takes_version { 2 } else { 1 },
-            "{recipe}"
-        );
-    }
-    Ok(())
-}
-
-// Covers: R-REL-19, R-REL-24, R-REL-21, R-REL-26, INV-7
-#[test]
-fn publication_workflows_require_explicit_dispatch_and_cover_the_platform_matrix() -> Test {
-    let mut workflows = String::new();
-    for file in fs::read_dir(root().join(".github/workflows"))? {
-        let path = file?.path();
-        if !matches!(
-            path.extension().and_then(|s| s.to_str()),
-            Some("yaml" | "yml")
-        ) {
-            continue;
-        }
-        let text = fs::read_to_string(path)?
-            .lines()
-            .filter(|s| !s.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !text.contains("release") || !text.contains("contents: write") {
-            continue;
-        }
-        assert!(
-            text.contains("workflow_dispatch:") || text.contains("workflow_call:"),
-            "unexpected publication trigger"
-        );
-        for forbidden in [
-            "push:",
-            "schedule:",
-            "pull_request:",
-            "workflow_run:",
-            "gh release delete",
-            "--clobber",
-            "git push --force",
-        ] {
-            assert!(!text.contains(forbidden), "{forbidden}");
-        }
-        workflows.push_str(&text);
-    }
-    assert!(
-        workflows.contains("workflow_dispatch:"),
-        "missing manual release workflow"
-    );
-    for os in ["macos", "linux", "windows"] {
-        assert!(workflows.contains(os));
-    }
-    assert!(workflows.contains("arm64") || workflows.contains("aarch64"));
-    assert!(workflows.contains("x64") || workflows.contains("x86_64"));
-    Ok(())
-}
-
-// Covers: R-REL-29, R-REL-32, R-REL-35, R-REL-37
-#[test]
-fn both_installers_offer_selection_and_route_existing_installations_to_upgrade() -> Test {
-    for (file, channel, version) in [
-        ("install.sh", "--channel", "--version"),
-        ("install.ps1", "channel", "version"),
-    ] {
-        let path = root().join(file);
-        assert!(path.is_file(), "missing {file}");
-        let installer = fs::read_to_string(path)?
-            .lines()
-            .filter(|s| !s.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase();
-        for required in [channel, version, "upgrade", "sha256sums"] {
-            assert!(installer.contains(required), "{file}: {required}");
-        }
-        for forbidden in [
-            "sudo ",
-            "-verb runas",
-            "agent enroll",
-            "agent run",
-            "hub serve",
-            "install-service",
-        ] {
-            assert!(!installer.contains(forbidden), "{file}: {forbidden}");
-        }
     }
     Ok(())
 }

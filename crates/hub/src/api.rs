@@ -25,7 +25,7 @@ pub(crate) use attribution::attribution_route;
 pub(crate) use machines::machines_route;
 pub(crate) use overview::overview_route;
 pub(crate) use sessions::{session_detail_route, sessions_route};
-pub(crate) use traces::{delete_traces_route, trace_search_route, trace_session_route};
+pub(crate) use traces::{delete_traces_route, trace_session_route};
 
 #[derive(serde::Serialize, ts_rs::TS)]
 #[ts(

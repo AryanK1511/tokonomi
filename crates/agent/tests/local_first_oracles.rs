@@ -538,10 +538,19 @@ fn trace_syncer_uploads_only_local_unsynced_chunks_in_order_with_backfill_thrott
     let local_id = store.local_machine_id()?;
     store.create_remote_machine("m_remote", "remote-box", b"secret", 1_000)?;
 
-    // Build two large-ish local chunks so backfill throttling produces a non-zero sleep,
-    // plus one remote chunk that must never be uploaded.
-    let payload_a = vec![b'a'; CHUNK_TARGET_BYTES + 128];
+    // Build an incompressible first chunk (> 1 MiB compressed) so backfill throttling
+    // produces a real non-zero sleep, plus one remote chunk that must never be uploaded.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let payload_a: Vec<u8> = (0..CHUNK_TARGET_BYTES + 65_536)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state & 0xff) as u8
+        })
+        .collect();
     let zst_a = encode_chunk(&payload_a)?.compressed;
+    assert!(zst_a.len() > CHUNK_TARGET_BYTES);
     let zst_b = encode_chunk(b"{\"type\":\"user\"}\n")?.compressed;
     let hash = "1111111111111111111111111111111111111111111111111111111111111111";
     let key0 = blob_key(&local_id, Tool::ClaudeCode, hash, 0);
@@ -625,6 +634,10 @@ fn trace_syncer_uploads_only_local_unsynced_chunks_in_order_with_backfill_thrott
     )?;
     // Chunk 0 got HTTP 200 (marked synced); chunk 1 got HTTP 503 (remains unsynced).
     assert_eq!(outcome.chunks_uploaded, 1);
+    assert!(
+        sleeps.iter().any(|d| !d.is_zero()),
+        "expected backfill throttle sleep, got {sleeps:?}"
+    );
     let uploads: Vec<_> = recorder
         .requests()
         .into_iter()
@@ -638,7 +651,7 @@ fn trace_syncer_uploads_only_local_unsynced_chunks_in_order_with_backfill_thrott
     Ok(())
 }
 
-// Covers: R-LFT-17
+// Covers: R-LFT-16
 #[test]
 fn trace_syncer_preserves_original_bytes_and_digest_on_replay() -> TestResult {
     let mut store = TokonomiStore::open_in_memory()?;
@@ -821,7 +834,7 @@ fn trace_syncer_warns_and_skips_missing_or_corrupt_local_blobs_without_stalling(
     Ok(())
 }
 
-// Covers: R-LFT-11 R-CL-2 R-CX-1 R-CX-4 R-AGNT-13
+// Covers: R-LFT-11
 #[test]
 fn trace_archive_uses_recorded_session_ids_even_when_filenames_differ() -> TestResult {
     let dir = TempDir::new()?;
@@ -949,11 +962,6 @@ fn offline_history_retries_preserve_each_response_and_exclude_local_context() ->
         .collect();
     assert_eq!(ingests.len(), 2);
     assert_eq!(ingests[0].body, ingests[1].body);
-    let wire: Value = serde_json::from_slice(&ingests[0].body)?;
-    for event in wire["events"].as_array().ok_or("events")? {
-        assert!(event.get("billing_method").is_none());
-        assert!(event.get("plan").is_none());
-    }
     assert_eq!(
         serde_json::from_slice::<Value>(&ingests[0].body)?,
         serde_json::json!({"events":expected})

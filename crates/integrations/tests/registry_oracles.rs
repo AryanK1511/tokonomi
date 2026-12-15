@@ -245,16 +245,16 @@ fn discovery_rejects_traversal_collisions_commands_and_symlinks_individually() -
 }
 
 proptest! {
- // Covers: R-INT-1 R-HIST-2 INV-2
- #[test]
- fn valid_uninstalled_ids_survive_wire_roundtrip(s in "[a-z][a-z0-9_]{0,63}"){
+// Covers: R-INT-1
+#[test]
+fn valid_uninstalled_ids_survive_wire_roundtrip(s in "[a-z][a-z0-9_]{0,63}"){
    let t:Tool=serde_json::from_value(json!(s)).map_err(|e|TestCaseError::fail(e.to_string()))?;
    prop_assert_eq!(t.as_str(),&s);
    prop_assert_eq!(serde_json::to_value(t).ok(),Some(json!(s)));
  }
 }
 
-// Covers: R-INT-3 R-CAT-2 R-VIEW-1
+// Covers: R-INT-3
 #[test]
 fn dashboard_and_scanner_have_no_parallel_closed_tool_lists() -> ResultTest {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -290,35 +290,7 @@ fn dashboard_and_scanner_have_no_parallel_closed_tool_lists() -> ResultTest {
     Ok(())
 }
 
-// Covers: R-INT-9
-#[test]
-fn collection_and_inventory_have_no_provider_account_workers() -> ResultTest {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    for file in [
-        "cli/src/commands/agent.rs",
-        "cli/src/commands/hub.rs",
-        "agent/src/lib.rs",
-        "integrations/src/registry.rs",
-    ] {
-        let source = fs::read_to_string(crates.join(file))?;
-        for retired in [
-            "account::worker",
-            "account_inventory",
-            "mod accounts;",
-            "providers::PROVIDERS",
-            "poll_due(",
-            "SystemVault",
-        ] {
-            assert!(
-                !source.contains(retired),
-                "{file} still references {retired}"
-            );
-        }
-    }
-    Ok(())
-}
-
-// Covers: R-INT-8 R-CX-1 R-CX-4 R-CX-5 R-SYNC-2
+// Covers: R-INT-8 R-CX-1 R-CX-4 R-CX-5
 #[test]
 fn codex_carries_turn_metadata_across_checkpoint_without_importing_plans() -> ResultTest {
     let prefix = concat!(
@@ -352,9 +324,6 @@ fn codex_carries_turn_metadata_across_checkpoint_without_importing_plans() -> Re
         assert_eq!(event.model, "other");
     }
     for (seq, event) in events.iter().enumerate() {
-        let record = serde_json::to_value(event)?;
-        assert!(record.get("billing_method").is_none());
-        assert!(record.get("plan").is_none());
         assert_eq!(
             event.event_id,
             compute_event_id(Tool::Codex, "child", &format!("seq:{seq}"))
@@ -367,7 +336,7 @@ fn codex_carries_turn_metadata_across_checkpoint_without_importing_plans() -> Re
     Ok(())
 }
 
-// Covers: R-BILL-1 R-SYNC-2 R-INT-8
+// Covers: R-BILL-1 R-INT-8
 #[test]
 fn claude_only_reports_explicit_response_charges_and_keeps_zero() -> ResultTest {
     let mut log = String::new();
@@ -387,9 +356,6 @@ fn claude_only_reports_explicit_response_charges_and_keeps_zero() -> ResultTest 
     assert_eq!(events.len(), 4);
     for (e, provider, charge) in [(&events[0], "anthropic", 0), (&events[1], "bedrock", 136)] {
         assert_eq!(e.provider.as_deref(), Some(provider));
-        let record = serde_json::to_value(e)?;
-        assert!(record.get("billing_method").is_none());
-        assert!(record.get("plan").is_none());
         assert_eq!(e.actual_spend_nanodollars, Some(charge));
     }
     for e in &events[2..] {

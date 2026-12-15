@@ -1,8 +1,6 @@
 use serde_json::{Value, json};
 use tokonomi_core::model::Tool;
-use tokonomi_integrations::config::{
-    CollectionPolicy, ConfigError, HubConfig, default_tokonomi_config_json, parse_tokonomi_config,
-};
+use tokonomi_integrations::config::{ConfigError, HubConfig, parse_tokonomi_config};
 
 fn default_config() -> Value {
     json!({
@@ -84,39 +82,6 @@ fn bind_address_follows_server_url_scheme() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-// Covers: R-CFG-42, R-LFT-6
-#[test]
-fn default_config_and_resolved_policy_omit_trace_redaction()
--> Result<(), Box<dyn std::error::Error>> {
-    let config = default_tokonomi_config_json();
-    let value: Value = serde_json::from_str(&config)?;
-    for section in [&value["capture"], &value["hub"]["logging"]] {
-        assert_eq!(section["traces"], true);
-        assert!(section.get("redaction").is_none(), "{section}");
-    }
-    assert_eq!(value["sync"], json!({"usage":true,"traces":true}));
-    let policy = parse_hub_config(&config)?.collection_policy("m_x");
-    assert!(serde_json::to_value(policy)?.get("redaction").is_none());
-    Ok(())
-}
-
-// Covers: R-CFG-42, R-CFG-9
-#[test]
-fn obsolete_redaction_is_unknown_even_with_valid_patterns() {
-    let old = json!({"enabled":false,"extra_patterns":["example"]});
-    for config in [
-        json!({"capture":{"redaction":old}}),
-        json!({"hub":{"logging":{"redaction":old}}}),
-        json!({"hub":{"machines":{"m_x":{"hostname":"x","logging":{"redaction":old}}}}}),
-    ] {
-        let result = parse_tokonomi_config(&config.to_string());
-        assert!(
-            result.is_err_and(|e| e.message.contains("redaction")),
-            "{config}"
-        );
-    }
-}
-
 // Covers: R-CFG-9
 #[test]
 fn unknown_keys_and_tools_are_rejected_by_name() {
@@ -145,30 +110,6 @@ fn unknown_keys_and_tools_are_rejected_by_name() {
         err.err()
             .is_some_and(|e| e.line == Some(2) && e.column.is_some())
     );
-}
-
-// Covers: R-CFG-10
-#[test]
-fn default_config_text_parses_to_hub_defaults() -> Result<(), Box<dyn std::error::Error>> {
-    let text = default_tokonomi_config_json();
-    let value = serde_json::from_str::<Value>(&text)?;
-    assert_eq!(value["hub"], default_config()["hub"]);
-    let config = parse_hub_config(&text)?;
-    assert_eq!(config.server_url, "http://127.0.0.1:7742");
-    assert!(config.machines.is_empty());
-    for key in ["usage_mappings", "subscriptions"] {
-        assert!(value.get(key).is_none());
-    }
-    Ok(())
-}
-
-fn policy(traces: bool, tools: &[Tool]) -> CollectionPolicy {
-    CollectionPolicy {
-        traces,
-        tools: tools.to_vec(),
-        exclude_projects: vec![],
-        exclude_trace_projects: vec![],
-    }
 }
 
 // Covers: R-CFG-24
@@ -202,13 +143,4 @@ fn collection_policy_replaces_set_fields_and_inherits_omitted_ones()
     assert_eq!(parsed.collection_policy("m_c"), parsed.logging);
     assert_eq!(parsed.collection_policy("m_unknown"), parsed.logging);
     Ok(())
-}
-
-// Covers: R-CFG-31
-#[test]
-fn collection_policy_allows_only_listed_tools() {
-    let p = policy(true, &[Tool::Codex]);
-    assert!(p.allows_tool(Tool::Codex));
-    assert!(!p.allows_tool(Tool::ClaudeCode));
-    assert!(!p.allows_tool(Tool::Antigravity));
 }

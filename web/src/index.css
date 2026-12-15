@@ -104,19 +104,6 @@
   border-radius: 9999px;
 }
 
-/* Shiki block normalization */
-.tokonomi-shiki pre {
-  margin: 0;
-  padding: 0.875rem 1rem;
-  border-radius: 0.5rem;
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  line-height: 1.55;
-  overflow-x: auto;
-  background-color: var(--bg-canvas) !important;
-  border: 1px solid var(--border-hairline);
-}
-
 mark.trace-hit {
   background-color: color-mix(in srgb, var(--accent) 26%, transparent);
   color: inherit;

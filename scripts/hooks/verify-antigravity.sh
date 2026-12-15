@@ -30,7 +30,7 @@ else
 fi
 
 # Skip verification on pure Q&A / docs turns where no code, spec, or gate files changed.
-dirty="$(git status --porcelain -- Cargo.toml Cargo.lock crates SPEC.md spec scripts/hooks 2>/dev/null || true)"
+dirty="$(git status --porcelain -- Cargo.toml Cargo.lock crates spec scripts/hooks 2>/dev/null || true)"
 if [[ -z "$dirty" ]]; then
   echo '{}'
   exit 0

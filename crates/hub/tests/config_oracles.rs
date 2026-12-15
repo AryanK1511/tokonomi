@@ -568,24 +568,24 @@ async fn trace_chunks_are_discarded_with_200_while_traces_off() -> TestResult {
     config["hub"]["logging"]["traces"] = json!(false);
     let hub = Hub::with_config(&config)?;
     let (_, secret) = hub.enroll_new("laptop").await?;
-    let before: Vec<_> = std::fs::read_dir(hub.dir.path())?
-        .filter_map(Result::ok)
-        .map(|e| e.file_name())
-        .collect();
-    let reply = hub
-        .agent_post(
-            "/api/v1/agent/traces/chunks",
-            &secret,
-            json!({ "tool": "claude_code", "source_path": "a.jsonl", "offset": 0, "data": "" }),
-        )
-        .await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body["collection_policy"]["traces"], json!(false));
-    let after: Vec<_> = std::fs::read_dir(hub.dir.path())?
-        .filter_map(Result::ok)
-        .map(|e| e.file_name())
-        .collect();
-    assert_eq!(before.len(), after.len());
+    let encoded = tokonomi_core::trace::encode_chunk(b"{\"type\":\"user\"}\n")?;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/agent/traces/chunks")
+        .header("authorization", format!("Bearer {secret}"))
+        .header("content-type", "application/zstd")
+        .header("x-tokonomi-tool", "claude_code")
+        .header("x-tokonomi-session-id", "s1")
+        .header("x-tokonomi-source-hash", "a".repeat(64))
+        .header("x-tokonomi-seq", "0")
+        .header("x-tokonomi-sha256", &encoded.sha256)
+        .body(Body::from(encoded.compressed))?;
+    let Ok(resp) = router(hub.state.clone()).oneshot(req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let body: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(body["collection_policy"]["traces"], json!(false));
+    assert!(hub.state.store().list_trace_chunks(None)?.is_empty());
     Ok(())
 }
 

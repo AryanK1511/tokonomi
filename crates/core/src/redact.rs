@@ -2,17 +2,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-const REDACTED: &str = "[REDACTED]";
-
 static TOKONOMI_SECRET: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"tk[js]_[A-Za-z0-9_-]+").ok());
-
-pub fn redact_secrets(input: &str) -> String {
-    match TOKONOMI_SECRET.as_ref() {
-        Some(re) => re.replace_all(input, REDACTED).into_owned(),
-        None => input.to_owned(),
-    }
-}
 
 // Usage metadata and integration identifiers must not carry credentials.
 static CREDENTIAL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {

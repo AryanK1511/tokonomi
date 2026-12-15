@@ -6,8 +6,6 @@ import { UsageBreakdown } from "@/components/activity/UsageBreakdown";
 import { ChevronDown, Undo2, X } from "lucide-react";
 import { useOverviewQuery, type BurnPoint, type OverviewResponse } from "@/api/hub/overview";
 import { useSessionsQuery } from "@/api/hub/sessions";
-import { scanning, useInitialScanQuery } from "@/api/hub/initial-scan";
-import { InitialScan } from "@/components/activity/InitialScan";
 import type { Measure } from "@/api/hub/types";
 import { UsageChart } from "@/components/activity/UsageChart";
 import { ToolUsage } from "@/components/activity/ToolUsage";
@@ -149,20 +147,20 @@ const rangeKeys = ["range", "since_us", "until_us"];
 export function OverviewPage() {
   const { filters, params, setParams, zone } = useActivity();
   const { data, error, refetch } = useOverviewQuery(filters);
-  const { data: scan, isError: scanError } = useInitialScanQuery();
   const { data: progress } = useProgressQuery();
-  const { local, tools } = useCatalog();
+  const { tools } = useCatalog();
   const included = (selection: string | string[] | undefined, id: string) =>
     !selection || selection === "all" || (Array.isArray(selection) ? selection.includes(id) : selection === id);
   const selectedMachines = progress?.machines.filter(
     (machine) => machine.status === "online" && included(filters.machine_id, machine.machine_id),
   );
-  const showLocal = !scanError && local && included(filters.machine_id, local);
-  const importing = selectedMachines?.some((machine) =>
-    Object.entries(machine.tools).some(([id, { usage }]) =>
-      included(filters.tool, id) && usage.processed < usage.total,
+  const importing = Boolean(
+    selectedMachines?.some((machine) =>
+      Object.entries(machine.tools).some(
+        ([id, { usage }]) => included(filters.tool, id) && usage.processed < usage.total,
+      ),
     ),
-  ) || Boolean(showLocal && !filters.tool && scanning(scan));
+  );
   const failed = tools.filter((tool) => included(filters.tool, tool.id) &&
     tool.machines.some((source) => source.status === "error" && source.allowed &&
       selectedMachines?.some((machine) => machine.machine_id === source.machine_id)),
@@ -216,7 +214,6 @@ export function OverviewPage() {
 
   return (
     <>
-      {scan && showLocal && <InitialScan scan={scan} />}
       {(importing || failed.length > 0) && (
         <p className="mb-4 text-sm text-[var(--text-secondary)]" role="status">
           {importing

@@ -1,11 +1,8 @@
 #[path = "release/support.rs"]
 mod support;
 
-use std::path::Path;
 use support::{COMMIT, PLATFORMS, TestSigner, candidate};
-use tokonomi_cli::release::{
-    Signature, installer_target, package, verify_archive_paths, verify_package,
-};
+use tokonomi_cli::release::{Signature, package, verify_package};
 use tokonomi_core::model::sha256_hex;
 
 const RC: &str = "0.2.0-rc.10";
@@ -50,7 +47,7 @@ fn each_platform_has_separately_authenticated_metadata_and_unchanged_payload() -
     Ok(())
 }
 
-// Covers: R-REL-8, R-REL-9, R-REL-35, R-REL-36
+// Covers: R-REL-8, R-REL-35, R-REL-36
 #[test]
 fn unsigned_wrong_key_wrong_target_and_tampered_assets_are_rejected() -> Result<(), String> {
     let signer = TestSigner("trusted");
@@ -86,79 +83,6 @@ fn unsigned_wrong_key_wrong_target_and_tampered_assets_are_rejected() -> Result<
             "mutation {mutation}"
         );
     }
-    Ok(())
-}
-
-// Covers: R-REL-7, R-REL-36
-#[test]
-fn archives_require_exactly_two_regular_siblings() -> Result<(), String> {
-    for executable in ["tokonomi", "tokonomi.exe"] {
-        let binary = (Path::new(executable), false);
-        let metadata = (Path::new("release.json"), false);
-        verify_archive_paths(&[binary, metadata], executable)?;
-        for invalid in [
-            vec![binary],
-            vec![binary, binary, metadata],
-            vec![(binary.0, true), metadata],
-            vec![binary, (metadata.0, true)],
-        ] {
-            assert!(verify_archive_paths(&invalid, executable).is_err());
-        }
-        for extra in [
-            "../escape",
-            "/etc/passwd",
-            r"..\escape",
-            "other",
-            "nested/tokonomi",
-        ] {
-            assert!(
-                verify_archive_paths(&[metadata, binary, (Path::new(extra), false)], executable)
-                    .is_err()
-            );
-        }
-    }
-    Ok(())
-}
-
-// Covers: R-REL-29, R-REL-30, R-REL-1, R-REL-5
-#[test]
-fn installer_selectors_and_destinations_are_platform_specific() -> Result<(), String> {
-    let home = Path::new("home");
-    let local = Path::new("appdata");
-    for platform in PLATFORMS {
-        let windows = platform == "windows-x64";
-        let (channel, version, dest) = if windows {
-            (
-                "-Channel",
-                "-Version",
-                local.join("Tokonomi/bin/tokonomi.exe"),
-            )
-        } else {
-            ("--channel", "--version", home.join(".local/bin/tokonomi"))
-        };
-        let target = |args: &[&str]| installer_target(args, platform, home, local);
-        for (args, expected) in [
-            (vec![channel, "rc"], "rc"),
-            (vec![], "stable"),
-            (vec![version, RC], RC),
-            (vec![channel, "stable"], "stable"),
-        ] {
-            assert_eq!(target(&args)?, (dest.clone(), expected.into()));
-        }
-        for args in [
-            vec![version, RC, channel, "rc"],
-            vec![version, "stable"],
-            vec![channel, RC],
-            vec![channel, "beta"],
-            vec![channel, "rc", channel, "stable"],
-            vec![version],
-            vec!["--prefix", "elsewhere"],
-            vec!["-InstallDir", "elsewhere"],
-        ] {
-            assert!(target(&args).is_err(), "{args:?}");
-        }
-    }
-    assert!(installer_target(&[], "windows-arm64", home, local).is_err());
     Ok(())
 }
 

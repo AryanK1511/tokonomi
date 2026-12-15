@@ -50,7 +50,6 @@ describe("Settings", () => {
     const etag = hub.currentEtag();
     renderAppAt("/settings");
     await screen.findByLabelText("Database path");
-    expect(screen.queryByRole("link", { name: "Subscriptions" })).toBeNull();
     expect(screen.getByText(/take effect on restart/)).toBeVisible();
     expect(screen.getByLabelText("Debounce (ms)")).toHaveValue(300);
     edit("Database path", "/new/store.sqlite");
@@ -61,8 +60,6 @@ describe("Settings", () => {
     await user.click(screen.getByRole("switch", { name: "Collect local logs on this Hub" }));
     await user.click(screen.getByRole("link", { name: "Privacy & Storage" }));
     expect(screen.getByText(/synced transcripts can contain secrets/i)).toBeVisible();
-    expect(screen.queryByText(/redact/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/redact/i)).not.toBeInTheDocument();
     edit("Trace retention (days)", "30");
     for (const name of [
       "Capture local traces",

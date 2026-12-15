@@ -4,7 +4,6 @@ import type {
   AttributionResponse,
   AttributionRow,
 } from "@/api/hub/attribution";
-import type { ScanProgress } from "@/api/hub/initial-scan";
 import type {
   Integration,
   IntegrationSettings,
@@ -27,8 +26,6 @@ import type {
 import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
-  TraceSearchHit,
-  TraceSearchResponse,
   TraceSessionResponse,
   TraceTurn,
 } from "@/api/hub/traces";
@@ -764,8 +761,6 @@ class HubFixture {
     return { revision: this.currentRevision(), status: 200 };
   }
 
-  getInitialScan(): ScanProgress | null { return null; }
-
   getProgress() {
     return {
       machines: this.machines.map(({ machine_id, status }) => ({
@@ -788,7 +783,6 @@ class HubFixture {
   rawJson: string = JSON.stringify(INITIAL_CONFIG, null, 2);
   configVersion = 1;
   parseError: string | null = null;
-  configUpdatedAt = new Date().toISOString();
 
   reset(): void {
     this.integrations = makeIntegrations();
@@ -802,7 +796,6 @@ class HubFixture {
     this.rawJson = JSON.stringify(INITIAL_CONFIG, null, 2);
     this.configVersion = 1;
     this.parseError = null;
-    this.configUpdatedAt = new Date().toISOString();
   }
 
   currentRevision(): string {
@@ -893,19 +886,9 @@ class HubFixture {
 
     const totalApi = byTool.reduce((s, t) => s + t.cost_nanodollars, 0);
     const points = makeBurnSeries();
-    const totalInputSide =
-      totalTokens.input_tokens +
-      totalTokens.cache_read_tokens +
-      totalTokens.cache_write_5m_tokens +
-      totalTokens.cache_write_1h_tokens;
-    const cacheHitBps =
-      totalInputSide > 0
-        ? Math.round((totalTokens.cache_read_tokens * 10_000) / totalInputSide)
-        : 0;
 
     return {
       range,
-      generated_at: new Date().toISOString(),
       total_tokens: totalTokens,
       cost_nanodollars: totalApi,
       since_us: points[0].start_us,
@@ -913,11 +896,7 @@ class HubFixture {
       interval: "day",
       time_zone: "UTC",
       actual_spend_nanodollars: "9870000000",
-      active_machine_count: this.machines.filter((m) => m.status === "online").length,
-      total_machine_count: this.machines.length,
       session_count: byTool.reduce((s, t) => s + t.session_count, 0),
-      subagent_share_bps: 3140,
-      cache_hit_ratio_bps: cacheHitBps,
       by_tool: byTool,
       burn_series: points.map((point) => {
         const values = Object.fromEntries(
@@ -936,12 +915,10 @@ class HubFixture {
           total_nanodollars: Object.values(values).reduce((n, x) => n + x, 0),
         };
       }),
-      machines: this.machines,
       unpriced_models: byTool.some((row) => row.unpriced_events)
         ? ["claude-experimental-preview-202612"]
         : [],
       unpriced_events: byTool.reduce((sum, row) => sum + row.unpriced_events, 0),
-      auto_review_estimates: { "gpt-5.6-luna": 12 },
     };
   }
 
@@ -1254,59 +1231,6 @@ class HubFixture {
     return found ? makeSessionDetail(found) : null;
   }
 
-  searchTraces(
-    query: string,
-    filters?: { tool?: string; machine_id?: string },
-  ): TraceSearchResponse {
-    const q = query.trim().toLowerCase();
-    const hits: TraceSearchHit[] = [];
-
-    for (const session of this.sessions) {
-      if (!session.has_traces) continue;
-      if (filters?.tool && filters.tool !== "all" && session.tool !== filters.tool) continue;
-      if (
-        filters?.machine_id &&
-        filters.machine_id !== "all" &&
-        session.machine_id !== filters.machine_id
-      )
-        continue;
-
-      const key = `${session.machine_id}::${session.tool}::${session.session_id}`;
-      const turns = this.transcripts[key] ?? [];
-      for (const turn of turns) {
-        const matches =
-          !q ||
-          turn.content.toLowerCase().includes(q) ||
-          (turn.tool_name?.toLowerCase().includes(q) ?? false);
-        if (!matches) continue;
-        const snippet = buildSnippet(turn.content, q);
-        hits.push({
-          hit_id: `${key}#${turn.turn_index}`,
-          machine_id: session.machine_id,
-          machine_hostname: session.machine_hostname,
-          session_id: session.session_id,
-          tool: session.tool,
-          project: session.project,
-          model: session.model,
-          timestamp: turn.timestamp,
-          turn_index: turn.turn_index,
-          role: turn.role,
-          snippet,
-          source_hash: `src-${session.session_id}`,
-          seq: turn.turn_index,
-          token_count: sumTokens(session.tokens),
-        });
-      }
-    }
-
-    return {
-      query,
-      total_hits: hits.length,
-      elapsed_ms: 4,
-      hits,
-    };
-  }
-
   getTraceSession(
     machineId: string,
     sessionId: string,
@@ -1402,21 +1326,11 @@ class HubFixture {
     this.rawJson = formatConfigJson(this.config);
     this.configVersion += 1;
     this.parseError = null;
-    this.configUpdatedAt = new Date().toISOString();
     return { ok: true, response: this.getConfig() };
   }
 
   simulateExternalConfigEdit(): void {
     this.configVersion += 1;
-    this.configUpdatedAt = new Date().toISOString();
-  }
-
-  simulateBrokenExternalJson(): void {
-    this.rawJson =
-      '{\n  "hub": {\n    "server": { "url": "https://hub.tokonomi.ts.net" },\n  // trailing comma & comment syntax error\n}';
-    this.parseError = "JSON parse error at line 4, column 3: unexpected token '/'";
-    this.configVersion += 1;
-    this.configUpdatedAt = new Date().toISOString();
   }
 }
 

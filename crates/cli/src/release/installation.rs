@@ -44,7 +44,7 @@ pub enum Operation {
 
 use super::{catalog::Version, err};
 use std::fs;
-use tokonomi_core::{fs::write_atomic, model::sha256_hex};
+use tokonomi_core::model::sha256_hex;
 type Run<'a> = dyn FnMut(Operation) -> Result<(), String> + 'a;
 
 fn start(service: &Service<'_>, run: &mut Run<'_>) -> Result<(), String> {
@@ -210,77 +210,4 @@ pub(super) fn path_edit(dir: &Path) -> String {
             .replace('$', "\\$")
             .replace('`', "\\`")
     )
-}
-
-pub fn install(
-    destination: &Path,
-    existing_on_path: Option<&Path>,
-    profile: &Path,
-    stage: &mut dyn FnMut(&Path) -> Result<(), String>,
-) -> Result<String, String> {
-    let dir = destination.parent().ok_or("invalid destination")?;
-    if let Some(other) = existing_on_path.or_else(|| {
-        destination
-            .try_exists()
-            .unwrap_or(true)
-            .then_some(destination)
-    }) {
-        return Err(format!(
-            "{} already exists. Upgrade it or uninstall before switching.",
-            other.display()
-        ));
-    }
-    let metadata = dir.join("release.json");
-    if metadata.symlink_metadata().is_ok() {
-        return Err(format!("{} is occupied", metadata.display()));
-    }
-    fs::create_dir_all(dir).map_err(err)?;
-    let tmp = tempfile::tempdir_in(dir).map_err(err)?;
-    let exe = tmp
-        .path()
-        .join(destination.file_name().ok_or("invalid executable")?);
-    stage(&exe)?;
-    let original = match fs::read_to_string(profile) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(err(e)),
-    };
-    let patch = !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .any(|p| p == dir)
-        && !original
-            .lines()
-            .any(|s| s.contains("PATH=") && s.contains(dir.to_string_lossy().as_ref()));
-    let staged = tmp.path().join("release.json");
-    fs::hard_link(&exe, destination).map_err(err)?;
-    let mut linked = false;
-    let result = (|| {
-        if staged.is_file() {
-            fs::hard_link(&staged, &metadata).map_err(err)?;
-            linked = true;
-        }
-        if patch {
-            if profile.is_symlink() {
-                return Err("refusing to overwrite a linked profile".into());
-            }
-            write_atomic(profile, format!("{original}{}", path_edit(dir)).as_bytes())
-                .map_err(err)?;
-        }
-        Ok(format!(
-            "Installed {}. Open a new terminal or add {} to PATH.",
-            destination.display(),
-            dir.display()
-        ))
-    })();
-    if let Err(mut failure) = result {
-        for p in [Some(destination), linked.then_some(metadata.as_path())]
-            .into_iter()
-            .flatten()
-        {
-            if let Err(e) = fs::remove_file(p) {
-                failure = format!("{failure}. Cleanup failed for {}: {e}", p.display());
-            }
-        }
-        return Err(failure);
-    }
-    result
 }
