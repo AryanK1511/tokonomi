@@ -87,11 +87,7 @@ impl TokonomiStore {
             .collect())
     }
 
-    pub fn set_inventory(
-        &mut self,
-        machine: &str,
-        items: &[InventoryItem],
-    ) -> Result<(), StoreError> {
+    pub fn set_inventory(&self, machine: &str, items: &[InventoryItem]) -> Result<(), StoreError> {
         self.conn()?.immediate_transaction(|conn| {
             // Keep IDs of absent sources so a saved allowlist remains valid.
             diesel::update(inventory::table.filter(inventory::machine_id.eq(machine)))
