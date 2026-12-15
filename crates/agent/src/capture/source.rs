@@ -1,14 +1,22 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use tokonomi_core::model::TraceFormat;
 
-use rusqlite::{Connection, params};
 use serde_json::Value;
-use tokonomi_core::model::Tool;
-use tokonomi_integrations::parsers::claude::is_claude_subagent_path;
+use tokonomi_core::model::{Tool, TraceFormat};
+use tokonomi_integrations::parsers::{claude::is_claude_subagent_path, codex::parent_thread_id};
 
 pub fn session_id_for(tool: Tool, path: &Path) -> String {
+    if matches!(
+        tool.archive_format(),
+        Some(TraceFormat::ClaudeJsonl | TraceFormat::CodexJsonl)
+    ) {
+        return extract_jsonl_source_metadata(tool, path).session_id_for(tool, path);
+    }
+    filename_id(tool, path)
+}
+
+fn filename_id(tool: Tool, path: &Path) -> String {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -20,44 +28,26 @@ pub fn session_id_for(tool: Tool, path: &Path) -> String {
     }
 }
 
-pub(crate) fn table_has_column(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-) -> Result<bool, rusqlite::Error> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    for name in names {
-        if name? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-pub(crate) fn rows_after(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-    after: Option<i64>,
-) -> Result<Vec<(i64, Vec<u8>)>, rusqlite::Error> {
-    if !table_has_column(conn, table, column)? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn.prepare(&format!(
-        "SELECT idx, {column} FROM {table} WHERE idx > ?1 ORDER BY idx"
-    ))?;
-    let rows = stmt.query_map(params![after.unwrap_or(i64::MIN)], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?;
-    rows.collect()
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct JsonlSourceMetadata {
     pub session_id: Option<String>,
     pub parent_session_id: Option<String>,
     pub cwd: Option<String>,
+}
+
+impl JsonlSourceMetadata {
+    pub(crate) fn session_id_for(&self, tool: Tool, path: &Path) -> String {
+        self.session_id
+            .clone()
+            .or_else(|| {
+                if tool.archive_format() == Some(TraceFormat::ClaudeJsonl) {
+                    self.parent_session_id.clone()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| filename_id(tool, path))
+    }
 }
 
 fn non_empty_json_str(value: Option<&Value>) -> Option<String> {
@@ -108,7 +98,7 @@ pub fn extract_jsonl_source_metadata(tool: Tool, path: &Path) -> JsonlSourceMeta
                 {
                     meta.session_id = non_empty_json_str(payload.get("id"))
                         .or_else(|| non_empty_json_str(payload.get("session_id")));
-                    meta.parent_session_id = non_empty_json_str(payload.get("parent_thread_id"));
+                    meta.parent_session_id = parent_thread_id(payload).map(str::to_owned);
                     meta.cwd = non_empty_json_str(payload.get("cwd"));
                     break;
                 }

@@ -7,6 +7,7 @@ pub mod config;
 pub mod init;
 pub mod lifecycle;
 pub mod project;
+pub mod scanner;
 pub mod service;
 pub mod sync;
 pub mod watcher;

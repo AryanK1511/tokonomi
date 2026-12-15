@@ -7,4 +7,4 @@ mod commands;
 pub mod config;
 pub mod pricing_cache;
 mod report;
-pub mod scanner;
+pub use tokonomi_agent::scanner;

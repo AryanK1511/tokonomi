@@ -9,7 +9,7 @@ use tokonomi_core::model::Tool;
 use tokonomi_store::SourceCursor;
 use tools::TOOLS;
 
-#[path = "tools"]
+#[path = "."]
 pub(crate) mod tools {
     use super::Builtin;
 

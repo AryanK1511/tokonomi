@@ -200,3 +200,85 @@ fn warp_counts_only_individual_generation_metadata() -> TestResult {
     assert_eq!(buckets(event), [8, 3, 0, 2, 1, 0]);
     Ok(())
 }
+
+// Covers: R-INT-8 R-BILL-1 R-BILL-5 INV-2
+#[test]
+fn opencode_switches_provider_and_model_per_response_without_guessing_billing() -> TestResult {
+    use tokonomi_core::model::{Tool, compute_event_id};
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join(".local/share/opencode/storage/message/s");
+    fs::create_dir_all(&dir)?;
+    let mut store = TokonomiStore::open_in_memory()?;
+    for (id, model) in [
+        (
+            "a",
+            json!({"modelID":"claude-sonnet-4","providerID":"anthropic"}),
+        ),
+        (
+            "b",
+            json!({"model":{"id":"gpt-5","providerID":"openrouter"}}),
+        ),
+        ("c", json!({"modelID":"claude-sonnet-4"})),
+        (
+            "d",
+            json!({"modelID":"gpt-5","providerID":"https://user:secret@host/api"}),
+        ),
+    ] {
+        let mut data = json!({"id":id,"sessionID":"s","role":"assistant","time":{"created":1767225601000_i64},"tokens":{"input":10,"output":5},"cost":12.5});
+        for (key, value) in model.as_object().ok_or("model fields")? {
+            data[key] = value.clone();
+        }
+        fs::write(dir.join(format!("{id}.json")), data.to_string())?;
+    }
+    let events = scan(home.path(), &mut store)?;
+    assert_eq!(events.len(), 4);
+    let tool: Tool = serde_json::from_value(json!("opencode"))?;
+    for (id, provider, model) in [
+        ("a", Some("anthropic"), "claude-sonnet-4"),
+        ("b", Some("openrouter"), "gpt-5"),
+        ("c", None, "claude-sonnet-4"),
+        ("d", None, "gpt-5"),
+    ] {
+        let event = events
+            .iter()
+            .find(|e| e.event_id == compute_event_id(tool, "s", id))
+            .ok_or("response identity")?;
+        assert_eq!(event.provider.as_deref(), provider);
+        assert_eq!(event.model, model);
+        assert_eq!(event.billing_method, None);
+        assert_eq!(event.actual_spend_nanodollars, None);
+    }
+    Ok(())
+}
+
+// Covers: R-CL-2 R-AGNT-13 R-STOR-3 INV-2
+#[test]
+fn claude_nested_session_uses_parent_path_only_for_distinct_child_ids() -> TestResult {
+    use tokonomi_core::model::{Tool, compute_event_id};
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join(".claude/projects/work/parent/subagents");
+    fs::create_dir_all(&dir)?;
+    for (file, session) in [("worker", "child"), ("inline", "parent")] {
+        let data = json!({"type":"assistant","sessionId":session,"agentId":file,"requestId":"req","message":{"id":file,"model":"claude-opus-4","usage":{"input_tokens":3,"output_tokens":4}}});
+        fs::write(dir.join(format!("{file}.jsonl")), format!("{data}\n"))?;
+    }
+    let events = scan(home.path(), &mut TokonomiStore::open_in_memory()?)?;
+    assert_eq!(events.len(), 2);
+    for (file, session, parent) in [
+        ("worker", "child", Some("parent")),
+        ("inline", "parent", None),
+    ] {
+        let e = events
+            .iter()
+            .find(|e| e.session_id == session)
+            .ok_or("session")?;
+        assert!(e.is_subagent);
+        assert_eq!(e.subagent_id.as_deref(), Some(file));
+        assert_eq!(e.parent_session_id.as_deref(), parent);
+        assert_eq!(
+            e.event_id,
+            compute_event_id(Tool::ClaudeCode, session, &format!("{file}:req"))
+        );
+    }
+    Ok(())
+}

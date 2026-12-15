@@ -1,18 +1,15 @@
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
-use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::config::CapturePolicy;
 use tokonomi_core::model::{ParseWarning, Tool};
 use tokonomi_core::redact::redact_trace_bytes;
 use tokonomi_core::trace::{
-    blob_key, compress_redacted_chunk, export_antigravity_rows, should_flush_tail,
-    split_jsonl_chunks,
+    blob_key, compress_redacted_chunk, should_flush_tail, split_jsonl_chunks,
 };
 use tokonomi_store::StoreError;
 use tokonomi_store::{NewLocalTraceChunk, PurgeReport, TokonomiStore};
@@ -20,7 +17,8 @@ use tokonomi_store::{TraceCursor, effective_trace_cursor};
 
 use tokonomi_core::fs::file_identity;
 
-use crate::capture::source::{rows_after, session_id_for, table_has_column};
+use crate::capture::source::session_id_for;
+use tokonomi_integrations::read_antigravity_trace_db;
 
 const TRACE_PARSER_VERSION: i64 = 1;
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -29,8 +27,6 @@ const SECONDS_PER_DAY: i64 = 86_400;
 pub enum TraceCaptureError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -104,6 +100,9 @@ impl TraceCapturer {
             &pending,
             should_flush_tail(modified_us, now_wall.as_microsecond()),
         );
+        if split.chunks.is_empty() {
+            return Ok(CaptureOutcome::default());
+        }
         let source = CaptureSource {
             tool,
             session_id: session_id_for(tool, path),
@@ -152,22 +151,7 @@ impl TraceCapturer {
             meta.len(),
             now_wall.as_microsecond(),
         );
-        let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(Duration::from_millis(5_000))?;
-        let step_column = if table_has_column(&conn, "steps", "data")? {
-            "data"
-        } else {
-            "metadata"
-        };
-        let steps = rows_after(&conn, "steps", step_column, cursor.last_row_idx)?;
-        let meta_rows = rows_after(&conn, "gen_metadata", "data", cursor.last_meta_idx)?;
-        drop(conn);
-        let export = export_antigravity_rows(
-            &steps,
-            &meta_rows,
-            cursor.last_row_idx,
-            cursor.last_meta_idx,
-        );
+        let export = read_antigravity_trace_db(db_path, cursor.last_row_idx, cursor.last_meta_idx)?;
         let split = split_jsonl_chunks(&export.bytes, true);
         let source = CaptureSource {
             tool,
@@ -274,6 +258,7 @@ impl TraceCapturer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use tokonomi_core::blob::LocalFsBlobStore;
     use tokonomi_core::trace::decode_chunk;
 

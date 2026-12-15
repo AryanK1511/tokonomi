@@ -33,7 +33,15 @@ pub(crate) fn read(_: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadRe
     let Some((mut cursor, bytes)) = tail(path, saved)? else {
         return Ok(None);
     };
-    let parsed = parse_claude_tail(&bytes, cursor.byte_offset, &claude_context_for_path(path));
+    let context = claude_context_for_path(path);
+    let mut parsed = parse_claude_tail(&bytes, cursor.byte_offset, &context);
+    if context.path_is_subagent {
+        for event in &mut parsed.events {
+            if event.session_id != context.fallback_session_id {
+                event.parent_session_id = Some(context.fallback_session_id.clone());
+            }
+        }
+    }
     cursor.byte_offset = parsed.next_offset;
     Ok(Some(Batch {
         events: parsed.events,

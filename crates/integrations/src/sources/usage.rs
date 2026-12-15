@@ -1,6 +1,9 @@
 use jiff::Timestamp;
+use serde::Deserialize;
 use serde_json::Value;
-use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event};
+use tokonomi_core::model::{
+    BillingMethod, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
+};
 
 pub(crate) fn portable_identifier(value: &str) -> bool {
     !value.trim().is_empty()
@@ -14,6 +17,26 @@ pub(crate) fn portable_identifier(value: &str) -> bool {
 
 pub(crate) fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+pub(crate) fn provider_id(value: &Value) -> Option<String> {
+    text(value)
+        .filter(|s| !s.contains('@') && portable_identifier(s))
+        .map(str::to_owned)
+}
+
+pub(crate) fn billing_method(value: &Value) -> Option<BillingMethod> {
+    value.as_str()?;
+    BillingMethod::deserialize(value).ok()
+}
+
+// A plan travels to the Hub. Never forward a free-form account label.
+pub(crate) fn plan_id(value: &Value) -> Option<String> {
+    let plan = text(value)?.trim().to_ascii_lowercase();
+    tokonomi_core::config::bundled_plan_catalog()
+        .into_iter()
+        .find(|entry| entry.plan == plan)
+        .map(|entry| entry.plan)
 }
 
 pub(crate) fn count(value: &Value) -> Option<u64> {

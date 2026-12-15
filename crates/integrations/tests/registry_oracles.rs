@@ -261,7 +261,7 @@ fn dashboard_and_scanner_have_no_parallel_closed_tool_lists() -> ResultTest {
     for rel in [
         "crates/hub/src/api/overview.rs",
         "crates/hub/src/api/attribution.rs",
-        "crates/cli/src/scanner.rs",
+        "crates/agent/src/scanner.rs",
         "crates/core/src/config/policy.rs",
         "web/src/pages/OverviewPage.tsx",
         "web/src/pages/AttributionPage.tsx",
@@ -310,6 +310,90 @@ fn collection_and_inventory_have_no_provider_account_workers() -> ResultTest {
                 "{file} still references {retired}"
             );
         }
+    }
+    Ok(())
+}
+
+// Covers: R-INT-8 R-CX-1 R-CX-4 R-CX-5 R-BILL-5 R-SYNC-2
+#[test]
+fn codex_carries_turn_metadata_across_checkpoint_but_never_reuses_plan_evidence() -> ResultTest {
+    use tokonomi_core::model::BillingMethod;
+    let prefix = concat!(
+        r#"{"type":"session_meta","payload":{"id":"child","model_provider":"openai","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_nickname":"Scout"}}}}}"#,
+        "\n",
+        r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+        "\n",
+        r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"team"},"info":{"last_token_usage":{"input_tokens":8}}}}"#,
+        "\n",
+        r#"{"type":"turn_context","payload":{"model":"other","model_provider":"openrouter"}}"#,
+        "\n",
+    );
+    let suffix = concat!(
+        r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2}}}}"#,
+        "\n",
+        r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"private@example.com"},"info":{"last_token_usage":{"input_tokens":7}}}}"#,
+        "\n",
+    );
+    let full = format!("{prefix}{suffix}");
+    let events = parse_codex_bytes(full.as_bytes(), 0, CodexCheckpoint::default()).events;
+    let mut partial = parse_codex_bytes(prefix.as_bytes(), 0, CodexCheckpoint::default());
+    partial
+        .events
+        .extend(parse_codex_bytes(full.as_bytes(), partial.next_offset, partial.checkpoint).events);
+    assert_eq!(partial.events, events);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].provider.as_deref(), Some("openai"));
+    assert_eq!(events[0].model, "gpt-5");
+    assert_eq!(events[0].plan.as_deref(), Some("business"));
+    assert_eq!(events[0].billing_method, Some(BillingMethod::Subscription));
+    for event in &events[1..] {
+        assert_eq!(event.provider.as_deref(), Some("openrouter"));
+        assert_eq!(event.model, "other");
+        assert_eq!(event.plan, None);
+        assert_eq!(event.billing_method, None);
+    }
+    for (seq, event) in events.iter().enumerate() {
+        assert_eq!(
+            event.event_id,
+            compute_event_id(Tool::Codex, "child", &format!("seq:{seq}"))
+        );
+        assert!(event.is_subagent);
+        assert_eq!(event.parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(event.subagent_id.as_deref(), Some("Scout"));
+        assert_eq!(event.actual_spend_nanodollars, None);
+    }
+    Ok(())
+}
+
+// Covers: R-BILL-1 R-BILL-5 R-SYNC-2 R-INT-8
+#[test]
+fn claude_only_reports_explicit_response_charges_and_keeps_zero() -> ResultTest {
+    use tokonomi_core::model::BillingMethod;
+    let mut log = String::new();
+    for (n,evidence) in [
+        json!({"provider":"anthropic","billing_method":"api","actual_spend_nanodollars":0}),
+        json!({"provider":"bedrock","billing_method":"api","actual_spend_nanodollars":136}),
+        json!({"costUSD":5.0,"service_tier":"standard","plan":"private@example.com"}),
+        json!({"provider":"https://user:password@example.com","billing_method":"custom","actual_spend_nanodollars":-10}),
+    ].into_iter().enumerate() {
+        let mut msg=evidence;
+        msg["id"]=json!(format!("msg-{n}"));
+        msg["model"]=json!("claude-opus-4");
+        msg["usage"]=json!({"input_tokens":12});
+        log.push_str(&format!("{}\n",json!({"type":"assistant","sessionId":"s","message":msg})));
+    }
+    let events = parse_claude_bytes(log.as_bytes(), 0, &ClaudeParseContext::default()).events;
+    assert_eq!(events.len(), 4);
+    for (e, provider, charge) in [(&events[0], "anthropic", 0), (&events[1], "bedrock", 136)] {
+        assert_eq!(e.provider.as_deref(), Some(provider));
+        assert_eq!(e.billing_method, Some(BillingMethod::Api));
+        assert_eq!(e.actual_spend_nanodollars, Some(charge));
+    }
+    for e in &events[2..] {
+        assert_eq!(e.provider, None);
+        assert_eq!(e.billing_method, None);
+        assert_eq!(e.plan, None);
+        assert_eq!(e.actual_spend_nanodollars, None);
     }
     Ok(())
 }

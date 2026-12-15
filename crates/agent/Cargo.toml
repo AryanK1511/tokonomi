@@ -11,7 +11,6 @@ tokonomi-integrations = { path = "../integrations", version = "0.1.0" }
 ctrlc.workspace = true
 jiff.workspace = true
 notify.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -19,6 +18,7 @@ tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
 
 [dev-dependencies]
+rusqlite.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 

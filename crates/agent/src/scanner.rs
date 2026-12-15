@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use tokonomi_core::inventory::{IntegrationError, IntegrationStatus};
 use tokonomi_core::model::{ParseWarning, Tool, UsageEvent};
-use tokonomi_integrations::registry::Registry;
+use tokonomi_integrations::registry::{Batch, Registry};
 use tokonomi_store::{StoreError, TokonomiStore};
 
 mod attribution;
-pub(crate) use attribution::{ProjectAttribution, agent_sources, scan_into_store};
+pub use attribution::{Collector, agent_sources, scan_into_store};
 pub type EventHook<'a> = &'a mut dyn FnMut(&mut UsageEvent);
 
-pub(crate) struct ScannedFile<'a> {
+struct ScannedFile<'a> {
     pub store: &'a mut TokonomiStore,
     pub tool: Tool,
     pub path: &'a Path,
@@ -20,6 +20,7 @@ pub(crate) struct ScannedFile<'a> {
 struct Scanner<'a> {
     store: &'a mut TokonomiStore,
     hook: &'a mut dyn FnMut(ScannedFile<'_>),
+    deferred: Vec<(Tool, PathBuf, Batch)>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -56,7 +57,7 @@ impl Scanner<'_> {
         if let Some(cursor) = &mut saved {
             cursor.source_path = source.into_owned();
         }
-        let batch = match registry.read(tool, path, saved.as_ref()) {
+        let mut batch = match registry.read(tool, path, saved.as_ref()) {
             Ok(Some(batch)) => batch,
             Ok(None) => {
                 // Trace cursors can lag behind the usage cursor until a tail is ready.
@@ -84,23 +85,45 @@ impl Scanner<'_> {
                 );
             }
         }
-        let mut events = batch.events;
+        let stats = ScanStats {
+            files_scanned: 1,
+            events_upserted: u64::try_from(batch.events.len()).unwrap_or(u64::MAX),
+            warnings: std::mem::take(&mut batch.warnings),
+        };
+        let changed = !batch.events.is_empty() || saved.as_ref() != Some(&batch.cursor);
+        batch.cursor.source_path = key;
+        // Delay only children that need an inherited project. Their usage and trace
+        // must see the parent before either cursor advances.
+        if batch
+            .events
+            .iter()
+            .any(|e| e.is_subagent && e.project.is_none())
+        {
+            self.deferred.push((tool, path.to_owned(), batch));
+        } else {
+            self.commit(tool, path, batch, changed)?;
+        }
+        Ok(Some(stats))
+    }
+
+    fn commit(
+        &mut self,
+        tool: Tool,
+        path: &Path,
+        mut batch: Batch,
+        changed: bool,
+    ) -> Result<(), StoreError> {
         (self.hook)(ScannedFile {
             store: self.store,
             tool,
             path,
-            events: &mut events,
+            events: &mut batch.events,
         });
-        if !events.is_empty() || saved.as_ref() != Some(&batch.cursor) {
-            let mut cursor = batch.cursor;
-            cursor.source_path = key;
-            self.store.commit_local_scan_batch(&cursor, &events)?;
+        if changed {
+            self.store
+                .commit_local_scan_batch(&batch.cursor, &batch.events)?;
         }
-        Ok(Some(ScanStats {
-            files_scanned: 1,
-            events_upserted: u64::try_from(events.len()).unwrap_or(u64::MAX),
-            warnings: batch.warnings,
-        }))
+        Ok(())
     }
 }
 
@@ -232,14 +255,18 @@ fn scan_events(
     })
 }
 
-pub(crate) fn scan_files(
+fn scan_files(
     store: &mut TokonomiStore,
     sources: &SourcesConfig,
     changed: Option<&[PathBuf]>,
     hook: &mut dyn FnMut(ScannedFile<'_>),
 ) -> Result<ScanStats, StoreError> {
     let Discovery { files, mut failed } = Discovery::collect(sources, changed);
-    let mut sc = Scanner { store, hook };
+    let mut sc = Scanner {
+        store,
+        hook,
+        deferred: Vec::new(),
+    };
     let mut totals = ScanStats::default();
     let mut visited = BTreeSet::new();
     for (tool, path) in files {
@@ -251,6 +278,9 @@ pub(crate) fn scan_files(
         }
     }
 
+    for (tool, path, batch) in std::mem::take(&mut sc.deferred) {
+        sc.commit(tool, &path, batch, true)?;
+    }
     let previous: BTreeMap<_, _> = store
         .local_inventory()?
         .into_iter()
@@ -303,10 +333,7 @@ pub(crate) fn scan_files(
 }
 
 #[cfg(test)]
-pub(crate) fn source_files(
-    sources: &SourcesConfig,
-    changed: Option<&[PathBuf]>,
-) -> Vec<(Tool, PathBuf)> {
+fn source_files(sources: &SourcesConfig, changed: Option<&[PathBuf]>) -> Vec<(Tool, PathBuf)> {
     Discovery::collect(sources, changed).files
 }
 
