@@ -1,15 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use tokonomi_integrations::registry::tool_filter;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
+use tokonomi_core::billing::{ReportingMonth, monthly_report, reporting_time_zone, spend};
 use tokonomi_core::model::{TokenCounts, Tool};
-use tokonomi_core::pricing::{
-    PricingConfig, compute_roi_bps, format_usd_from_nanodollars, price_events,
-};
-use tokonomi_integrations::config::resolve_plan_prices;
+use tokonomi_core::pricing::{format_usd_from_nanodollars, price_events};
+use tokonomi_integrations::registry::tool_filter;
 use tokonomi_store::StoreError;
 use tokonomi_store::TokonomiStore;
 use tokonomi_store::{QueryFilter, SubagentFilter};
@@ -28,7 +26,7 @@ struct LocalArgs {
     group_by: GroupBy,
     since: Option<Timestamp>,
     until: Option<Timestamp>,
-    month: Option<(i32, u32)>,
+    month: Option<String>,
     tool: Option<Tool>,
     model: Option<String>,
     subagents: SubagentFilter,
@@ -49,37 +47,6 @@ fn parse_utc_bound(raw: &str, is_until: bool) -> Result<Timestamp, CliError> {
     Err(CliError::Args(format!(
         "invalid UTC timestamp or date `{raw}` (expected RFC3339 or YYYY-MM-DD)"
     )))
-}
-
-fn parse_month(raw: &str) -> Result<(i32, u32), CliError> {
-    let mut parts = raw.split('-');
-    let (Some(y_str), Some(m_str), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(CliError::Args(format!(
-            "invalid --month value `{raw}` (expected YYYY-MM)"
-        )));
-    };
-    let year: i32 = y_str
-        .parse()
-        .map_err(|_| CliError::Args(format!("invalid year in --month `{raw}`")))?;
-    let month: u32 = m_str
-        .parse()
-        .map_err(|_| CliError::Args(format!("invalid month in --month `{raw}`")))?;
-    if !(1..=12).contains(&month) {
-        return Err(CliError::Args(format!(
-            "month out of range in --month `{raw}`"
-        )));
-    }
-    Ok((year, month))
-}
-
-fn month_bounds(year: i32, month: u32) -> Result<(Timestamp, Timestamp), CliError> {
-    let invalid = || CliError::Args(format!("invalid month {year:04}-{month:02}"));
-    let y = i16::try_from(year).map_err(|_| invalid())?;
-    let m = i8::try_from(month).map_err(|_| invalid())?;
-    let start_date = Date::new(y, m, 1).map_err(|_| invalid())?;
-    let start = day_bound(start_date, false).map_err(|_| invalid())?;
-    let end = day_bound(start_date.last_of_month(), true).map_err(|_| invalid())?;
-    Ok((start, end))
 }
 
 fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
@@ -143,7 +110,7 @@ fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
                     Some(v) => v,
                     None => take_value(args, &mut i, "--month")?,
                 };
-                parsed.month = Some(parse_month(&val)?);
+                parsed.month = Some(val);
             }
             "--tool" => {
                 let val = match inline_val {
@@ -199,6 +166,11 @@ pub(crate) fn run_local(
     let default_cfg = default_config_path();
     let config = load_config(parsed.config_path.as_deref(), &default_cfg)?;
 
+    let zone = reporting_time_zone(config.reporting_time_zone.as_deref(), None)
+        .map_err(|e| CliError::Args(e.message))?;
+    let month = ReportingMonth::new(parsed.month.as_deref(), &zone, now)
+        .map_err(|e| CliError::Args(e.message))?;
+
     let db_path = config.db_path.clone().unwrap_or_else(default_db_path);
     let mut store = TokonomiStore::open(&db_path)?;
 
@@ -217,19 +189,18 @@ pub(crate) fn run_local(
     sources.refresh_due(now, fetcher);
     let catalog = config.configured_prices(sources.catalog());
 
-    let (mut since, mut until) = match parsed.month {
-        Some((y, m)) => {
-            let (s, u) = month_bounds(y, m)?;
-            (Some(s), Some(u))
-        }
-        None => (None, None),
+    let (since, until) = if parsed.month.is_some() {
+        let last = month
+            .end
+            .checked_sub(std::time::Duration::from_micros(1))
+            .map_err(|e| CliError::Args(e.to_string()))?;
+        (
+            Some(parsed.since.unwrap_or(month.start).max(month.start)),
+            Some(parsed.until.unwrap_or(last).min(last)),
+        )
+    } else {
+        (parsed.since, parsed.until)
     };
-    if parsed.since.is_some() {
-        since = parsed.since;
-    }
-    if parsed.until.is_some() {
-        until = parsed.until;
-    }
 
     let filter = QueryFilter {
         since,
@@ -240,11 +211,23 @@ pub(crate) fn run_local(
     };
 
     let events = store.query_local_events(&filter)?;
-    let plan_prices = resolve_plan_prices(&config.subscriptions);
-    let pricing = PricingConfig {
-        plan_prices_nanodollars: plan_prices.by_tool.clone(),
-    };
-    let breakdowns = build_breakdowns(&events, parsed.group_by, &catalog, &pricing);
+    let machine = store.local_machine_id()?;
+    let monthly_events = store.query_local_events(&QueryFilter {
+        since: Some(month.start),
+        until: Some(month.through),
+        ..QueryFilter::default()
+    })?;
+    let monthly = monthly_report(
+        &config,
+        &catalog,
+        &month,
+        monthly_events.iter().map(|event| (machine.as_str(), event)),
+    );
+    let activity_spend = spend(
+        &config,
+        &catalog,
+        events.iter().map(|event| (machine.as_str(), event)),
+    );
 
     let mut total_tokens = TokenCounts::default();
     for ev in &events {
@@ -252,26 +235,28 @@ pub(crate) fn run_local(
     }
     let total_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
 
-    let pricing_report = price_events(&events, &catalog, &pricing);
-    let plan_price_nanodollars: u64 = match parsed.tool {
-        Some(tool) => plan_prices.by_tool.get(&tool).copied().unwrap_or(0),
-        None => plan_prices.overall_nanodollars,
-    };
-    let roi_bps = compute_roi_bps(
-        pricing_report.total_cost_nanodollars,
-        plan_price_nanodollars,
-    );
+    let pricing_report = price_events(&events, &catalog);
+    let breakdowns = build_breakdowns(events, parsed.group_by, &catalog, &zone);
 
     let report = LocalJsonReport {
         group_by: parsed.group_by,
         total_token_count: total_tokens.total(),
         total_tokens,
         total_events,
-        total_cost_nanodollars: pricing_report.total_cost_nanodollars,
-        total_cost_usd: format_usd_from_nanodollars(pricing_report.total_cost_nanodollars),
-        plan_price_nanodollars,
-        plan_price_usd: format_usd_from_nanodollars(plan_price_nanodollars),
-        roi_bps,
+        cost_nanodollars: pricing_report.total_cost_nanodollars,
+        total_cost_usd: format_usd_from_nanodollars(pricing_report.total_cost_nanodollars.into()),
+        actual_spend_usd: activity_spend
+            .actual_spend_nanodollars
+            .map(format_usd_from_nanodollars),
+        estimated_api_spend_usd: activity_spend
+            .estimated_api_spend_nanodollars
+            .map(|n| format_usd_from_nanodollars(n.into())),
+        spend: activity_spend,
+        month: month.label,
+        is_current_month: month.is_current,
+        time_zone: zone.iana_name().unwrap_or("UTC").to_owned(),
+        overall: monthly.overall,
+        subscriptions: monthly.subscriptions,
         auto_review_estimates: pricing_report.auto_review_estimates,
         unpriced_models: pricing_report.unpriced_models.into_iter().collect(),
         unpriced_events: pricing_report.unpriced_events,
