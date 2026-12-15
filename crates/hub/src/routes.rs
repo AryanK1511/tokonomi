@@ -64,6 +64,73 @@ mod tests {
     use tokonomi_core::trace::encode_chunk;
     use tower::ServiceExt;
 
+    // Covers: R-CAT-1 R-CAT-5 R-INIT-3
+    #[tokio::test]
+    async fn only_local_settings_include_manifest_paths() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            Arc::new(crate::SystemClock),
+            Arc::new(Mutex::new(Vec::<u8>::new())),
+        )?;
+        let app = router(state);
+        let get = async |path: &str| -> Result<Value, Box<dyn std::error::Error>> {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty())?)
+                .await?;
+            Ok(serde_json::from_slice(
+                &to_bytes(response.into_body(), 1024 * 1024).await?,
+            )?)
+        };
+        let home = std::env::home_dir().ok_or("missing home")?;
+        let settings = get("/api/v1/integrations/codex").await?;
+        assert!(settings["dirs"].is_null());
+        assert_eq!(
+            settings["default_dirs"],
+            json!([
+                home.join(".codex/sessions"),
+                home.join(".codex/archived_sessions")
+            ])
+        );
+        let catalog = get("/api/v1/integrations").await?;
+        assert!(catalog["integrations"].is_array());
+        assert!(!catalog.to_string().contains(".codex/"));
+        Ok(())
+    }
+
+    // Covers: R-CFG-16 R-LFT-8
+    #[tokio::test]
+    async fn sparse_put_reports_original_error_location() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.json");
+        let state = HubState::open(
+            &dir.path().join("tokonomi.sqlite"),
+            Arc::new(crate::SystemClock),
+            Arc::new(Mutex::new(Vec::<u8>::new())),
+        )?
+        .with_config(&path)?;
+        let before = std::fs::read(&path)?;
+        let request = Request::put("/api/v1/config")
+            .header(
+                "if-match",
+                state.active_revision().ok_or("missing revision")?,
+            )
+            .body(Body::from(r#"{ "bogus": 1, "hub": {} }"#))?;
+        let response = router(state).oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert!(
+            error["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("line 1 column 9"))
+        );
+        assert_eq!(std::fs::read(path)?, before);
+        Ok(())
+    }
+
     // Covers: R-HUB-3, R-STOR-12, R-STOR-30
     #[tokio::test]
     async fn only_trace_uploads_accept_large_bodies() -> Result<(), Box<dyn std::error::Error>> {

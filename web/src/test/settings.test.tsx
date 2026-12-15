@@ -42,6 +42,103 @@ describe("Settings", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  // Covers: R-VIEW-7 R-LFT-6
+  it("blocks invalid watcher drafts across sections without deleting a field", async () => {
+    const user = userEvent.setup();
+    hub.config.watcher = { debounce_ms: 300, rescan_interval_secs: 60, wake_jump_threshold_secs: 5 };
+    renderAppAt("/settings");
+    await screen.findByLabelText("Debounce (ms)");
+    for (const [label, value] of [
+      ["Debounce (ms)", "300-5"],
+      ["Full rescan interval (seconds)", ""],
+      ["Wake threshold (seconds)", "-1"],
+    ]) {
+      edit(label, value);
+      expect(screen.getByLabelText(label)).toHaveAccessibleDescription(/whole number/);
+      expect(save()).toBeDisabled();
+    }
+    expect(screen.getByRole("button", { name: "Raw JSON" })).toBeDisabled();
+    await user.click(screen.getByRole("link", { name: "Privacy & Storage" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/file watcher/);
+    edit("Trace retention (days)", "1.5");
+    expect(screen.getByLabelText("Trace retention (days)")).toBeInvalid();
+    edit("Trace retention (days)", "7");
+    await user.click(save());
+    expect(requests.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    await user.click(screen.getByRole("link", { name: "General" }));
+    edit("Debounce (ms)", "0");
+    edit("Full rescan interval (seconds)", "90");
+    edit("Wake threshold (seconds)", "18446744073709551616");
+    expect(save()).toBeDisabled();
+    edit("Wake threshold (seconds)", "18446744073709551615");
+    await user.click(save());
+    await screen.findByText("Saved");
+    expect(hub.config.watcher).toEqual({
+      debounce_ms: 0, rescan_interval_secs: 90, wake_jump_threshold_secs: 18446744073709551615n,
+    });
+  });
+
+  // Covers: R-VIEW-7
+  it("distinguishes malformed retention input from clearing the optional limit", async () => {
+    const user = userEvent.setup();
+    hub.config.capture = { trace_retention_days: 14 };
+    renderAppAt("/settings?section=privacy");
+    const days = await screen.findByLabelText("Trace retention (days)");
+    Object.defineProperty(days, "validity", { value: { badInput: true } });
+    fireEvent.input(days, { target: { value: "" } });
+    expect(days).toHaveAccessibleDescription(/at least one day/);
+    expect(save()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(days).toHaveValue(14);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Covers: R-VIEW-7 R-CFG-16
+  it("sends raw editor text unchanged so Hub errors refer to the visible document", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings");
+    await user.click(await screen.findByRole("button", { name: "Raw JSON" }));
+    const text = '{ "hub": {\n    "server": {"url":"invalid"} } }\n';
+    edit("Raw config.json editor", text);
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent("hub.server.url");
+    expect(requests.mock.calls.find(([, init]) => init?.method === "PUT")?.[1]?.body).toBe(text);
+    expect(screen.getByLabelText("Raw config.json editor")).toHaveValue(text);
+  });
+
+  // Covers: R-VIEW-7
+  it("names the model IDs and distinguishes both tiers of rate inputs", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings?section=pricing");
+    await user.click(await screen.findByRole("button", { name: "Add alias" }));
+    for (const name of ["Recorded model ID", "Price as model ID"]) {
+      expect(screen.getByRole("textbox", { name })).toBeRequired();
+    }
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Override rates" }));
+    expect(screen.getByRole("textbox", { name: "Recorded model ID" })).toBeRequired();
+    await user.click(screen.getByLabelText("Use a second rate above 200k tokens"));
+    for (const label of [
+      "Input",
+      "Output",
+      "Thinking",
+      "Cache read",
+      "Cache write · 5m",
+      "Cache write · 1h",
+    ]) {
+      for (const name of [label, label + " above 200k tokens"]) {
+        expect(screen.getByRole("textbox", { name })).toBeRequired();
+      }
+    }
+    const tier = "Input above 200k tokens";
+    edit(tier, "-1");
+    expect(screen.getByLabelText(tier)).toHaveAccessibleDescription(/six decimal places/);
+    edit(tier, "0");
+    expect(screen.getByLabelText(tier)).toBeValid();
+    edit(tier, "");
+    expect(screen.getByLabelText(tier)).toHaveAccessibleDescription(/six decimal places/);
+  });
+
   // Covers: R-VIEW-7
   it("edits host settings in a single revision and preserves sources and fleet settings", async () => {
     const user = userEvent.setup();

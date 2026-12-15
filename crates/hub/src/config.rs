@@ -335,8 +335,8 @@ pub(super) async fn put_config_route(
         if config.error.is_some() || config.disk_digest.as_deref() != Some(if_match) {
             return StatusCode::CONFLICT.into_response();
         }
-        let text = match std::str::from_utf8(&body) {
-            Ok(text) => preserve_agent_owned_fields(text, &config.active_value),
+        let original = match std::str::from_utf8(&body) {
+            Ok(text) => text,
             Err(err) => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -345,7 +345,17 @@ pub(super) async fn put_config_route(
                     .into_response();
             }
         };
-        let (active, value) = match config.parse_with(&text, &config.registry()) {
+        let text = preserve_agent_owned_fields(original, &config.active_value);
+        let registry = config.registry();
+        // Report errors against the editor text even when a sparse PUT needs merging.
+        let parsed = config.parse_with(original, &registry).and_then(|parsed| {
+            if text == original {
+                Ok(parsed)
+            } else {
+                config.parse_with(&text, &registry)
+            }
+        });
+        let (active, value) = match parsed {
             Ok(parsed) => parsed,
             Err(err) => {
                 return (

@@ -26,15 +26,79 @@ export function Toggle({
   );
 }
 
+type NumberField = keyof WatcherSettings | "trace_retention_days";
+export type InvalidNumbers = Partial<Record<NumberField, string>>;
+
 export interface SettingsProps {
   config: TokonomiConfig;
-  update: (change: (current: TokonomiConfig) => TokonomiConfig) => void;
+  invalid?: InvalidNumbers;
+  update: (change: (current: TokonomiConfig) => TokonomiConfig, invalid?: InvalidNumbers) => void;
+}
+
+function NumberSetting({
+  field, label, value, invalid, update,
+}: Pick<SettingsProps, "invalid" | "update"> & {
+  field: NumberField;
+  label: string;
+  value?: number | bigint | null;
+}) {
+  const retention = field === "trace_retention_days";
+  const error = invalid?.[field] !== undefined;
+  function edit(input: HTMLInputElement) {
+    const next = { ...invalid };
+    const digits = parseAmount(input.value, 0);
+    const unlimited = retention && !input.value && !input.validity.badInput;
+    if (!unlimited && (digits == null || (retention && digits === "0"))) {
+      next[field] = input.value;
+      update((c) => c, next);
+      return;
+    }
+    delete next[field];
+    update((c) => {
+      if (retention) {
+        c.capture ??= {};
+        c.capture.trace_retention_days = digits == null ? null : exactInteger(digits);
+      } else if (digits != null) {
+        c.watcher ??= {};
+        c.watcher[field] = exactInteger(digits);
+      }
+      return c;
+    }, next);
+  }
+  return (
+    <div className="grid content-start gap-1 text-xs font-medium">
+      <label htmlFor={field}>{label}</label>
+      <Input
+        id={field}
+        type="number"
+        min={retention ? 1 : 0}
+        step={1}
+        required={!retention}
+        placeholder={retention ? "Keep indefinitely" : undefined}
+        value={invalid?.[field] ?? String(value ?? "")}
+        aria-invalid={error}
+        aria-describedby={error ? field + "-error" : undefined}
+        onChange={(e) => edit(e.currentTarget)}
+        onInput={(e) => {
+          // A malformed number and an empty input both have value "", so change can be skipped.
+          if (retention && !e.currentTarget.value) edit(e.currentTarget);
+        }}
+      />
+      {error && (
+        <p id={field + "-error"} role="alert" className="text-[var(--status-err)]">
+          {retention
+            ? "Enter at least one day or clear the field to keep traces indefinitely."
+            : "Enter a whole number of zero or more."}
+        </p>
+      )}
+    </div>
+  );
 }
 
 const zones =
   typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
 
-export function GeneralSettings({ config, update }: SettingsProps) {
+export function GeneralSettings({ config, update, invalid }: SettingsProps) {
   const { watcher = {} } = config;
   return (
     <div className="divide-y divide-[var(--border-hairline)] [&>section]:py-6 [&>section:first-child]:pt-0">
@@ -119,24 +183,14 @@ export function GeneralSettings({ config, update }: SettingsProps) {
         <h2 className="text-base font-semibold">File watcher</h2>
         <div className="grid gap-4 md:grid-cols-3">
           {watcherFields.map(([key, label, fallback]) => (
-            <label key={key} className="grid gap-1 text-xs font-medium">
-              {label}
-              <Input
-                type="number"
-                min={0}
-                step={1}
-                placeholder={String(fallback)}
-                value={String(key in watcher ? (watcher[key] ?? "") : fallback)}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  if (value && parseAmount(value, 0) == null) return;
-                  update((c) => ({
-                    ...c,
-                    watcher: { ...c.watcher, [key]: value ? exactInteger(value) : undefined },
-                  }));
-                }}
-              />
-            </label>
+            <NumberSetting
+              key={key}
+              field={key}
+              label={label}
+              value={watcher[key] ?? fallback}
+              invalid={invalid}
+              update={update}
+            />
           ))}
         </div>
       </section>
@@ -144,7 +198,7 @@ export function GeneralSettings({ config, update }: SettingsProps) {
   );
 }
 
-export function LocalPrivacy({ config, update }: SettingsProps) {
+export function LocalPrivacy({ config, update, invalid }: SettingsProps) {
   const { capture = {}, sync = {} } = config;
   const setCapture = (patch: CapturePolicy) =>
     update((c) => ({ ...c, capture: { ...c.capture, ...patch } }));
@@ -161,27 +215,13 @@ export function LocalPrivacy({ config, update }: SettingsProps) {
             checked={capture.traces}
             change={(traces) => setCapture({ traces })}
           />
-          <label className="grid gap-1 text-xs font-medium">
-            Trace retention (days)
-            <Input
-              type="number"
-              min={1}
-              step={1}
-              placeholder="Keep indefinitely"
-              value={String(capture.trace_retention_days ?? "")}
-              onChange={(e) => {
-                const days = e.target.value;
-                if (!days) setCapture({ trace_retention_days: null });
-                else if (parseAmount(days, 0) !== null)
-                  setCapture({ trace_retention_days: exactInteger(days) });
-              }}
-            />
-          </label>
-          {capture.trace_retention_days === 0 && (
-            <p role="alert" className="text-xs text-[var(--status-err)] md:col-span-2">
-              Enter at least one day or clear the field to keep traces indefinitely.
-            </p>
-          )}
+          <NumberSetting
+            field="trace_retention_days"
+            label="Trace retention (days)"
+            value={capture.trace_retention_days}
+            invalid={invalid}
+            update={update}
+          />
           <p className="text-xs text-[var(--text-secondary)] md:col-span-2">
             Excluding a project stops transcript capture and all uploads for it. Local usage totals
             remain available. To stop collecting usage too, disable the integration or narrow its source folders.

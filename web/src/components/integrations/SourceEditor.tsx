@@ -86,7 +86,9 @@ function SourceForm({
     manifest: initial?.manifest_revision,
   }));
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [directories, setDirectories] = useState(initial?.dirs?.join("\n") ?? "");
+  const [directories, setDirectories] = useState(
+    (initial?.dirs ?? initial?.default_dirs ?? []).join("\n"),
+  );
   const [defaults, setDefaults] = useState(initial?.dirs == null);
   const [manifest, setManifest] = useState<CustomManifest | null>(
     initial ? initial.manifest : blankManifest(),
