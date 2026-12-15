@@ -1,6 +1,8 @@
 # Agents Push to the Hub
 
-Machines that run coding tools often sit behind NAT, home routers, or firewalls, and laptops go offline. So each agent opens an outbound HTTPS connection to the hub and pushes its **Unsynced Events**, and the hub never connects to agents. Only the hub needs a reachable address. To add a machine, you run a command from the hub UI that contains a one-time **Join Token**, and the agent trades that token for a per-machine **Machine Secret**. The hub stores raw token counts and prices them on read.
+An enrolled standalone **Agent** opens outbound connections to the **Hub** and pushes eligible **Unsynced Events** and **Unsynced Chunks**. Only the Hub needs a reachable address. A laptop can collect offline and send pending history when it reconnects.
+
+The Agent exchanges a one-time **Join Token** for a revocable **Machine Secret**. The Hub stores usage counters and recorded charges, then prices the usage on read. See [enrollment and sync settings](../../README.md#add-a-remote-machine).
 
 ## Considered Options
 

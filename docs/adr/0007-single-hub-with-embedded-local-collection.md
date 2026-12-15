@@ -1,6 +1,8 @@
 # Single Hub with Embedded Local Collection
 
-Tokonomi exposes one server command (`tokonomi hub serve`, removing `tokonomi dashboard`) that runs both on a single computer and on a remote host. By default, `tokonomi hub serve` runs local log collection on a dedicated OS thread in `tokonomi-cli` against the same **Tokonomi Store**, **Trace Archive**, and host **Capture Policy** without reading `credentials.json` or syncing to another **Hub**, preserving ADR 0003's sync-agent / async-hub crate split while letting single-machine users run one process and one background service. Headless remote **Hubs** opt out via `hub.local_collection = false` or `--no-scan`, and standalone `tokonomi agent` remains for remote **Machines** pushing to a **Hub**.
+One command, `tokonomi hub serve`, runs the dashboard and watches local tool logs. The CLI starts synchronous collection on a dedicated thread after the HTTP listener binds. It shares the Hub's store, Trace Archive and host Capture Policy. The embedded collector ignores `credentials.json` and never forwards data to another Hub.
+
+Use `hub.local_collection = false` or `--no-scan` to serve without local collection. Remote machines run `tokonomi agent run` to push their activity. This keeps [the async server separate from the synchronous Agent](0003-async-only-in-hub.md).
 
 ## Considered Options
 
