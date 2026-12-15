@@ -17,6 +17,7 @@ fn ts(secs: i64) -> Timestamp {
 fn make_event(tool: Tool, model: &str, key: &str, tokens: TokenCounts) -> UsageEvent {
     UsageEvent {
         provider: None,
+        billing_observed_us: None,
         billing_method: None,
         plan: None,
         actual_spend_nanodollars: None,

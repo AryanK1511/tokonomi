@@ -154,6 +154,7 @@ fn ev(
 ) -> Result<UsageEvent, Box<dyn std::error::Error>> {
     Ok(UsageEvent {
         provider: None,
+        billing_observed_us: None,
         billing_method: None,
         plan: None,
         actual_spend_nanodollars: None,

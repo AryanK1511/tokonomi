@@ -212,8 +212,24 @@ pub enum BillingMethod {
     Subscription,
 }
 
+/// A sparse snapshot may inherit billing evidence from an earlier response record.
+/// Absent fields use the event timestamp, so ordinary events need no extra payload.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BillingObservedUs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    method: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    charge: Option<i64>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UsageEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_observed_us: Option<Box<BillingObservedUs>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +313,34 @@ fn pick_optional(
     }
 }
 
+fn latest_evidence<T: Clone>(
+    existing: &UsageEvent,
+    incoming: &UsageEvent,
+    value: impl Fn(&UsageEvent) -> Option<&T>,
+    observed: impl Fn(&BillingObservedUs) -> Option<i64>,
+) -> (Option<T>, Option<i64>) {
+    let latest = [existing, incoming]
+        .into_iter()
+        .filter_map(|e| {
+            let value = value(e)?;
+            let time = e.timestamp.as_microsecond();
+            let at = e
+                .billing_observed_us
+                .as_deref()
+                .and_then(&observed)
+                .unwrap_or(time);
+            Some((at.min(time), value))
+        })
+        .max_by_key(|(at, _)| *at);
+    match latest {
+        Some((at, value)) => {
+            let event_time = existing.timestamp.max(incoming.timestamp).as_microsecond();
+            (Some(value.clone()), (at < event_time).then_some(at))
+        }
+        None => (None, None),
+    }
+}
+
 pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent {
     let incoming_is_newer = incoming.timestamp >= existing.timestamp;
     let model = pick_preferred_string(&existing.model, &incoming.model, incoming_is_newer);
@@ -322,18 +366,42 @@ pub fn merge_events(existing: &UsageEvent, incoming: &UsageEvent) -> UsageEvent 
         (None, None) => None,
     };
 
-    let (latest, earlier) = if incoming_is_newer {
-        (incoming, existing)
-    } else {
-        (existing, incoming)
+    let (provider, provider_at) = latest_evidence(
+        existing,
+        incoming,
+        |e| e.provider.as_ref().filter(|s| !s.is_empty()),
+        |t| t.provider,
+    );
+    let (billing_method, method_at) = latest_evidence(
+        existing,
+        incoming,
+        |e| e.billing_method.as_ref(),
+        |t| t.method,
+    );
+    let (plan, plan_at) = latest_evidence(
+        existing,
+        incoming,
+        |e| e.plan.as_ref().filter(|s| !s.is_empty()),
+        |t| t.plan,
+    );
+    let (actual_spend_nanodollars, charge_at) = latest_evidence(
+        existing,
+        incoming,
+        |e| e.actual_spend_nanodollars.as_ref(),
+        |t| t.charge,
+    );
+    let observed = BillingObservedUs {
+        provider: provider_at,
+        method: method_at,
+        plan: plan_at,
+        charge: charge_at,
     };
     UsageEvent {
-        billing_method: latest.billing_method.or(earlier.billing_method),
-        plan: pick_optional(&existing.plan, &incoming.plan, incoming_is_newer),
-        actual_spend_nanodollars: latest
-            .actual_spend_nanodollars
-            .or(earlier.actual_spend_nanodollars),
-        provider: pick_optional(&existing.provider, &incoming.provider, incoming_is_newer),
+        billing_observed_us: (observed != BillingObservedUs::default()).then(|| Box::new(observed)),
+        provider,
+        billing_method,
+        plan,
+        actual_spend_nanodollars,
         response_hash: pick_optional(
             &existing.response_hash,
             &incoming.response_hash,

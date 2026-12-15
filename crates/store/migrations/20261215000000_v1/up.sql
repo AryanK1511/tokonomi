@@ -45,6 +45,7 @@ CREATE TABLE usage_events (
     plan TEXT,
     -- SQLite INTEGER is signed. Decimal text preserves every u64, including explicit zero.
     actual_spend_nanodollars TEXT,
+    billing_observed_us TEXT,
     PRIMARY KEY (machine_id, event_id)
 );
 CREATE INDEX idx_usage_events_unsynced

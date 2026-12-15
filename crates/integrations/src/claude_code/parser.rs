@@ -219,6 +219,7 @@ pub fn parse_claude_tail(
 
         let event = UsageEvent {
             provider: provider_id(&message.provider),
+            billing_observed_us: None,
             billing_method: billing_method(&message.billing_method),
             plan: plan_id(&message.plan),
             actual_spend_nanodollars: count(&message.actual_spend_nanodollars),
