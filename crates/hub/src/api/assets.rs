@@ -1,8 +1,8 @@
+use crate::assets::{AssetLookup, EmbeddedAssets, resolve_asset};
 use axum::body::Body;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use tokonomi_web_assets::{AssetLookup, EmbeddedAssets, resolve_asset};
 
 pub(crate) async fn spa_fallback_route(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     let if_none_match = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok());

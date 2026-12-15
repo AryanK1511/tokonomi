@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use tokonomi_web_assets::{
+use tokonomi_hub::assets::{
     AssetLookup, AssetSource, CACHE_CONTROL_IMMUTABLE, CACHE_CONTROL_NO_CACHE,
     CACHE_CONTROL_NO_STORE, CANONICAL_SPA_ROUTES, EmbeddedAssets, RawAsset, content_type_for_path,
     resolve_asset, resolve_embedded,

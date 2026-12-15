@@ -1503,6 +1503,7 @@ dependencies = [
  "jiff",
  "proptest",
  "rusqlite",
+ "rust-embed",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -1515,7 +1516,6 @@ dependencies = [
  "tokonomi-hub-store",
  "tokonomi-integrations",
  "tokonomi-store",
- "tokonomi-web-assets",
  "tower",
  "ts-rs",
 ]
@@ -1570,14 +1570,6 @@ dependencies = [
  "thiserror",
  "tokonomi-core",
  "tokonomi-integrations",
-]
-
-[[package]]
-name = "tokonomi-web-assets"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "rust-embed",
 ]
 
 [[package]]

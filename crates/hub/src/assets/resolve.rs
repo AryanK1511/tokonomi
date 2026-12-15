@@ -1,16 +1,15 @@
 use std::fmt::Write as _;
 
-use crate::asset::{AssetLookup, AssetSource, RawAsset, ResolvedAsset};
-use crate::embedded::placeholder_raw;
+use super::asset::{AssetLookup, AssetSource, RawAsset, ResolvedAsset};
+use super::embedded::placeholder_raw;
 
 pub const CANONICAL_SPA_ROUTES: &[&str] = &[
     "/",
-    "/attribution",
+    "/analytics",
     "/sessions",
-    "/traces",
+    "/projects",
     "/machines",
     "/settings",
-    "/integrations",
 ];
 
 pub const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=31536000, immutable";

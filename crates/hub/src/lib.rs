@@ -2,6 +2,7 @@
 //! Behavior: spec/hub.md
 
 mod api;
+pub mod assets;
 mod audit;
 mod auth;
 mod clock;

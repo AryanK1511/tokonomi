@@ -22,7 +22,7 @@ tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-hub-store = { path = "../hub-store", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
-tokonomi-web-assets = { path = "../web-assets", version = "0.1.0" }
+rust-embed = { version = "8", default-features = false, features = ["debug-embed"] }
 
 [dev-dependencies]
 http-body-util.workspace = true

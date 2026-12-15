@@ -6,7 +6,6 @@ members = [
     "crates/store",
     "crates/hub",
     "crates/cli",
-    "crates/web-assets",
     "crates/hub-store",
     "crates/agent",
 ]
