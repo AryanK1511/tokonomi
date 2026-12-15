@@ -905,6 +905,12 @@ async fn trace_search_transcript_and_delete_preserve_usage_and_reject_invalid_de
     for bad in [
         json!({}),
         json!({ "session_id": "sess-tr" }),
+        json!({ "machine_id": m1, "session_id": "  " }),
+        json!({ "machine_id": m1, "session_id": null }),
+        json!({ "machine_id": m1, "project": "" }),
+        json!({ "machine_id": m1, "tool": "all" }),
+        json!({ "machine_id": m1, "session_id":"sess-tr", "tool":" " }),
+        json!({ "machine_id": m1, "session_id":"sess-tr", "tool":null }),
         json!({ "older_than_days": 0 }),
         json!({ "machine_id": m1, "project": "/w/traceproj" }),
     ] {

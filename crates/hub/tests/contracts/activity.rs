@@ -277,6 +277,9 @@ async fn contributors_reconcile_fractional_costs_even_with_only_descendant_activ
                 ["a", "b", "c"]
             );
             assert_eq!(sessions[0]["cost_nanodollars"], 2);
+            assert_eq!(sessions[0]["contributions"][0]["session_id"], "child");
+            assert_eq!(sessions[0]["contributions"][0]["event_count"], 1);
+            assert_eq!(sessions[0]["contributions"][0]["unpriced_events"], 0);
             assert_eq!(sessions[1]["cost_nanodollars"], 2);
             assert_eq!(sessions[2]["cost_nanodollars"], 1);
         } else {
