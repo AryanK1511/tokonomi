@@ -37,6 +37,152 @@ async fn billing_rejects_invalid_calendar_months() -> TestResult {
     Ok(())
 }
 
+// Covers: R-TIME-2 R-BILL-3 R-ACCT-5
+#[tokio::test]
+async fn month_boundaries_use_requested_zone_unless_hub_overrides_it() -> TestResult {
+    let hub = ApiHarness::new(Some(json!({
+        "subscriptions":[{"id":"one","provider":"openai","plan":"plus"}],
+        "usage_mappings":[{"tool":"codex","subscription_id":"one"}]
+    })))?;
+    let (_, auth) = hub.enroll_with_meta("box", None, None, None).await?;
+    for (when, count) in [
+        ("2026-11-01T03:59:59.999999Z", 1),
+        ("2026-11-01T04:00:00Z", 2),
+        ("2026-12-01T04:59:59.999999Z", 4),
+        ("2026-12-01T05:00:00Z", 8),
+    ] {
+        let event = event_json(
+            Tool::Codex,
+            "s",
+            when,
+            "m",
+            when.parse::<Timestamp>()?.as_microsecond(),
+            count,
+            0,
+            None,
+            None,
+            false,
+        )?;
+        assert_eq!(hub.ingest(&auth, json!([event])).await?.0, StatusCode::OK);
+    }
+    for (url, expected) in [
+        ("/api/v1/billing?month=2026-11", 3),
+        (
+            "/api/v1/billing?month=2026-11&time_zone=America%2FToronto",
+            6,
+        ),
+    ] {
+        let (status, _, data) = hub.json_req("GET", url, &[], None).await?;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        assert_eq!(subscription(&data, "one")?["tokens"], expected);
+        assert_eq!(data["is_current_month"], false);
+    }
+    save_config(&hub, |v| {
+        v["reporting_time_zone"] = json!("America/Toronto")
+    })
+    .await?;
+    let (status, _, data) = hub
+        .json_req(
+            "GET",
+            "/api/v1/billing?month=2026-11&time_zone=UTC",
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["time_zone"], "America/Toronto");
+    assert_eq!(subscription(&data, "one")?["tokens"], 6);
+    Ok(())
+}
+
+// Covers: R-BILL-3 R-BILL-5 R-BILL-6 R-BILL-7 R-ACCT-1
+#[tokio::test]
+async fn explicit_evidence_wins_and_missing_rates_never_yield_a_false_zero() -> TestResult {
+    let hub = ApiHarness::new(Some(json!({
+        "subscriptions":[
+            {"id":"one","provider":"openai","plan":"plus"},
+            {"id":"two","provider":"openai","plan":"go","include_in_roi":false}
+        ],
+        "usage_mappings":[{"tool":"codex","subscription_id":"one"}]
+    })))?;
+    hub.state
+        .set_price_catalog(fixed_catalog("m", 1_000_000, 0));
+    let (_, auth) = hub.enroll_with_meta("box", None, None, None).await?;
+    for (id, tool, model, method, plan, tokens) in [
+        ("explicit-api", Tool::Codex, "m", Some("api"), None, 10),
+        (
+            "source-plan",
+            Tool::Codex,
+            "m",
+            Some("subscription"),
+            Some("go"),
+            20,
+        ),
+        ("unknown", Tool::ClaudeCode, "m", None, None, 40),
+        (
+            "unassigned",
+            Tool::ClaudeCode,
+            "m",
+            Some("subscription"),
+            None,
+            80,
+        ),
+        ("unpriced", Tool::Codex, "unknown", None, None, 160),
+    ] {
+        let mut event = event_json(tool, "s", id, model, T0 - 1, tokens, 0, None, None, false)?;
+        event["billing_method"] = json!(method);
+        event["plan"] = json!(plan);
+        event["provider"] = json!("openai");
+        assert_eq!(hub.ingest(&auth, json!([event])).await?.0, StatusCode::OK);
+    }
+    let future = event_json(
+        Tool::Codex,
+        "s",
+        "future",
+        "m",
+        T0 + 1,
+        320,
+        0,
+        None,
+        None,
+        false,
+    )?;
+    assert_eq!(hub.ingest(&auth, json!([future])).await?.0, StatusCode::OK);
+    let data = report(&hub).await?;
+    let one = subscription(&data, "one")?;
+    assert_eq!(one["tokens"], 160);
+    assert_eq!(one["unpriced_events"], 1);
+    assert_eq!(one.get("roi_bps"), Some(&Value::Null));
+    assert_eq!(subscription(&data, "two")?["tokens"], 20);
+    assert_eq!(data["overall"].get("roi_bps"), Some(&Value::Null));
+    assert_eq!(data["unknown_billing_tokens"], 40);
+    assert_eq!(data["unassigned_tokens"], 120);
+    assert_eq!(data["estimated_api_spend_nanodollars"], "10000");
+    assert_eq!(data.get("actual_spend_nanodollars"), Some(&Value::Null));
+    let mut unpriced = event_json(
+        Tool::Codex,
+        "s",
+        "api-unpriced",
+        "unknown",
+        T0 - 1,
+        5,
+        0,
+        None,
+        None,
+        false,
+    )?;
+    unpriced["billing_method"] = json!("api");
+    assert_eq!(
+        hub.ingest(&auth, json!([unpriced])).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        report(&hub).await?.get("estimated_api_spend_nanodollars"),
+        Some(&Value::Null)
+    );
+    Ok(())
+}
+
 // Covers: R-ACCT-1 R-API-13
 #[tokio::test]
 async fn provider_groups_keep_unknowns_even_when_the_model_is_identical() -> TestResult {

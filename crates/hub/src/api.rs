@@ -143,13 +143,11 @@ fn ratio_bps(numerator: u64, denominator: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use tokonomi_core::config::Subscription;
     use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
     use tokonomi_hub_store::MachineRecord;
 
     use super::attribution::{short_project_label, tool_display_label};
     use super::machines::{ONLINE_WINDOW_US, machine_status};
-    use super::overview::plan_display_for_tool;
     use super::sessions::{dominant_model, duration_ms};
     use super::traces::doc_kind_to_role;
     use super::{DAY_US, format_ts_us, parse_optional_tool, parse_range, ratio_bps};
@@ -230,19 +228,8 @@ mod tests {
         }
     }
 
-    fn sub(provider: &str, plan: &str) -> Subscription {
-        Subscription {
-            provider: provider.to_owned(),
-            plan: plan.to_owned(),
-            id: format!("{provider}_{plan}"),
-            period: Default::default(),
-            price_nanodollars: None,
-            include_in_roi: true,
-        }
-    }
-
     #[test]
-    fn display_helpers_format_labels_plans_models_durations_and_roles() {
+    fn display_helpers_format_labels_models_durations_and_roles() {
         assert_eq!(format_ts_us(1_500_000), "1970-01-01T00:00:01.5Z");
         assert_eq!(parse_optional_tool(Some("all")), Ok(None));
         assert_eq!(parse_optional_tool(Some(" ")), Ok(None));
@@ -252,27 +239,6 @@ mod tests {
         assert_eq!(tool_display_label(Tool::ClaudeCode), "Claude Code");
         assert_eq!(tool_display_label(Tool::Codex), "OpenAI Codex");
         assert_eq!(tool_display_label(Tool::Antigravity), "Antigravity");
-
-        let subs = vec![
-            sub("anthropic", "pro"),
-            sub("openai", "plus"),
-            sub("anthropic", "max_5x"),
-        ];
-        assert_eq!(
-            plan_display_for_tool(&subs, Tool::ClaudeCode),
-            (
-                Some("pro, max_5x".to_owned()),
-                Some("anthropic/pro + anthropic/max_5x".to_owned())
-            )
-        );
-        assert_eq!(
-            plan_display_for_tool(&subs, Tool::Codex),
-            (Some("plus".to_owned()), Some("openai/plus".to_owned()))
-        );
-        assert_eq!(
-            plan_display_for_tool(&subs, Tool::Antigravity),
-            (None, None)
-        );
 
         let evs: Vec<UsageEvent> = ["b", "", "a", "b", "", ""]
             .into_iter()

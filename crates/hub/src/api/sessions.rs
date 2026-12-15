@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
-use tokonomi_core::pricing::{ConfiguredPrices, PricingConfig, price_events};
+use tokonomi_core::pricing::{ConfiguredPrices, price_events};
 use tokonomi_hub_store::{SessionListFilter, SessionRollup};
 use ts_rs::TS;
 
@@ -71,7 +71,7 @@ fn build_session_summary(
     has_traces: bool,
     catalog: &ConfiguredPrices,
 ) -> SessionSummaryDto {
-    let pricing = price_events(events, catalog, &PricingConfig::default());
+    let pricing = price_events(events, catalog);
     SessionSummaryDto {
         machine_id: rollup.machine_id.clone(),
         machine_hostname: hostname,
@@ -255,7 +255,7 @@ fn build_tree_node(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let model = dominant_model(evs);
-    let pricing = price_events(evs, catalog, &PricingConfig::default());
+    let pricing = price_events(evs, catalog);
     let subagent_id = evs.iter().find_map(|e| e.subagent_id.clone());
     let label = if node.is_subagent {
         subagent_id
@@ -364,7 +364,6 @@ pub(crate) async fn session_detail_route(
     );
 
     let start_us = detail.session.first_event_us;
-    let empty_cfg = PricingConfig::default();
     let mut steps = Vec::with_capacity(detail.steps.len());
     for (idx, ev) in detail.steps.iter().enumerate() {
         let ts_us = ev.timestamp.as_microsecond();
@@ -374,7 +373,7 @@ pub(crate) async fn session_detail_route(
             .get(idx + 1)
             .map(|next| duration_ms(ts_us, next.timestamp.as_microsecond()).max(1_000))
             .unwrap_or(1_000);
-        let pricing = price_events(std::slice::from_ref(ev), &catalog, &empty_cfg);
+        let pricing = price_events(std::slice::from_ref(ev), &catalog);
         let label = match ev.subagent_id.as_deref() {
             Some(sub) => format!("{} · {sub}", ev.model),
             None => format!("{} · turn {}", ev.model, idx + 1),

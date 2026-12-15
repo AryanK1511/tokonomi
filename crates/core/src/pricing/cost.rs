@@ -88,7 +88,7 @@ pub(super) fn event_picodollars(tokens: &TokenCounts, card: &RateCard) -> u128 {
     }
 }
 
-pub(super) fn round_picodollars_to_nanodollars(picodollars: u128) -> u64 {
+pub(crate) fn round_picodollars_to_nanodollars(picodollars: u128) -> u64 {
     let rounded = picodollars.saturating_add(500) / 1_000;
     u64::try_from(rounded).unwrap_or(u64::MAX)
 }
@@ -97,8 +97,8 @@ pub fn price_tokens(tokens: &TokenCounts, rates: &ModelRates) -> u64 {
     round_picodollars_to_nanodollars(rates_picodollars(tokens, rates))
 }
 
-pub fn format_usd_from_nanodollars(nanodollars: u64) -> String {
-    let total_cents = u128::from(nanodollars).saturating_add(5_000_000) / 10_000_000;
+pub fn format_usd_from_nanodollars(nanodollars: u128) -> String {
+    let total_cents = nanodollars.saturating_add(5_000_000) / 10_000_000;
     let dollars = total_cents / 100;
     let cents = total_cents % 100;
     format!("${dollars}.{cents:02}")

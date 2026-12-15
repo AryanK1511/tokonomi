@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tokonomi_core::model::{Tool, UsageEvent};
-use tokonomi_core::pricing::{ConfiguredPrices, PricingConfig, price_events};
+use tokonomi_core::pricing::{ConfiguredPrices, price_events};
 use tokonomi_hub_store::{MachineRecord, UsageQueryFilter};
 use ts_rs::TS;
 
@@ -97,7 +97,6 @@ pub(super) fn build_machine_summaries(
             .push(row.event);
     }
 
-    let empty_cfg = PricingConfig::default();
     let mut out = Vec::with_capacity(records.len());
     for rec in records {
         let status = machine_status(&rec, now_us);
@@ -105,7 +104,7 @@ pub(super) fn build_machine_summaries(
             .get(&rec.machine_id)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let pricing = price_events(events, catalog, &empty_cfg);
+        let pricing = price_events(events, catalog);
         let active_tools: Vec<Tool> = tools_by_machine
             .get(&rec.machine_id)
             .map(|set| set.iter().copied().collect())

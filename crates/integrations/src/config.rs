@@ -1,7 +1,6 @@
-use crate::registry::{Registry, builtin};
+use crate::registry::Registry;
 use crate::tools::TOOLS;
 pub use tokonomi_core::config::*;
-use tokonomi_core::model::Tool;
 
 pub fn parse_tokonomi_config(input: &str) -> Result<TokonomiConfig, ConfigError> {
     Registry::builtin().parse_config(input, &[])
@@ -29,29 +28,6 @@ pub fn initial_subscriptions(
         let source = tool.subscription.as_ref()?;
         Some((source.provider, source.detect?(home)?))
     })
-}
-
-pub fn provider_for_tool(tool: Tool) -> &'static str {
-    builtin(tool)
-        .and_then(|m| m.subscription.as_ref().map(|s| s.provider))
-        .unwrap_or_default()
-}
-
-pub fn resolve_plan_prices(subscriptions: &[Subscription]) -> PlanPrices {
-    let mut prices = PlanPrices::default();
-    for sub in subscriptions {
-        let price = sub.price();
-        prices.overall_nanodollars = prices.overall_nanodollars.saturating_add(price);
-        for m in TOOLS.iter().filter(|m| {
-            m.subscription
-                .as_ref()
-                .is_some_and(|s| s.provider == sub.provider)
-        }) {
-            let slot = prices.by_tool.entry(m.id).or_default();
-            *slot = slot.saturating_add(price);
-        }
-    }
-    prices
 }
 
 pub fn parse_at(path: &std::path::Path, text: &str) -> Result<TokonomiConfig, ConfigError> {

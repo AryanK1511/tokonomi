@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -102,12 +102,6 @@ pub(super) fn validate_subscriptions(
         }
     }
     Ok(())
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PlanPrices {
-    pub by_tool: BTreeMap<Tool, u64>,
-    pub overall_nanodollars: u64,
 }
 
 pub fn parse_usd_nanodollars(json_literal: &str) -> Result<u64, ConfigError> {
