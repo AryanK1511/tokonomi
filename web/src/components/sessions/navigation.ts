@@ -6,14 +6,16 @@ export type SessionLocation = {
   scope?: ScopedUsage;
 };
 
-export type ScopedUsage = Pick<SessionSummary,
+export type ScopedUsage = Pick<
+  SessionSummary,
   "total_tokens" | "cost_nanodollars" | "unpriced_events" | "event_count"
 > & { includesChildren: boolean };
 
 export function scopedUsage(root: SessionSummary, sessionId: string): ScopedUsage | undefined {
-  const row = root.session_id === sessionId
-    ? root
-    : root.contributions.find((entry) => entry.session_id === sessionId);
+  const row =
+    root.session_id === sessionId
+      ? root
+      : root.contributions.find((entry) => entry.session_id === sessionId);
   if (!row) return;
   return {
     total_tokens: row.total_tokens,

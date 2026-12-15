@@ -32,12 +32,24 @@ export function SessionsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative w-full max-w-lg">
           <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-[var(--text-secondary)]" />
-          <Input type="search" aria-label="Search sessions and transcripts"
-            placeholder="Search sessions and transcripts" value={query} onChange={(e) => search(e.target.value)}
-            className="h-9 pr-10 pl-9 text-[13px] [&::-webkit-search-cancel-button]:hidden" />
+          <Input
+            type="search"
+            aria-label="Search sessions and transcripts"
+            placeholder="Search sessions and transcripts"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            className="h-9 pr-10 pl-9 text-[13px] [&::-webkit-search-cancel-button]:hidden"
+          />
           {query && (
-            <Button size="icon" variant="ghost" className="absolute top-0.5 right-0.5"
-              aria-label="Clear search" onClick={() => search("")}><X className="size-4" /></Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="absolute top-0.5 right-0.5"
+              aria-label="Clear search"
+              onClick={() => search("")}
+            >
+              <X className="size-4" />
+            </Button>
           )}
         </div>
         {!loading && !error && data && (
@@ -47,23 +59,31 @@ export function SessionsPage() {
         )}
       </div>
       {loading ? (
-        <div role="status" className="border-y py-5 text-sm text-[var(--text-secondary)]">Loading sessions…</div>
+        <div role="status" className="border-y py-5 text-sm text-[var(--text-secondary)]">
+          Loading sessions…
+        </div>
       ) : error ? (
         <div role="alert" className="flex items-center gap-4 border-y py-5 text-sm">
           Couldn’t load sessions. <Button onClick={() => void refetch()}>Retry</Button>
         </div>
       ) : !data?.sessions.length ? (
         <div className="border-y py-8">
-          <h2 className="font-medium">{query.trim() ? "No matching sessions" : "No sessions in this selection"}</h2>
+          <h2 className="font-medium">
+            {query.trim() ? "No matching sessions" : "No sessions in this selection"}
+          </h2>
           <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            {query.trim() ? "Try another keyword or widen the time range." : "Widen the time range or check the filters."}
+            {query.trim()
+              ? "Try another keyword or widen the time range."
+              : "Widen the time range or check the filters."}
           </p>
         </div>
       ) : (
         <>
-          {data.matches_truncated && <p role="status" className="text-sm text-[var(--text-secondary)]">
-            Search results are limited. More matches may exist. Narrow the time range to see them.
-          </p>}
+          {data.matches_truncated && (
+            <p role="status" className="text-sm text-[var(--text-secondary)]">
+              Search results are limited. More matches may exist. Narrow the time range to see them.
+            </p>
+          )}
           <SessionRows sessions={data.sessions} query={query.trim()} />
         </>
       )}
