@@ -695,6 +695,8 @@ class HubFixture {
         enabled: local.machines[0].status !== "disabled",
         manifest: null,
         dirs: null,
+        default_dirs:
+          id === "codex" ? ["/home/dev/.codex/sessions", "/home/dev/.codex/archived_sessions"] : [],
         manifest_revision: null,
       }),
       revision: this.currentRevision(),
@@ -751,6 +753,7 @@ class HubFixture {
     this.integrations = [...this.integrations.filter((t) => t.id !== id), item];
     this.configVersion++;
     this.settings.set(id, {
+      default_dirs: [],
       ...current,
       ...body,
       id,

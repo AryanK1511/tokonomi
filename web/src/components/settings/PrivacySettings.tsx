@@ -9,7 +9,7 @@ import { LocalPrivacy, type SettingsProps, Toggle } from "./LocalSettings";
 import { MachineOverride } from "./MachineOverride";
 import { StringListEditor } from "./StringListEditor";
 
-export function PrivacySettings({ config, update }: SettingsProps) {
+export function PrivacySettings({ config, update, invalid }: SettingsProps) {
   const [machineId, setMachineId] = useState("");
   const { tools } = useCatalog();
   const { data: machines } = useMachinesQuery();
@@ -33,7 +33,7 @@ export function PrivacySettings({ config, update }: SettingsProps) {
   const id = machineId.trim();
   return (
     <div className="divide-y divide-[var(--border-hairline)] [&>section]:py-6 [&>section:first-child]:pt-0">
-      <LocalPrivacy config={config} update={update} />
+      <LocalPrivacy config={config} update={update} invalid={invalid} />
       <section className="space-y-4">
         <h2 className="text-base font-semibold">Remote collection defaults</h2>
         <div className="grid gap-4 md:grid-cols-2">

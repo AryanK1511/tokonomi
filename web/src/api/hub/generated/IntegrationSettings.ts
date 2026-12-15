@@ -2,4 +2,4 @@
 import type { CustomManifest } from "./CustomManifest";
 import type { ToolId } from "./ToolId";
 
-export type IntegrationSettings = { id: ToolId, enabled: boolean, dirs: Array<string> | null, manifest: CustomManifest | null, revision: string | null, manifest_revision: string | null, };
+export type IntegrationSettings = { id: ToolId, enabled: boolean, dirs: Array<string> | null, default_dirs: Array<string>, manifest: CustomManifest | null, revision: string | null, manifest_revision: string | null, };

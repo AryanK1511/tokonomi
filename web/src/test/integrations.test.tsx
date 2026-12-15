@@ -50,6 +50,23 @@ describe("Integrations", () => {
     expect(safeIcon("data:image/png;base64,not-an-image")).toBeNull();
   });
 
+  // Covers: R-VIEW-3 R-INIT-3 R-CAT-1
+  it("prefills local manifest paths and prefers an explicit folder list", async () => {
+    const user = userEvent.setup();
+    renderAppAt("/settings?section=integrations");
+    await user.click(await screen.findByRole("button", { name: "Configure OpenAI Codex" }));
+    await user.click(await screen.findByLabelText("Use registered source locations"));
+    expect(screen.getByLabelText(/Source directories/)).toHaveValue(
+      "/home/dev/.codex/sessions\n/home/dev/.codex/archived_sessions",
+    );
+    input(/Source directories/, "/custom/sessions");
+    await user.click(button("Save source"));
+    await screen.findByText("OpenAI Codex saved");
+    await user.click(button("Configure OpenAI Codex"));
+    expect(await screen.findByLabelText(/Source directories/)).toHaveValue("/custom/sessions");
+    expect(screen.getByLabelText("Use registered source locations")).not.toBeChecked();
+  });
+
   // Covers: R-VIEW-3 R-VIEW-7
   it("saves local folders and enablement using the source revision without changing other tools", async () => {
     const user = userEvent.setup();
@@ -143,6 +160,7 @@ describe("Integrations", () => {
       id,
       enabled: false,
       dirs: null,
+      default_dirs: [],
       manifest: {
         id,
         name: "Another machine",

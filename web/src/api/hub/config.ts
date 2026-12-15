@@ -176,6 +176,7 @@ export async function getConfig(): Promise<HubConfigResponse> {
 export async function saveConfig(
   config: TokonomiConfig,
   ifMatch: string,
+  raw?: string | null,
 ): Promise<HubConfigResponse> {
   const response = await fetch("/api/v1/config", {
     method: "PUT",
@@ -184,7 +185,7 @@ export async function saveConfig(
       "Content-Type": "application/json",
       "If-Match": ifMatch,
     },
-    body: formatConfigJson(config),
+    body: raw ?? formatConfigJson(config),
   });
 
   if (response.status === 409) {
@@ -233,6 +234,7 @@ export function useConfigQuery() {
 export interface SaveConfigVariables {
   nextConfig: TokonomiConfig;
   etag: string;
+  raw?: string | null;
 }
 
 export function useSaveConfigMutation(
@@ -241,7 +243,7 @@ export function useSaveConfigMutation(
   const queryClient = useQueryClient();
   return useMutation({
     ...callbacks,
-    mutationFn: ({ nextConfig, etag }: SaveConfigVariables) => saveConfig(nextConfig, etag),
+    mutationFn: ({ nextConfig, etag, raw }: SaveConfigVariables) => saveConfig(nextConfig, etag, raw),
     onSuccess: async (...args) => {
       // A sparse PUT preserves Agent-owned fields on disk but returns only a revision.
       await queryClient.invalidateQueries({ queryKey: hubKeys.config() });

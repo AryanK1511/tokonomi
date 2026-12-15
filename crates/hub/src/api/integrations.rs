@@ -189,6 +189,7 @@ struct IntegrationSettings {
     id: Tool,
     enabled: bool,
     dirs: Option<Vec<PathBuf>>,
+    default_dirs: Vec<PathBuf>,
     manifest: Option<CustomManifest>,
     revision: Option<String>,
     manifest_revision: Option<String>,
@@ -215,6 +216,10 @@ pub(crate) async fn integration_route(
         id,
         enabled: config.active.sources.enabled(id),
         dirs: config.active.sources.folders(id).map(<[_]>::to_vec),
+        default_dirs: builtin(id)
+            .zip(std::env::home_dir())
+            .map(|(tool, home)| tool.defaults.iter().map(|dir| home.join(dir)).collect())
+            .unwrap_or_default(),
         manifest,
         revision: config.revision.clone(),
         manifest_revision,

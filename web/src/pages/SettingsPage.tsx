@@ -10,7 +10,7 @@ import {
   useSaveConfigMutation,
 } from "@/api/hub/config";
 import { ModelPricing } from "@/components/integrations/ModelPricing";
-import { GeneralSettings } from "@/components/settings/LocalSettings";
+import { GeneralSettings, type InvalidNumbers } from "@/components/settings/LocalSettings";
 import { PrivacySettings } from "@/components/settings/PrivacySettings";
 import { Button, HubUnavailableBanner } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,7 @@ const sections = [
 interface Draft {
   config: TokonomiConfig;
   etag: string;
+  invalid?: InvalidNumbers;
 }
 
 export function SettingsPage() {
@@ -55,14 +56,17 @@ export function SettingsPage() {
   const config = current.config;
   const conflict = mutation.error instanceof ConfigConflictError;
   const stale = draft && draft.etag !== query.data.etag;
-  const invalidRetention = config.capture?.trace_retention_days === 0;
+  const invalid = draft?.invalid;
+  const invalidWatcher = Object.keys(invalid ?? {}).some((key) => key !== "trace_retention_days");
+  const invalidRetention = invalid?.trace_retention_days !== undefined;
+  const invalidForm = invalidWatcher || invalidRetention;
   const blocked = !current.etag || !!query.data.error || mutation.isPending;
   const dirty =
     draft != null &&
     (draft.config !== query.data.config || (raw != null && raw !== query.data.raw_json));
   // Editors keep this callback with their opening config, so a refresh cannot advance their revision.
-  function change(update: (c: TokonomiConfig) => TokonomiConfig) {
-    setDraft({ config: update(structuredClone(config)), etag: current.etag });
+  function change(update: (c: TokonomiConfig) => TokonomiConfig, invalid = draft?.invalid) {
+    setDraft({ config: update(structuredClone(config)), etag: current.etag, invalid });
     setError("");
     mutation.reset();
   }
@@ -76,7 +80,7 @@ export function SettingsPage() {
     try {
       const next = raw == null ? config : parseConfigJson(raw);
       setError("");
-      if (action === "save") mutation.mutate({ nextConfig: next, etag: current.etag });
+      if (action === "save") mutation.mutate({ nextConfig: next, etag: current.etag, raw });
       if (action === "format") setRaw(formatConfigJson(next));
       if (action === "form") {
         if (dirty) change(() => next);
@@ -90,7 +94,7 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="sticky top-0 z-10 -mt-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)] py-3">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <div className="flex flex-wrap items-center gap-2">
           {mutation.isSuccess && !dirty && (
@@ -106,6 +110,7 @@ export function SettingsPage() {
           {raw == null ? (
             <Button
               variant="ghost"
+              disabled={invalidForm}
               onClick={() => {
                 // Bind the editor to its original revision even if a refresh precedes the first keystroke.
                 setDraft({ config, etag: current.etag });
@@ -121,7 +126,7 @@ export function SettingsPage() {
           <Button
             variant="default"
             onClick={() => apply("save")}
-            disabled={!dirty || blocked || (raw == null && invalidRetention)}
+            disabled={!dirty || blocked || invalidForm}
           >
             <Save size={14} />
             {mutation.isPending ? "Saving…" : "Save config.json"}
@@ -192,7 +197,12 @@ export function SettingsPage() {
           {error}
         </p>
       )}
-      {invalidRetention && section !== "privacy" && raw == null && (
+      {invalidWatcher && section !== "general" && (
+        <p role="alert" className="text-sm text-[var(--status-err)]">
+          Check file watcher settings in General.
+        </p>
+      )}
+      {invalidRetention && section !== "privacy" && (
         <p role="alert" className="text-sm text-[var(--status-err)]">
           Check trace retention in Privacy &amp; Storage.
         </p>
@@ -221,10 +231,10 @@ export function SettingsPage() {
           </div>
         ) : (
           <>
-            {section === "general" && <GeneralSettings config={config} update={change} />}
+            {section === "general" && <GeneralSettings config={config} update={change} invalid={invalid} />}
             {section === "integrations" && <IntegrationsPage locked={dirty || blocked} />}
             {section === "pricing" && <ModelPricing config={config} update={change} />}
-            {section === "privacy" && <PrivacySettings config={config} update={change} />}
+            {section === "privacy" && <PrivacySettings config={config} update={change} invalid={invalid} />}
           </>
         )}
       </fieldset>

@@ -15,21 +15,35 @@ const rates = {
 const buckets = Object.keys(rates) as (keyof ModelRates)[];
 
 function Rates({ name, value }: { name: string; value?: ModelRates | null }) {
+  const prefix = name === "Standard" ? "standard-" : "above-200k-";
+  const [invalid, setInvalid] = useState<Record<string, boolean>>({});
   return (
     <fieldset className="grid grid-cols-2 gap-3">
       <legend className="mb-2 font-medium">{name}</legend>
       {buckets.map((key) => (
-        <label key={key} className="grid min-w-0 gap-1">
-          {rates[key]}
+        <div key={key} className="grid min-w-0 content-start gap-1">
+          <label htmlFor={prefix + key}>
+            {rates[key]}
+            {name !== "Standard" && <span className="sr-only"> above 200k tokens</span>}
+          </label>
           <Input
+            id={prefix + key}
             name={name + key}
             required
             inputMode="decimal"
             className="font-mono"
             defaultValue={value ? decimalAmount(String(value[key]), 6) : ""}
             placeholder="USD per million"
+            aria-invalid={invalid[key]}
+            aria-describedby={invalid[key] ? prefix + key + "-error" : undefined}
+            onChange={(e) => setInvalid({ ...invalid, [key]: parseAmount(e.target.value, 6) == null })}
           />
-        </label>
+          {invalid[key] && (
+            <p id={prefix + key + "-error"} className="text-[var(--status-err)]">
+              Enter a non-negative rate with up to six decimal places.
+            </p>
+          )}
+        </div>
       ))}
     </fieldset>
   );
@@ -117,14 +131,19 @@ function RateEditor({
       }
     >
       <form className="space-y-4 text-xs" onSubmit={submit}>
-        <label className="grid gap-1">
+        <label htmlFor="recorded-model" className="grid gap-1">
           Recorded model ID
-          <Input name="model" readOnly={!!id} defaultValue={id} required />
+          <Input id="recorded-model" name="model" readOnly={!!id} defaultValue={id} required />
         </label>
         {alias ? (
-          <label className="grid gap-1">
+          <label htmlFor="price-as-model" className="grid gap-1">
             Price as model ID
-            <Input name="target" defaultValue={id ? config.model_aliases?.[id] : ""} required />
+            <Input
+              id="price-as-model"
+              name="target"
+              defaultValue={id ? config.model_aliases?.[id] : ""}
+              required
+            />
           </label>
         ) : (
           <>
