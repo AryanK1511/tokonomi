@@ -17,7 +17,7 @@ use tokonomi_core::fs::write_atomic;
 use tokonomi_core::inventory::{Capability, IntegrationError, IntegrationStatus, InventoryItem};
 use tokonomi_core::model::{Tool, sha256_hex};
 use tokonomi_integrations::custom::CustomManifest;
-use tokonomi_integrations::registry::{account_inventory, builtin, provider, providers::PROVIDERS};
+use tokonomi_integrations::registry::builtin;
 use ts_rs::TS;
 
 #[derive(Serialize, TS)]
@@ -45,13 +45,10 @@ struct Integration {
     built_in: bool,
     editable: bool,
     subscription_provider: Option<String>,
-    access: Option<String>,
-    scope_label: Option<String>,
 }
 
 impl Integration {
     fn new(item: InventoryItem, editable: bool) -> Self {
-        let account = provider(item.id.as_str());
         Self {
             id: item.id,
             name: item.name,
@@ -59,15 +56,11 @@ impl Integration {
             icon: item.icon,
             capabilities: item.capabilities,
             machines: Vec::new(),
-            built_in: builtin(item.id).is_some() || account.is_some(),
+            built_in: builtin(item.id).is_some(),
             editable,
             subscription_provider: builtin(item.id)
                 .and_then(|m| m.subscription.as_ref())
                 .map(|s| s.provider.to_owned()),
-            access: account.map(|p| p.access.into()),
-            scope_label: account
-                .filter(|p| !p.scope.is_empty())
-                .map(|p| p.scope.into()),
         }
     }
 }
@@ -100,37 +93,20 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
             catalog.insert(tool, Integration::new(item, true));
         }
     }
-    for p in PROVIDERS {
-        catalog.insert(p.id, Integration::new(p.inventory(true), false));
-    }
-    let mut stored = match state.local_store().inventory(None) {
+    let stored = match state.local_store().inventory(None) {
         Ok(v) => v,
         Err(e) => return error_response(&store_err(e)),
     };
-    match account_inventory(&state.local_store(), &config.billing) {
-        Ok(items) => stored.extend(
-            items
-                .into_iter()
-                .map(|v| (state.local_machine_id.clone(), v)),
-        ),
-        Err(e) => return error_response(&store_err(e)),
-    }
     let hub = config.hub_config();
     for (machine, item) in stored {
-        let account = item.capabilities.contains(&Capability::Account)
-            && !item.capabilities.contains(&Capability::Usage);
         let local = machine == state.local_machine_id;
         let enabled = config.sources.enabled(item.id);
-        let allowed = if account {
-            item.status != IntegrationStatus::Disabled
-        } else if local {
+        let allowed = if local {
             enabled
         } else {
             hub.collection_policy(&machine).allows_tool(item.id)
         };
-        let status = if account {
-            item.status
-        } else if local && !enabled {
+        let status = if local && !enabled {
             IntegrationStatus::Disabled
         } else if local && item.status == IntegrationStatus::Disabled {
             IntegrationStatus::Missing
@@ -157,10 +133,7 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
             .machines
             .push(entry);
     }
-    for item in catalog
-        .values_mut()
-        .filter(|i| i.editable || i.access.is_some())
-    {
+    for item in catalog.values_mut().filter(|i| i.editable) {
         if !item
             .machines
             .iter()
@@ -173,7 +146,7 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
                 icon: None,
                 machine_id: state.local_machine_id.clone(),
                 allowed: enabled,
-                status: if enabled || item.access.is_some() {
+                status: if enabled {
                     IntegrationStatus::Missing
                 } else {
                     IntegrationStatus::Disabled
@@ -198,8 +171,6 @@ pub(crate) async fn integrations_route(State(state): State<HubState>) -> Respons
             built_in: false,
             editable: false,
             subscription_provider: None,
-            access: None,
-            scope_label: None,
         });
     }
     let mut integrations: Vec<_> = registry

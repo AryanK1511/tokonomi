@@ -46,36 +46,6 @@ pub(crate) mod tools {
     );
 }
 
-#[path = "providers"]
-pub mod providers {
-    macro_rules! register {
-        ($($id:ident),+ $(,)?) => {
-            $(
-                mod $id;
-                const _: () = {
-                    let id = $id::manifest::MANIFEST.id;
-                    assert!(id.matches_literal(stringify!($id)));
-                    let mut i = 0;
-                    while i < super::TOOLS.len() {
-                        assert!(!super::TOOLS[i].id.matches_literal(stringify!($id)));
-                        i += 1;
-                    }
-                };
-            )+
-            pub const PROVIDERS: &[crate::account::Provider] = &[$($id::manifest::MANIFEST),+];
-        };
-    }
-
-    register!(
-        openrouter, deepseek, ollama, windsurf, cursor, openai, anthropic, minimax, zai, mistral,
-        together, fireworks, xai, github, droid
-    );
-}
-
-pub fn provider(id: &str) -> Option<&'static crate::account::Provider> {
-    providers::PROVIDERS.iter().find(|p| p.id.as_str() == id)
-}
-
 pub use crate::reader::Batch;
 
 pub use tokonomi_core::model::TraceFormat;
@@ -227,10 +197,7 @@ impl Registry {
 
     fn insert(&mut self, def: Definition) -> Result<(), String> {
         let id = def.manifest.id;
-        if self.contains(id)
-            || provider(id.as_str()).is_some()
-            || TOOLS.iter().any(|m| m.aliases.contains(&id.as_str()))
-        {
+        if self.contains(id) || TOOLS.iter().any(|m| m.aliases.contains(&id.as_str())) {
             return Err("reserved integration ID".into());
         }
         self.custom.insert(id, def);
@@ -384,7 +351,7 @@ pub fn validate_inventory(items: &mut [InventoryItem]) -> Result<(), String> {
             || tokonomi_core::redact::contains_secret(item.id.as_str())
             || !valid_display(&item.name, &item.color)
             || item.capabilities.is_empty()
-            || item.capabilities.len() > 3
+            || item.capabilities.len() > 2
             || item
                 .capabilities
                 .iter()
@@ -399,10 +366,7 @@ pub fn validate_inventory(items: &mut [InventoryItem]) -> Result<(), String> {
         if let Some(icon) = &item.icon {
             item.icon = Some(decode_icon(icon).ok_or("invalid icon")?);
         }
-        if let Some(known) = Registry::builtin()
-            .inventory(item.id, false)
-            .or_else(|| provider(item.id.as_str()).map(|p| p.inventory(false)))
-        {
+        if let Some(known) = Registry::builtin().inventory(item.id, false) {
             item.name = known.name;
             item.color = known.color;
             item.capabilities = known.capabilities;
@@ -416,41 +380,4 @@ pub fn validate_inventory(items: &mut [InventoryItem]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-// An inventory entry describes the machine, never the accounts that contributed to it.
-pub fn account_inventory(
-    store: &tokonomi_store::TokonomiStore,
-    billing: &tokonomi_core::billing::Billing,
-) -> Result<Vec<InventoryItem>, tokonomi_store::StoreError> {
-    use tokonomi_core::{accounts::ConnectionStatus, inventory::IntegrationError};
-    let mut items = BTreeMap::new();
-    for account in &billing.accounts {
-        let Some(p) = account.provider.as_deref().and_then(provider) else {
-            continue;
-        };
-        let Some(row) = store.connection_record(&account.id)? else {
-            continue;
-        };
-        if row.provider != p.id.as_str() || row.scope_id != account.scope_id {
-            continue;
-        }
-        let item = items.entry(p.id).or_insert_with(|| p.inventory(false));
-        item.last_success_us = item.last_success_us.max(row.details.last_success_us);
-        item.status = match (item.status, row.details.status) {
-            (_, ConnectionStatus::Error) => {
-                item.error = Some(IntegrationError::AccountUnavailable);
-                IntegrationStatus::Error
-            }
-            (IntegrationStatus::Error, _) => IntegrationStatus::Error,
-            (_, ConnectionStatus::Connected) | (IntegrationStatus::Connected, _) => {
-                IntegrationStatus::Connected
-            }
-            (_, ConnectionStatus::Authorized) | (IntegrationStatus::Detected, _) => {
-                IntegrationStatus::Detected
-            }
-            _ => IntegrationStatus::Disabled,
-        };
-    }
-    Ok(items.into_values().collect())
 }

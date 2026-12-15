@@ -16,5 +16,4 @@ pub use capture::source as trace_source;
 pub use config::live as live_config;
 pub use sync::traces as trace_syncer;
 
-pub mod accounts;
 pub mod syncer;

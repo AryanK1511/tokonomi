@@ -10,14 +10,12 @@ use ts_rs::TS;
 pub enum Capability {
     Usage,
     Traces,
-    Account,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum IntegrationStatus {
-    Connected,
     Detected,
     Disabled,
     Missing,
@@ -29,7 +27,6 @@ pub enum IntegrationStatus {
 #[ts(export)]
 pub enum IntegrationError {
     SourceUnavailable,
-    AccountUnavailable,
     InvalidDefinition,
     UnsupportedFormat,
 }

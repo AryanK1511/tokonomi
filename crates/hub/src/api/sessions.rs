@@ -199,7 +199,6 @@ pub(crate) struct OptionalToolQuery {
 #[ts(rename = "SessionStep")]
 struct SessionStepDto {
     provider: Option<String>,
-    billing_account: Option<String>,
     priced: bool,
     estimated_using: Option<String>,
     event_id: String,
@@ -366,7 +365,6 @@ pub(crate) async fn session_detail_route(
 
     let start_us = detail.session.first_event_us;
     let empty_cfg = PricingConfig::default();
-    let billing = state.with_document(|config| config.billing.clone());
     let mut steps = Vec::with_capacity(detail.steps.len());
     for (idx, ev) in detail.steps.iter().enumerate() {
         let ts_us = ev.timestamp.as_microsecond();
@@ -394,7 +392,6 @@ pub(crate) async fn session_detail_route(
             label,
             tokens: ev.tokens,
             provider: ev.provider.clone(),
-            billing_account: billing.account_for(&machine_id, ev).map(str::to_owned),
             priced: pricing.unpriced_events == 0,
             estimated_using: pricing.auto_review_estimates.into_keys().next(),
             cost_nanodollars: pricing.total_cost_nanodollars,

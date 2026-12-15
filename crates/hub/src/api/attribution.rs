@@ -49,7 +49,6 @@ enum AttributionDim {
     Model,
     Subagent,
     Provider,
-    Account,
     Day,
 }
 
@@ -62,10 +61,9 @@ impl AttributionDim {
             "model" => Ok(Self::Model),
             "subagent" => Ok(Self::Subagent),
             "provider" => Ok(Self::Provider),
-            "account" => Ok(Self::Account),
             "day" => Ok(Self::Day),
             other => Err(format!(
-                "invalid attribution grouping `{other}`; expected machine, project, tool, model, provider, account, subagent, or day"
+                "invalid attribution grouping `{other}`; expected machine, project, tool, model, provider, subagent, or day"
             )),
         }
     }
@@ -78,7 +76,6 @@ impl AttributionDim {
             Self::Model => "model",
             Self::Subagent => "subagent",
             Self::Provider => "provider",
-            Self::Account => "account",
             Self::Day => "day",
         }
     }
@@ -173,7 +170,6 @@ pub(crate) async fn attribution_route(
     };
 
     events.retain(|r| selected.is_empty() || selected.contains(&r.event.tool));
-    let billing = state.with_document(|d| d.billing.clone());
     let hostnames: BTreeMap<String, String> = match state.store.list_machine_records() {
         Ok(recs) => recs
             .into_iter()
@@ -208,15 +204,6 @@ pub(crate) async fn attribution_route(
                     None,
                     None,
                 )
-            }
-            AttributionDim::Account => {
-                let id = billing.account_for(&m_id, &event);
-                let label = billing
-                    .accounts
-                    .iter()
-                    .find(|a| Some(a.id.as_str()) == id)
-                    .map_or_else(|| "Unassigned account".to_owned(), |a| a.name.clone());
-                (id.unwrap_or_default().to_owned(), label, None, None, None)
             }
             AttributionDim::Machine => {
                 let lbl = hostnames
@@ -294,8 +281,8 @@ pub(crate) async fn attribution_route(
         entry.events.push(event);
     }
 
-    // Keep the historical fallback key unless it is an actual provider or account ID.
-    if matches!(dim, AttributionDim::Provider | AttributionDim::Account)
+    // Keep the historical fallback key unless it is an actual provider ID.
+    if matches!(dim, AttributionDim::Provider)
         && !groups.contains_key("unattributed")
         && let Some(missing) = groups.remove("")
     {

@@ -3,4 +3,4 @@
 mod client;
 mod transport;
 pub use client::*;
-pub use transport::{CurlAccountTransport, CurlHubTransport};
+pub use transport::CurlHubTransport;
