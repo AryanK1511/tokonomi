@@ -13,12 +13,16 @@ pub enum ConfigReloadOutcome {
 #[derive(Debug)]
 pub struct LiveConfigLoader {
     path: PathBuf,
+    active_db: Option<PathBuf>,
     active: TokonomiConfig,
     revision: Option<String>,
     rejected_revision: Option<String>,
 }
 
-fn read_config(path: &Path) -> Result<Option<(TokonomiConfig, String)>, ConfigError> {
+fn read_config(
+    path: &Path,
+    active_db: Option<&Path>,
+) -> Result<Option<(TokonomiConfig, String)>, ConfigError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -37,19 +41,24 @@ fn read_config(path: &Path) -> Result<Option<(TokonomiConfig, String)>, ConfigEr
         column: None,
     })?;
     Ok(Some((
-        tokonomi_integrations::config::parse_at(path, text)?,
+        tokonomi_integrations::config::parse_at(path, text, active_db)?,
         revision,
     )))
 }
 
 impl LiveConfigLoader {
     pub fn load(path: PathBuf) -> Result<Self, ConfigError> {
-        let (active, revision) = match read_config(&path)? {
+        Self::load_for_db(path, None)
+    }
+
+    pub fn load_for_db(path: PathBuf, active_db: Option<PathBuf>) -> Result<Self, ConfigError> {
+        let (active, revision) = match read_config(&path, active_db.as_deref())? {
             Some((config, revision)) => (config, Some(revision)),
             None => (parse_tokonomi_config("{}")?, None),
         };
         Ok(Self {
             path,
+            active_db,
             active,
             revision,
             rejected_revision: None,
@@ -61,7 +70,7 @@ impl LiveConfigLoader {
         if disk_revision.is_none() {
             return ConfigReloadOutcome::Unchanged;
         }
-        match read_config(&self.path) {
+        match read_config(&self.path, self.active_db.as_deref()) {
             Ok(Some((config, revision))) => {
                 if self.revision.as_ref() == Some(&revision) && self.active == config {
                     self.rejected_revision = None;

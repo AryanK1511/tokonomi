@@ -32,7 +32,7 @@ pub fn load_config(
         }
         None => default_path,
     };
-    Ok(parse_at(path, &std::fs::read_to_string(path)?)?)
+    Ok(parse_at(path, &std::fs::read_to_string(path)?, None)?)
 }
 
 pub(crate) use tokonomi_agent::config::home_dir;

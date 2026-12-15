@@ -120,8 +120,8 @@ impl AgentRunContext {
         sleep: Box<dyn FnMut(Duration)>,
     ) -> Result<Self, CliError> {
         let store = TokonomiStore::open(db)?;
-        let config =
-            LiveConfigLoader::load(config_path).map_err(crate::config::ConfigError::from)?;
+        let config = LiveConfigLoader::load_for_db(config_path, Some(db.to_owned()))
+            .map_err(crate::config::ConfigError::from)?;
         let collector = Collector::new(&store)?;
         Ok(Self {
             blobs: LocalFsBlobStore::new(db.parent().unwrap_or(Path::new("."))),
