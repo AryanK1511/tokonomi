@@ -18,6 +18,8 @@ use crate::sync::backoff::{BackoffState, JitterRng};
 
 pub const MAX_INGEST_BATCH: usize = 500;
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
+// Leave a minute of margin before the next five-minute rescan.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(240);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SyncOutcome {
@@ -95,12 +97,16 @@ impl EventSyncer {
     }
 
     fn progress_due(&self, snapshot: &CollectionProgress, now: Instant) -> bool {
+        let Some(last) = self.last_heartbeat else {
+            return true;
+        };
+        let elapsed = now.saturating_duration_since(last);
         self.last_report.as_ref() != Some(snapshot)
-            || (snapshot.tools.values().any(|stage| {
+            // A Hub restart can discard the report between successful heartbeats.
+            || elapsed >= HEARTBEAT_INTERVAL
+            || (elapsed >= PROGRESS_INTERVAL && snapshot.tools.values().any(|stage| {
                 [stage.usage_sync, stage.trace_sync].contains(&Some(StageStatus::Running))
-            }) && self
-                .last_heartbeat
-                .is_none_or(|last| now.saturating_duration_since(last) >= PROGRESS_INTERVAL))
+            }))
     }
 
     fn uploading(&self, batch: &[UsageEvent]) {
@@ -202,8 +208,7 @@ impl EventSyncer {
             return Ok(SyncOutcome::Idle);
         }
         let inventory = store.local_inventory()?;
-        // Leave a minute of margin before the next five-minute rescan.
-        let due = |last| now_mono.saturating_duration_since(last) >= Duration::from_secs(240);
+        let due = |last| now_mono.saturating_duration_since(last) >= HEARTBEAT_INTERVAL;
         let mut heartbeat = progress.is_some() || self.last_contact.is_some_and(due)
             || (!inventory.is_empty() && self.last_heartbeat.is_some_and(due))
             || self.inventory_changed(&inventory)
@@ -641,6 +646,49 @@ mod tests {
                 body["events"][0]["tokens"]["cache_write_1h_tokens"],
                 expected
             );
+        }
+        Ok(())
+    }
+
+    // Covers: R-PROG-1, R-PROG-6, R-PROG-7
+    #[test]
+    fn idle_agent_restores_progress_after_hub_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let (mut hub, seen) = client(&[(200, POLICY); 2])?;
+        let mut report = CollectionProgress::default();
+        let tool = report.tools.entry(Tool::ClaudeCode).or_default();
+        tool.usage.total = 3;
+        tool.usage.processed = 3;
+        tool.capture.total = 2;
+        tool.capture.processed = 2;
+        tool.usage_sync = Some(StageStatus::Idle);
+        tool.trace_sync = Some(StageStatus::Idle);
+        let expected = serde_json::to_value(&report)?;
+        let report = Arc::new(Mutex::new(report));
+        let mut syncer = EventSyncer::new();
+        let start = Instant::now() + Duration::from_secs(60);
+        for millis in [0, 500, 5_000, 239_500, 240_000, 240_500] {
+            syncer.track_progress(report.clone(), true);
+            syncer.drain_once(
+                &mut store,
+                &mut hub,
+                &tokonomi_integrations::config::default_capture(),
+                &SyncPolicy::default(),
+                start + Duration::from_millis(millis),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            let mut requests = seen.lock().unwrap();
+            if matches!(millis, 0 | 240_000) {
+                // Discard the Hub's copy without resetting the Agent or failing a request.
+                let (url, body) = requests.pop().ok_or("missing progress heartbeat")?;
+                assert!(url.ends_with("/heartbeat"));
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&body)?["progress"],
+                    expected
+                );
+            }
+            assert!(requests.is_empty());
         }
         Ok(())
     }
