@@ -35,7 +35,7 @@ test *args:
     @just _test-home cargo nextest run --workspace "$@"
 
 verify:
-    @just _test-home scripts/hooks/verify.sh
+    scripts/hooks/verify.sh
 
 _test-home +command:
     #!/usr/bin/env bash

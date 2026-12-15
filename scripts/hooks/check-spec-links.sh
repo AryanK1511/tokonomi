@@ -5,8 +5,6 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 python3 - "$@" <<'PY'
-import glob
-import os
 import re
 import sys
 from pathlib import Path
@@ -83,7 +81,10 @@ for sf in spec_files:
                 ears_errors.append(f"{sf}:{lineno} ({rid}): {'; '.join(errs)}")
 
 test_ids = set()
-for tf in sorted(Path("crates").glob("*/tests/**/*.rs")) if Path("crates").is_dir() else []:
+test_files = list(Path("crates").glob("*/tests/**/*.rs"))
+for ext in ("ts", "tsx"):
+    test_files.extend(Path("web/src").rglob(f"*.test.{ext}"))
+for tf in sorted(test_files):
     for line in tf.read_text(encoding="utf-8").splitlines():
         cm = COVERS_LINE_RE.search(line)
         if cm:
@@ -102,7 +103,7 @@ if ears_errors:
     status = 1
 
 if untested:
-    print("FAIL: Untested spec requirements (missing '// Covers: <ID>' in crates/*/tests/):", file=sys.stderr)
+    print("FAIL: Untested spec requirements (missing '// Covers: <ID>' in Rust or web tests):", file=sys.stderr)
     for rid in untested:
         print(f"  {rid} ({spec_ids[rid]})", file=sys.stderr)
     status = 1

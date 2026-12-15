@@ -743,7 +743,7 @@ async fn attribution_groups_across_all_dimensions_and_validates_params() -> Test
     Ok(())
 }
 
-// Covers: R-API-14
+// Covers: R-API-14 R-DRILL-2 R-DRILL-4
 #[tokio::test]
 async fn sessions_list_and_detail_return_tree_steps_and_404_when_missing() -> TestResult {
     let hub = ApiHarness::new(None)?;
@@ -796,7 +796,8 @@ async fn sessions_list_and_detail_return_tree_steps_and_404_when_missing() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["total"].as_u64(), Some(2));
+    assert_eq!(list["total"].as_u64(), Some(1));
+    assert_eq!(list["sessions"].as_array().map(Vec::len), Some(1));
     let parent_summary = list["sessions"]
         .as_array()
         .ok_or("sessions")?
@@ -807,7 +808,7 @@ async fn sessions_list_and_detail_return_tree_steps_and_404_when_missing() -> Te
     assert_eq!(parent_summary["has_traces"], json!(true));
     assert_eq!(
         parent_summary["cost_nanodollars"].as_u64(),
-        Some(10_000_000_000)
+        Some(15_000_000_000)
     );
 
     let (status, _, detail) = hub
@@ -820,6 +821,11 @@ async fn sessions_list_and_detail_return_tree_steps_and_404_when_missing() -> Te
         .await?;
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(detail["session"]["session_id"], json!("sess-parent"));
+    assert_eq!(detail["tree"]["cost_nanodollars"], 10_000_000_000_u64);
+    assert_eq!(
+        detail["tree"]["children"][0]["cost_nanodollars"],
+        5_000_000_000_u64
+    );
     assert_eq!(detail["tree"]["children"].as_array().map(Vec::len), Some(1));
     assert_eq!(detail["steps"].as_array().map(Vec::len), Some(2));
 
