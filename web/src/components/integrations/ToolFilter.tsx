@@ -23,7 +23,7 @@ export function ToolFilter({
   const items = traces ? tools.filter((t) => t.capabilities.includes("traces")) : tools;
   const matches = items.filter((item) => matchesSearch(item, search));
   const quick = single
-    ? items.filter((t) => t.machines.some((m) => m.status === "connected")).slice(0, 3)
+    ? items.filter((t) => t.machines.some((m) => m.status === "detected")).slice(0, 3)
     : [];
 
   useEffect(() => {

@@ -77,21 +77,22 @@ describe("hub API HTTP contract", () => {
   });
 
   it("keeps large integer amounts and arbitrary tool IDs distinct from config fields", async () => {
-    const wire = `{"burn_series":[{"by_tool_nanodollars":{"custom_monthly_usd":7,"constructor":18446744073709551615},"total_nanodollars":18446744073709551615}]}`;
+    const wire = `{"burn_series":[{"by_tool_nanodollars":{"price_usd":7,"constructor":18446744073709551615},"total_nanodollars":18446744073709551615}]}`;
     globalThis.fetch = vi.fn().mockResolvedValue(new Response(wire, { status: 200 }));
     const [point] = (await getOverview()).burn_series;
     expect(point.by_tool_nanodollars).toEqual({
-      custom_monthly_usd: 7,
+      price_usd: 7,
       constructor: 18_446_744_073_709_551_615n,
     });
     expect(point.total_nanodollars).toBe(18_446_744_073_709_551_615n);
   });
 
+  // Covers: R-VIEW-7 R-VIEW-18 R-STYLE-3
   it("preserves exact prices and large counts through editing and a stale save", async () => {
     const payload = `{
       "config": {
-        "subscriptions":[{"provider":"openai","plan":"plus","custom_monthly_usd":0.000000001}],
-        "billing":{"reports":[{"account":"desk","month":"2026-12","provider":"xai","tokens":9007199254740993,"definition":"other"}]},
+        "subscriptions":[{"id":"one","provider":"openai","plan":"plus","price_usd":0.000000001}],
+        "watcher":{"debounce_ms":9007199254740993},
         "pricing_overrides":{"m":{"base":{"input_micro_per_mtok":18446744073709551615,
           "output_micro_per_mtok":0,"thinking_micro_per_mtok":0,"cache_read_micro_per_mtok":0,
           "cache_write_5m_micro_per_mtok":0,"cache_write_1h_micro_per_mtok":0}}},
@@ -106,20 +107,20 @@ describe("hub API HTTP contract", () => {
       .mockResolvedValueOnce(new Response('{"revision":"saved"}'));
     globalThis.fetch = fetchMock;
     const { config, etag } = await getConfig();
-    expect(config.subscriptions[0].custom_monthly_usd).toBe("0.000000001");
-    expect(config.billing?.reports[0].tokens).toBe(9007199254740993n);
+    expect(config.subscriptions[0].price_usd).toBe("0.000000001");
+    expect(config.watcher?.debounce_ms).toBe(9007199254740993n);
     const draft = structuredClone(config);
-    draft.subscriptions[0].custom_monthly_usd = "18446744073.709551615";
+    draft.subscriptions[0].price_usd = "18446744073.709551615";
     await expect(saveConfig(draft, etag)).rejects.toMatchObject({
       latest: {
         revision: "next",
-        raw_json: expect.stringContaining('"custom_monthly_usd": 0.000000001'),
+        raw_json: expect.stringContaining('"price_usd": 0.000000001'),
       },
     });
     const saved = await saveConfig(draft, '"next"');
-    expect(saved.raw_json).toContain('"custom_monthly_usd": 18446744073.709551615');
+    expect(saved.raw_json).toContain('"price_usd": 18446744073.709551615');
     expect(saved.raw_json).toContain('"input_micro_per_mtok": 18446744073709551615');
-    expect(saved.raw_json).toContain('"tokens": 9007199254740993');
+    expect(saved.raw_json).toContain('"debounce_ms": 9007199254740993');
     expect(saved.raw_json).toContain('"__proto__": "m"');
     expect(saved.raw_json).toContain('"isLosslessNumber": "m"');
     expect(fetchMock.mock.calls[2][1].body).toBe(saved.raw_json);
@@ -128,7 +129,7 @@ describe("hub API HTTP contract", () => {
   it.each(['"25"', "-1", "1e-9", "0.0000000001", "18446744073.709551616"])(
     "does not coerce an invalid raw monthly price %s into a valid override",
     (price) => {
-      const text = `{"subscriptions":[{"provider":"openai","plan":"plus","custom_monthly_usd":${price}}]}`;
+      const text = `{"subscriptions":[{"id":"one","provider":"openai","plan":"plus","price_usd":${price}}]}`;
       expect(() => parseConfigJson(text)).toThrow(/non-negative USD/);
     },
   );

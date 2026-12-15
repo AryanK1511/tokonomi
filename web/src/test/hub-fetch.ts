@@ -1,5 +1,5 @@
 import { stringifyExactJson } from "@/api/exact-json";
-import { parseConfigJson } from "@/api/hub/config";
+import { formatConfigJson, parseConfigJson } from "@/api/hub/config";
 import { hubFixture as f } from "./hub-fixture";
 
 type Handler = (
@@ -19,9 +19,20 @@ function orNotFound(body: unknown): Response {
   return body ? json(body) : json({ error: "not found" }, 404);
 }
 
-function configPayload() {
+function configResponse(status: number) {
   const { config, revision, error } = f.getConfig();
-  return { config, revision, error };
+  const body =
+    '{"config":' +
+    formatConfigJson(config) +
+    ',"revision":' +
+    JSON.stringify(revision) +
+    ',"error":' +
+    JSON.stringify(error) +
+    "}";
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "application/json", ETag: f.currentEtag() },
+  });
 }
 
 function opt(query: URLSearchParams, key: string): string | undefined {
@@ -109,7 +120,7 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
       return new Response(null, { status: 204 });
     },
   ],
-  ["GET", /^\/api\/v1\/config$/, () => json(configPayload(), 200, { ETag: f.currentEtag() })],
+  ["GET", /^\/api\/v1\/config$/, () => configResponse(200)],
   [
     "PUT",
     /^\/api\/v1\/config$/,
@@ -121,7 +132,7 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
         return json({ error: "hub.server.url: scheme must be http or https" }, 400);
       }
       const result = f.updateConfig(config, ifMatch);
-      if (!result.ok) return json(configPayload(), 409, { ETag: f.currentEtag() });
+      if (!result.ok) return configResponse(409);
       return json({ revision: result.response.revision }, 200, { ETag: result.response.etag });
     },
   ],

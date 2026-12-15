@@ -55,9 +55,16 @@ export function SourceEditor(props: Props) {
       description="These settings apply to the local machine. The Agent picks them up on its next scan."
     >
       {props.id && !settings.data ? (
-        <p role="status" className="text-xs">
-          {settings.error?.message ?? "Loading settings…"}
-        </p>
+        settings.isError ? (
+          <div role="alert" className="flex items-center gap-2 text-sm">
+            Could not load the source settings.
+            <Button onClick={() => void settings.refetch()}>Retry</Button>
+          </div>
+        ) : (
+          <p role="status" className="text-sm">
+            Loading settings…
+          </p>
+        )
       ) : (
         <SourceForm {...props} initial={settings.data} />
       )}

@@ -121,6 +121,14 @@ async fn repeated_local_hour_keeps_distinct_clipped_instants_and_monday_weeks() 
     assert_eq!(points[1]["end_us"], end);
     assert_eq!(points[0]["total_tokens"], 1);
     assert_eq!(points[1]["total_tokens"], 2);
+    let day = get(
+        &hub,
+        &format!("/api/v1/attribution?by=day&since_us={start}&until_us={end}"),
+    )
+    .await?;
+    assert_eq!(day["rows"][0]["start_us"], start);
+    assert_eq!(day["rows"][0]["end_us"], end);
+    assert_eq!(day["rows"][0]["total_tokens"], 3);
     let weeks = get(&hub, "/api/v1/overview?range=all&interval=week").await?;
     let monday = "2026-10-26T04:00:00Z"
         .parse::<Timestamp>()?
@@ -269,6 +277,9 @@ async fn contributors_reconcile_fractional_costs_even_with_only_descendant_activ
                 ["a", "b", "c"]
             );
             assert_eq!(sessions[0]["cost_nanodollars"], 2);
+            assert_eq!(sessions[0]["contributions"][0]["session_id"], "child");
+            assert_eq!(sessions[0]["contributions"][0]["event_count"], 1);
+            assert_eq!(sessions[0]["contributions"][0]["unpriced_events"], 0);
             assert_eq!(sessions[1]["cost_nanodollars"], 2);
             assert_eq!(sessions[2]["cost_nanodollars"], 1);
         } else {
@@ -339,5 +350,48 @@ async fn child_only_transcript_hits_link_to_exact_turn_and_never_multiply_usage(
         get(&hub, "/api/v1/sessions?q=rareword&tool=codex").await?["total"],
         0
     );
+    Ok(())
+}
+
+// Covers: R-DRILL-4 R-DRILL-5 R-API-15
+#[tokio::test]
+async fn undated_transcript_turns_use_their_matching_sessions_activity_window() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (_, key) = hub.enroll_with_meta("dev", None, None, None).await?;
+    let trace = b"{\"table\":\"steps\",\"idx\":1,\"fields\":{\"1\":[\"walrus reply\"]}}\n";
+    for (id, us) in [("inside", T0 - 2), ("outside", T0 - 12)] {
+        let event = event_json(
+            Tool::Antigravity,
+            id,
+            id,
+            "gemini",
+            us,
+            3,
+            0,
+            None,
+            None,
+            false,
+        )?;
+        assert_eq!(hub.ingest(&key, json!([event])).await?.0, StatusCode::OK);
+        assert_eq!(
+            hub.upload_trace(&key, Tool::Antigravity, id, 0, trace)
+                .await?,
+            StatusCode::OK
+        );
+    }
+    hub.state.reindex_traces()?;
+    let result = get(
+        &hub,
+        &format!(
+            "/api/v1/sessions?q=walrus&since_us={}&until_us={T0}",
+            T0 - 10
+        ),
+    )
+    .await?;
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["sessions"][0]["session_id"], "inside");
+    assert_eq!(result["sessions"][0]["matches"][0]["turn_index"], 0);
+    let all = get(&hub, "/api/v1/sessions?q=walrus&range=all").await?;
+    assert_eq!(all["total"], 2);
     Ok(())
 }

@@ -314,72 +314,60 @@ pub(crate) async fn delete_traces_route(
     State(state): State<HubState>,
     body: axum::body::Bytes,
 ) -> Response {
-    let req: DeleteTracesRequest = match serde_json::from_slice(&body) {
+    // A null selector must not be treated as an omitted, less restrictive selector.
+    let fields = match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) {
+        Ok(fields) if fields.values().any(serde_json::Value::is_null) => return bad_request("null deletion selector"),
+        Ok(fields) => fields,
+        Err(err) => return bad_request(err.to_string()),
+    };
+    let req: DeleteTracesRequest = match serde_json::from_value(fields.into()) {
         Ok(r) => r,
         Err(err) => return bad_request(err.to_string()),
     };
 
-    let clean = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    let machine_id = clean(req.machine_id);
-    let project = clean(req.project);
-    let session_id = clean(req.session_id);
+    if [&req.machine_id, &req.session_id, &req.project, &req.tool]
+        .into_iter()
+        .flatten()
+        .any(|s| s.trim().is_empty())
+    {
+        return bad_request("deletion selectors must not be blank");
+    }
     let tool = match state.parse_tool(req.tool.as_deref()) {
+        Ok(None) if req.tool.is_some() => return bad_request("specify a single tool or omit tool"),
         Ok(t) => t,
         Err(err) => return bad_request(err),
     };
-
-    let has_session = session_id.is_some();
-    let has_machine_only = machine_id.is_some() && !has_session;
-    let has_project = project.is_some();
-    let has_older = req.older_than_days.is_some();
-
-    let mode_count = usize::from(has_session)
-        + usize::from(has_machine_only)
-        + usize::from(has_project)
-        + usize::from(has_older);
-    if mode_count != 1 {
-        return bad_request(
-            "specify exactly one deletion target: (machine_id + session_id), machine_id, project, or older_than_days",
-        );
-    }
-
-    let target = if let Some(sid) = session_id {
-        let Some(mid) = machine_id else {
-            return bad_request("session_id deletion requires machine_id");
-        };
-        match tool {
-            Some(t) => TraceDeletion::Session {
-                machine_id: mid,
-                tool: t,
-                session_id: sid,
-            },
-            None => TraceDeletion::SessionAnyTool {
-                machine_id: mid,
-                session_id: sid,
-            },
+    let target = match (
+        req.machine_id,
+        req.session_id,
+        req.project,
+        tool,
+        req.older_than_days,
+    ) {
+        (Some(machine_id), Some(session_id), None, Some(tool), None) => TraceDeletion::Session {
+            machine_id,
+            session_id,
+            tool,
+        },
+        (Some(machine_id), Some(session_id), None, None, None) => TraceDeletion::SessionAnyTool {
+            machine_id,
+            session_id,
+        },
+        (Some(machine_id), None, None, None, None) => TraceDeletion::Machine { machine_id },
+        (None, None, Some(project), None, None) => TraceDeletion::Project { project },
+        (None, None, None, None, Some(days)) if days >= 1 => {
+            let age = i64::try_from(days)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(DAY_US);
+            TraceDeletion::OlderThan {
+                before_us: state.clock.now_us().saturating_sub(age),
+            }
         }
-    } else if let Some(proj) = project {
-        if tool.is_some() {
-            return bad_request("tool cannot be combined with project deletion");
-        }
-        TraceDeletion::Project { project: proj }
-    } else if let Some(mid) = machine_id {
-        if tool.is_some() {
+        _ => {
             return bad_request(
-                "tool cannot be combined with machine_id deletion without session_id",
+                "specify a session and machine, machine alone, project, or positive older_than_days",
             );
         }
-        TraceDeletion::Machine { machine_id: mid }
-    } else if let Some(days) = req.older_than_days {
-        if days == 0 || tool.is_some() {
-            return bad_request("older_than_days must be >= 1 and cannot be combined with tool");
-        }
-        let now_us = state.clock.now_us();
-        let days_i64 = i64::try_from(days).unwrap_or(i64::MAX);
-        let before_us = now_us.saturating_sub(days_i64.saturating_mul(DAY_US));
-        TraceDeletion::OlderThan { before_us }
-    } else {
-        return bad_request("missing deletion target");
     };
 
     match state.delete_traces(&target) {

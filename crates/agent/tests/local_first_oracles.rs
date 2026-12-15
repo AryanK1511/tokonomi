@@ -1042,7 +1042,7 @@ fn prior_trace_history_can_retry_with_capture_and_usage_upload_disabled() -> Tes
     Ok(())
 }
 
-// Covers: R-AGNT-13 R-LFT-9 R-LFT-11 R-CX-4 INV-2
+// Covers: R-AGNT-13 R-LFT-9 R-LFT-11 R-LFT-13 R-CX-4 INV-2
 #[test]
 fn child_first_scan_inherits_parent_project_before_applying_exclusions() -> TestResult {
     use tokonomi_agent::config::SourcesConfig;
@@ -1057,7 +1057,15 @@ fn child_first_scan_inherits_parent_project_before_applying_exclusions() -> Test
             "a-child",
             r#"{"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}"#,
         ),
-        ("b-parent", r#"{"id":"parent","cwd":"/work/private"}"#),
+        (
+            "b-parent",
+            r#"{"id":"parent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"grandparent"}}}}"#,
+        ),
+        (
+            "c-grandparent",
+            r#"{"id":"grandparent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"root"}}}}"#,
+        ),
+        ("d-root", r#"{"id":"root","cwd":"/work/private"}"#),
     ] {
         let path = dir.path().join(format!("{name}.jsonl"));
         fs::write(
@@ -1079,7 +1087,13 @@ fn child_first_scan_inherits_parent_project_before_applying_exclusions() -> Test
             scan_into_store(&mut store, &sources)?;
         }
         let events = store.list_local_unsynced_events(10)?;
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 4);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.project.as_deref() == Some("/work/private")),
+            "{events:#?}"
+        );
         let child = events
             .iter()
             .find(|e| e.session_id == "child")
