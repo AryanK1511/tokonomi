@@ -14,30 +14,39 @@ describe("reporting windows", () => {
     expect(resolve("")).toEqual({ range: "30d", interval: "auto", time_zone: browserTimeZone() });
     for (const range of ["24h", "7d", "30d", "90d", "all"]) {
       expect(resolve(`range=${range}&interval=day`)).toEqual({
-        range, interval: "day", time_zone: browserTimeZone(),
+        range,
+        interval: "day",
+        time_zone: browserTimeZone(),
       });
     }
   });
 
   // Covers: R-TIME-3 R-TIME-4 R-NAV-3
-  it.each([["15m", 15], ["1h", 60], ["42m", 42], ["3h", 180], ["12d", 12 * 1440]] as const)(
-    "keeps %s relative when restoring a URL at a different time",
-    (range, minutes) => {
-      for (const now of [ms, ms + 900_000]) {
-        expect(resolve(`range=${range}`, now)).toEqual({
-          since_us: (now - minutes * 60_000) * 1000,
-          until_us: now * 1000,
-          interval: "auto", time_zone: browserTimeZone(),
-        });
-      }
-    },
-  );
+  it.each([
+    ["15m", 15],
+    ["1h", 60],
+    ["42m", 42],
+    ["3h", 180],
+    ["12d", 12 * 1440],
+  ] as const)("keeps %s relative when restoring a URL at a different time", (range, minutes) => {
+    for (const now of [ms, ms + 900_000]) {
+      expect(resolve(`range=${range}`, now)).toEqual({
+        since_us: (now - minutes * 60_000) * 1000,
+        until_us: now * 1000,
+        interval: "auto",
+        time_zone: browserTimeZone(),
+      });
+    }
+  });
 
   // Covers: R-TIME-3 R-TIME-5
   it("uses local calendar boundaries, Monday weeks and the actual length of each day", () => {
     const check = (range: string, start: string, end: string) => {
       expect(resolve(`range=${range}`)).toEqual({
-        since_us: us(start), until_us: us(end), interval: "auto", time_zone: browserTimeZone(),
+        since_us: us(start),
+        until_us: us(end),
+        interval: "auto",
+        time_zone: browserTimeZone(),
       });
     };
     check("today", "2026-03-09T04:00:00Z", "2026-03-09T14:30:00Z");
@@ -47,7 +56,10 @@ describe("reporting windows", () => {
     const sunday = Date.parse("2026-03-08T23:30:00Z");
     expect(resolve("range=this_week", sunday).since_us).toBe(us("2026-03-02T05:00:00Z"));
     const fall = resolve("range=yesterday", Date.parse("2026-11-02T08:00:00Z"));
-    expect(fall).toMatchObject({ since_us: us("2026-11-01T04:00:00Z"), until_us: us("2026-11-02T05:00:00Z") });
+    expect(fall).toMatchObject({
+      since_us: us("2026-11-01T04:00:00Z"),
+      until_us: us("2026-11-02T05:00:00Z"),
+    });
     expect(resolve("range=today", ms, "Asia/Kathmandu").since_us).toBe(us("2026-03-08T18:15:00Z"));
   });
 
@@ -58,14 +70,19 @@ describe("reporting windows", () => {
     const frozen = `range=7d&bucket_start_us=1710000000000002&frozen_since_us=${bounds.since_us}&frozen_until_us=${bounds.until_us}`;
     for (const query of [fixed, frozen]) {
       expect(resolve(`${query}&interval=hour`, ms + 1_234_567)).toEqual({
-        ...bounds, interval: "hour", time_zone: browserTimeZone(),
+        ...bounds,
+        interval: "hour",
+        time_zone: browserTimeZone(),
       });
     }
   });
 
   // Covers: R-TIME-5
   it("disambiguates both occurrences of the fall-back hour by UTC offset", () => {
-    for (const [iso, expected] of [["2026-11-01T05:30:00Z", /GMT-0?4/], ["2026-11-01T06:30:00Z", /GMT-0?5/]] as const) {
+    for (const [iso, expected] of [
+      ["2026-11-01T05:30:00Z", /GMT-0?4/],
+      ["2026-11-01T06:30:00Z", /GMT-0?5/],
+    ] as const) {
       for (const label of [formatTimestamp(iso, zone), formatBucket(us(iso), "hour", zone)]) {
         expect(label).toMatch(/1:30/);
         expect(label).toMatch(expected);
