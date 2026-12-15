@@ -16,6 +16,8 @@ export function getOverview(filters: ActivityFilters = {}): Promise<OverviewResp
 export function useOverviewQuery(filters: ActivityFilters) {
   return useQuery({
     queryKey: hubKeys.overview(filters),
+    // A rolling range ends at the time of the request, including after undoing a zoom.
+    staleTime: filters.range ? 0 : 10_000,
     queryFn: () => getOverview(filters),
   });
 }

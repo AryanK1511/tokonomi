@@ -1,24 +1,13 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts/core";
-import { BarChart, LineChart } from "echarts/charts";
-import {
-  GridComponent,
-  LegendComponent,
-  TooltipComponent,
-} from "echarts/components";
+import { CustomChart } from "echarts/charts";
+import { GridComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsOption } from "echarts";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
-echarts.use([
-  LineChart,
-  BarChart,
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
-  CanvasRenderer,
-]);
+echarts.use([CustomChart, GridComponent, CanvasRenderer]);
 
 interface EChartProps {
   option: EChartsOption;

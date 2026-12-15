@@ -1,9 +1,12 @@
 import { exactInteger } from "@/lib/amounts";
 import type { ByToolNanodollars } from "@/api/hub/overview";
-import { formatUsdFromNanodollars, NANODOLLARS_PER_USD } from "@/lib/format";
+import { formatInteger, formatUsdFromNanodollars, NANODOLLARS_PER_USD } from "@/lib/format";
 import type { useCatalog } from "@/components/integrations/Catalog";
 
-type Row = { by_tool_nanodollars: ByToolNanodollars };
+type Row = {
+  by_tool_nanodollars: ByToolNanodollars;
+  by_tool_tokens?: Record<string, number | bigint>;
+};
 
 export function chartAmount(dollars: unknown) {
   const amount = Number(dollars);
@@ -44,7 +47,7 @@ function distance(left: string, right: string) {
 // A pair of custom palettes may supply identical colors, or match the panel itself.
 // Use a contrasting secondary color in the series while keeping the original badge.
 export function chartColor(color: string, dark: boolean, used: string[]) {
-  const background = dark ? "#111318" : "#FFFFFF";
+  const background = dark ? "#141414" : "#FFFCF6";
   const score = (c: string) =>
     Math.min(distance(c, background) * 0.6, ...used.map((u) => distance(c, u)));
   if (score(color) > 65) return color;
@@ -68,11 +71,19 @@ export function chartColor(color: string, dark: boolean, used: string[]) {
   return shades.reduce(choose, tint);
 }
 
-export function toolSeries(rows: Row[], catalog: ReturnType<typeof useCatalog>, dark: boolean) {
+export function toolSeries(
+  rows: Row[],
+  catalog: ReturnType<typeof useCatalog>,
+  dark: boolean,
+  measure: "tokens" | "cost" = "cost",
+) {
+  const amounts = rows.map((row) =>
+    measure === "tokens" ? (row.by_tool_tokens ?? {}) : row.by_tool_nanodollars,
+  );
   const present = new Set<string>();
-  for (const row of rows) {
-    for (const [id, cost] of Object.entries(row.by_tool_nanodollars)) {
-      if (cost > 0) present.add(id);
+  for (const row of amounts) {
+    for (const [id, value] of Object.entries(row)) {
+      if (value > 0) present.add(id);
     }
   }
   const ids = [...catalog.tools.map((t) => t.id).filter((id) => present.delete(id)), ...present];
@@ -82,17 +93,19 @@ export function toolSeries(rows: Row[], catalog: ReturnType<typeof useCatalog>, 
     const { color, label } = catalog.meta(id);
     const tint = chartColor(color, dark, colors);
     colors.push(tint);
-    const values = rows.map((row) =>
-      Object.hasOwn(row.by_tool_nanodollars, id) ? row.by_tool_nanodollars[id] : 0,
-    );
+    const values = amounts.map((row) => (Object.hasOwn(row, id) ? row[id] : 0));
     return {
       id,
+      values,
       name: labels.indexOf(label) === labels.lastIndexOf(label) ? label : label + " · " + id,
       itemStyle: { color: tint },
       // Only the plotted coordinates need a double. Show the original amount on hover.
-      data: values.map((value) => Number(value) / NANODOLLARS_PER_USD),
+      data: values.map((value) => Number(value) / (measure === "cost" ? NANODOLLARS_PER_USD : 1)),
       tooltip: {
-        valueFormatter: (_: unknown, index: number) => formatUsdFromNanodollars(values[index]),
+        valueFormatter: (_: unknown, index: number) =>
+          measure === "cost"
+            ? formatUsdFromNanodollars(values[index])
+            : formatInteger(values[index]),
       },
     };
   });
