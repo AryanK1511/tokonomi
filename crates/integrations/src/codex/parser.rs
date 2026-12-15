@@ -1,13 +1,14 @@
-use std::path::Path;
 use crate::config::plan_label;
 use crate::sources::usage::{billing_method, count, provider_id};
+use std::path::Path;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use tokonomi_core::model::{
-    BillingMethod, ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
+    BillingMethod, ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id,
+    normalize_event,
 };
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -46,8 +47,9 @@ fn non_empty_str(val: Option<&Value>) -> Option<&str> {
 }
 
 pub fn parent_thread_id(payload: &Value) -> Option<&str> {
-    non_empty_str(payload.get("parent_thread_id"))
-        .or_else(|| non_empty_str(payload.pointer("/source/subagent/thread_spawn/parent_thread_id")))
+    non_empty_str(payload.get("parent_thread_id")).or_else(|| {
+        non_empty_str(payload.pointer("/source/subagent/thread_spawn/parent_thread_id"))
+    })
 }
 
 fn extract_subagent_label(subagent_val: &Value) -> Option<String> {
@@ -249,7 +251,9 @@ pub fn parse_codex_bytes(
                     .and_then(|s| s.parse::<Timestamp>().ok())
                     .unwrap_or(Timestamp::UNIX_EPOCH);
 
-                let plan = super::plan::canonical_plan(&plan_label(payload["rate_limits"].get("plan_type")));
+                let plan = super::plan::canonical_plan(&plan_label(
+                    payload["rate_limits"].get("plan_type"),
+                ));
                 let event = UsageEvent {
                     provider: checkpoint.provider.clone(),
                     billing_method: billing_method(&payload["billing_method"])
