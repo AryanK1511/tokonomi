@@ -168,10 +168,6 @@ fn write_config(root: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::E
             "codex": { "sessions_dirs": [root.join("codex")] },
             "antigravity": { "conversations_dirs": [] }
         },
-        "subscriptions": [
-            { "provider": "anthropic", "plan": "ultra" },
-            { "provider": "openai", "plan": "pro_100", "custom_monthly_usd": 20 }
-        ]
     });
     std::fs::write(&cfg_path, serde_json::to_string_pretty(&body)?)?;
     Ok(cfg_path)
@@ -232,7 +228,7 @@ fn tokonomi_local_json_outputs_exact_nanodollars_roi_and_breakdowns()
         )?;
         let val: serde_json::Value = serde_json::from_str(&json_str)?;
         assert!(
-            val.get("total_cost_nanodollars")
+            val.get("cost_nanodollars")
                 .and_then(serde_json::Value::as_u64)
                 .is_some()
         );
@@ -283,7 +279,7 @@ fn tokonomi_local_filters_by_date_month_tool_and_subagent_flags()
     let sub_val: serde_json::Value = serde_json::from_str(&sub_json)?;
     assert_eq!(
         sub_val
-            .get("total_cost_nanodollars")
+            .get("cost_nanodollars")
             .and_then(serde_json::Value::as_u64),
         Some(75_000_000)
     );
@@ -309,7 +305,7 @@ fn tokonomi_local_filters_by_date_month_tool_and_subagent_flags()
     let codex_val: serde_json::Value = serde_json::from_str(&codex_json)?;
     assert_eq!(
         codex_val
-            .get("total_cost_nanodollars")
+            .get("cost_nanodollars")
             .and_then(serde_json::Value::as_u64),
         Some(51_000_000)
     );
@@ -332,7 +328,7 @@ fn tokonomi_local_filters_by_date_month_tool_and_subagent_flags()
     let no_sub_val: serde_json::Value = serde_json::from_str(&no_sub_json)?;
     assert_eq!(
         no_sub_val
-            .get("total_cost_nanodollars")
+            .get("cost_nanodollars")
             .and_then(serde_json::Value::as_u64),
         Some(2_301_000_000)
     );
@@ -392,7 +388,27 @@ fn config_loading_defaults_and_explicit_missing_invalid_or_unknown_key_json_erro
     Ok(())
 }
 
-// Covers: R-CFG-41
+// Covers: R-INT-9
+#[test]
+fn cli_has_no_account_command() -> Result<(), Box<dyn std::error::Error>> {
+    let cache = TempDir::new()?;
+    let fetcher = MockFetcher::ok_fixtures();
+    let run = |command| {
+        run_cli_with_fetcher(
+            ["tokonomi", command],
+            cache.path(),
+            &fetcher,
+            ts(1_796_810_600),
+        )
+    };
+    let help = run("--help")?;
+    assert!(!help.contains("account"), "{help}");
+    let error = run("account").expect_err("account is not a coding tool command");
+    assert!(error.to_string().contains("unknown subcommand"), "{error}");
+    Ok(())
+}
+
+// Covers: R-CFG-41 R-BILL-8
 #[test]
 fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -400,6 +416,16 @@ fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dy
     let cache_dir = dir.path().join("cache");
     seed_sample_sources(dir.path())?;
     let cfg = write_config(dir.path())?;
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg)?)?;
+    config["subscriptions"] = serde_json::json!([
+        {"id":"excluded","provider":"anthropic","plan":"ultra","include_in_roi":false},
+        {"id":"included","provider":"openai","plan":"pro_100","price_usd":20}
+    ]);
+    config["usage_mappings"] = serde_json::json!([
+        {"tool":"claude_code","subscription_id":"excluded"},
+        {"tool":"codex","subscription_id":"included"}
+    ]);
+    std::fs::write(&cfg, serde_json::to_vec(&config)?)?;
     let cfg_str = cfg.to_string_lossy().into_owned();
     let fetcher = MockFetcher::ok_fixtures();
     let json_str = run_cli_with_fetcher(
@@ -408,21 +434,24 @@ fn tokonomi_local_resolves_plan_prices_from_subscriptions() -> Result<(), Box<dy
         ],
         &cache_dir,
         &fetcher,
-        ts(1_796_810_600),
+        "2026-12-09T13:00:00Z".parse()?,
     )?;
     let val: serde_json::Value = serde_json::from_str(&json_str)?;
     assert_eq!(
-        val["plan_price_nanodollars"],
-        serde_json::json!(220_000_000_000_u64)
+        val["overall"]["effective_cost_nanodollars"],
+        20_000_000_000_u64
     );
+    assert_eq!(val["overall"]["api_value_nanodollars"], 51_000_000);
+    assert_eq!(val["overall"]["roi_bps"], 25);
     let rows = val["breakdowns"].as_array().ok_or("breakdowns")?;
-    let plan_for = |key: &str| {
-        rows.iter()
-            .find(|r| r["key"] == key)
-            .and_then(|r| r["plan_price_nanodollars"].as_u64())
-    };
-    assert_eq!(plan_for("claude_code"), Some(200_000_000_000));
-    assert_eq!(plan_for("codex"), Some(20_000_000_000));
+    for tool in ["claude_code", "codex"] {
+        let row = rows
+            .iter()
+            .find(|r| r["key"] == tool)
+            .ok_or("missing tool usage")?;
+        assert!(row["plan_price_nanodollars"].is_null());
+        assert!(row["roi_bps"].is_null());
+    }
     Ok(())
 }
 
@@ -693,7 +722,7 @@ fn auto_review_estimates_are_labeled_and_keep_the_original_model()
     assert_eq!(v["unpriced_events"], 0);
     assert_eq!(v["breakdowns"][0]["isFallback"], true);
     assert_eq!(v["breakdowns"][0]["key"], "codex-auto-review");
-    assert_eq!(v["total_cost_nanodollars"], 51_000_000);
+    assert_eq!(v["cost_nanodollars"], 51_000_000);
     Ok(())
 }
 
@@ -749,7 +778,7 @@ fn portable_fourth_tool_traverses_cli_and_keeps_history_when_disabled()
     for _ in 0..2 {
         let report = run()?;
         assert_eq!(report["total_token_count"], 27);
-        assert_eq!(report["total_cost_nanodollars"], 28300);
+        assert_eq!(report["cost_nanodollars"], 28300);
         assert_eq!(report["total_events"], 1);
         assert!(report["breakdowns"].to_string().contains("short"));
     }
@@ -759,6 +788,6 @@ fn portable_fourth_tool_traverses_cli_and_keeps_history_when_disabled()
     save(true)?;
     let report = run()?;
     assert_eq!(report["total_events"], 2);
-    assert_eq!(report["total_cost_nanodollars"], 44300);
+    assert_eq!(report["cost_nanodollars"], 44300);
     Ok(())
 }

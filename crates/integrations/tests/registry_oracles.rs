@@ -285,3 +285,31 @@ fn dashboard_and_scanner_have_no_parallel_closed_tool_lists() -> ResultTest {
     }
     Ok(())
 }
+
+// Covers: R-INT-9
+#[test]
+fn collection_and_inventory_have_no_provider_account_workers() -> ResultTest {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for file in [
+        "cli/src/commands/agent.rs",
+        "cli/src/commands/hub.rs",
+        "agent/src/lib.rs",
+        "integrations/src/registry.rs",
+    ] {
+        let source = fs::read_to_string(crates.join(file))?;
+        for retired in [
+            "account::worker",
+            "account_inventory",
+            "mod accounts;",
+            "providers::PROVIDERS",
+            "poll_due(",
+            "SystemVault",
+        ] {
+            assert!(
+                !source.contains(retired),
+                "{file} still references {retired}"
+            );
+        }
+    }
+    Ok(())
+}

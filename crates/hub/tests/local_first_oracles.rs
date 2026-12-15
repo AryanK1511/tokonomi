@@ -181,7 +181,8 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
 
     // Update subscriptions via PUT /api/v1/config and verify Agent-owned fields are preserved.
     let mut updated = got["config"].clone();
-    updated["subscriptions"] = json!([{ "provider": "anthropic", "plan": "max" }]);
+    updated["subscriptions"] =
+        json!([{ "id": "anthropic", "provider": "anthropic", "plan": "max" }]);
     let (status, _, _) = send(
         &state,
         Method::PUT,
@@ -227,7 +228,7 @@ async fn hub_config_api_reads_and_writes_unified_config_preserving_agent_fields(
     Ok(())
 }
 
-// Covers: R-LFT-8, R-VIEW-7
+// Covers: R-LFT-8 R-VIEW-7 R-TIME-1 R-PAY-3
 #[tokio::test]
 async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> TestResult {
     let dir = TempDir::new()?;
@@ -253,6 +254,10 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
 
     // Update every editable section that Settings exposes for full Config <-> UI parity.
     let mut updated = initial["config"].clone();
+    updated["reporting_time_zone"] = json!("America/Toronto");
+    updated["subscriptions"] =
+        json!([{"id":"anthropic","provider":"anthropic","plan":"pro","include_in_roi":false}]);
+    updated["usage_mappings"] = json!([{"tool":"claude_code","subscription_id":"anthropic"}]);
     updated["db_path"] = json!("/tmp/reconfigured.sqlite");
     updated["watcher"] = json!({
         "debounce_ms": 600,
@@ -322,6 +327,15 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
         reloaded["config"]["db_path"],
         json!("/tmp/reconfigured.sqlite")
     );
+    assert_eq!(reloaded["config"]["reporting_time_zone"], "America/Toronto");
+    assert_eq!(
+        reloaded["config"]["subscriptions"][0]["include_in_roi"],
+        false
+    );
+    assert_eq!(
+        reloaded["config"]["usage_mappings"],
+        updated["usage_mappings"]
+    );
     assert_eq!(reloaded["config"]["watcher"]["debounce_ms"], json!(600));
     assert_eq!(
         reloaded["config"]["watcher"]["rescan_interval_secs"],
@@ -350,7 +364,9 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
 
     // Partial PUT omitting Agent-owned fields preserves them.
     let partial = json!({
-        "subscriptions": [{ "provider": "anthropic", "plan": "pro" }],
+        "subscriptions": updated["subscriptions"],
+        "usage_mappings": updated["usage_mappings"],
+        "reporting_time_zone": updated["reporting_time_zone"],
         "hub": reloaded["config"]["hub"]
     });
     let (status, headers3, _) = send(
@@ -376,23 +392,29 @@ async fn hub_config_api_round_trips_all_editable_sections_for_ui_parity() -> Tes
     assert_eq!(on_disk["watcher"]["debounce_ms"], json!(600));
     assert_eq!(on_disk["sync"]["usage"], json!(false));
 
-    // Invalid hub.local_collection type must return 400 and leave disk untouched.
-    let mut bad = on_disk.clone();
-    bad["hub"]["local_collection"] = json!("yes");
-    let (status, _, _) = send(
-        &state,
-        Method::PUT,
-        "/api/v1/config",
-        &[
-            ("content-type", "application/json".to_owned()),
-            (IF_MATCH.as_str(), etag3),
-        ],
-        bad.to_string().into_bytes(),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let after_bad: Value = serde_json::from_str(&std::fs::read_to_string(&config_path)?)?;
-    assert_eq!(after_bad["hub"]["local_collection"], json!(false));
+    for (path, invalid) in [
+        ("/hub/local_collection", json!("yes")),
+        ("/reporting_time_zone", json!("Not/AZone")),
+    ] {
+        let mut bad = on_disk.clone();
+        *bad.pointer_mut(path).ok_or("missing setting")? = invalid;
+        let (status, _, _) = send(
+            &state,
+            Method::PUT,
+            "/api/v1/config",
+            &[
+                ("content-type", "application/json".to_owned()),
+                (IF_MATCH.as_str(), etag3.clone()),
+            ],
+            bad.to_string().into_bytes(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let after_bad: Value = serde_json::from_str(&std::fs::read_to_string(&config_path)?)?;
+        assert_eq!(after_bad, on_disk);
+        let (_, _, active) = send(&state, Method::GET, "/api/v1/config", &[], Vec::new()).await?;
+        assert_eq!(active["config"].pointer(path), on_disk.pointer(path));
+    }
     Ok(())
 }
 

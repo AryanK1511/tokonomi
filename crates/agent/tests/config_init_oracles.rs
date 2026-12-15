@@ -11,28 +11,18 @@ use tokonomi_agent::init::{
     CreateOutcome, build_initial_config, create_config_no_clobber, initial_config_json,
 };
 use tokonomi_agent::live_config::{ConfigReloadOutcome, LiveConfigLoader};
-use tokonomi_integrations::config::{
-    SourcesSection, Subscription, TokonomiConfig, parse_tokonomi_config,
-};
+use tokonomi_integrations::config::{SourcesSection, TokonomiConfig, parse_tokonomi_config};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const ORCA: &str = "Library/Application Support/orca/agy-sessions";
 
-fn sub(provider: &str, plan: &str) -> Subscription {
-    Subscription {
-        provider: provider.to_owned(),
-        plan: plan.to_owned(),
-        custom_monthly_nanodollars: None,
-    }
-}
-
-fn subs_for(config: &TokonomiConfig, provider: &str) -> Vec<Subscription> {
+fn subs_for(config: &TokonomiConfig, provider: &str) -> Vec<String> {
     config
         .subscriptions
         .iter()
         .filter(|s| s.provider == provider)
-        .cloned()
+        .map(|s| s.plan.clone())
         .collect()
 }
 
@@ -220,14 +210,9 @@ fn disabled_tools_resolve_to_no_folders_even_with_dirs_listed() -> TestResult {
 fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "db_path": h.join(".local/share/tokonomi/tokonomi.sqlite"),
-        "sources": {
-            "claude_code": { "enabled": true, "projects_dirs": [h.join(".claude/projects")] },
-            "codex": { "enabled": true, "sessions_dirs": [h.join(".codex/sessions")] },
-            "antigravity": { "enabled": true, "conversations_dirs": [
-                h.join(".gemini/antigravity-cli/conversations"),
-                h.join(ORCA).join("*/conversations")
-            ] }
-        },
+        "sources": {},
+        "usage_mappings": [],
+        "reporting_time_zone": null,
         "watcher": { "debounce_ms": 300, "rescan_interval_secs": 300, "wake_jump_threshold_secs": 30 },
         "subscriptions": subscriptions,
         "capture": {
@@ -239,6 +224,7 @@ fn expected_initial_config(h: &Path, subscriptions: serde_json::Value) -> serde_
         },
         "sync": { "usage": true, "traces": true },
         "hub": {
+            "local_collection": true,
             "server": { "url": "http://127.0.0.1:7742" },
             "logging": {
                 "traces": true,
@@ -263,16 +249,18 @@ fn initial_config_writes_absolute_defaults_and_inferred_subscriptions() -> TestR
         &[codex_line("2026-12-10T10:00:00Z", "plus")],
     )?;
 
-    let expected = parse_tokonomi_config(
-        &expected_initial_config(
-            h,
-            serde_json::json!([
-                { "provider": "anthropic", "plan": "pro" },
-                { "provider": "openai", "plan": "plus" }
-            ]),
-        )
-        .to_string(),
-    )?;
+    let raw = expected_initial_config(
+        h,
+        serde_json::json!([
+            { "id": "anthropic", "provider": "anthropic", "plan": "pro" },
+            { "id": "openai", "provider": "openai", "plan": "plus" }
+        ]),
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&initial_config_json(h))?,
+        raw
+    );
+    let expected = parse_tokonomi_config(&raw.to_string())?;
     assert_eq!(build_initial_config(h), expected);
     assert_eq!(parse_tokonomi_config(&initial_config_json(h))?, expected);
     assert!(subs_for(&expected, "google").is_empty());
@@ -434,7 +422,7 @@ fn claude_plan_inferred_from_organization_type_with_tier_refining_max() -> TestR
             write_claude_account(home.path(), body)?;
         }
         let config = build_initial_config(home.path());
-        let want: Vec<Subscription> = expected.map(|p| sub("anthropic", p)).into_iter().collect();
+        let want: Vec<String> = expected.map(str::to_owned).into_iter().collect();
         assert_eq!(subs_for(&config, "anthropic"), want, "case {body:?}");
         assert!(subs_for(&config, "openai").is_empty(), "case {body:?}");
         assert!(subs_for(&config, "google").is_empty(), "case {body:?}");
@@ -472,7 +460,7 @@ fn codex_plan_comes_from_latest_token_count_timestamp_not_file_mtime_or_path() -
     set_mtime(&resumed, SystemTime::now())?;
 
     let config = build_initial_config(h);
-    assert_eq!(subs_for(&config, "openai"), vec![sub("openai", "plus")]);
+    assert_eq!(subs_for(&config, "openai"), vec!["plus"]);
     assert!(subs_for(&config, "anthropic").is_empty());
     Ok(())
 }
@@ -502,7 +490,7 @@ fn codex_plan_type_mapping_skips_ambiguous_and_unknown_values() -> TestResult {
             &[codex_line("2026-12-10T10:00:00Z", plan_type)],
         )?;
         let config = build_initial_config(home.path());
-        let want: Vec<Subscription> = expected.map(|p| sub("openai", p)).into_iter().collect();
+        let want: Vec<String> = expected.map(str::to_owned).into_iter().collect();
         assert_eq!(subs_for(&config, "openai"), want, "plan_type {plan_type:?}");
         assert!(subs_for(&config, "google").is_empty());
     }
@@ -532,10 +520,7 @@ fn codex_inference_skips_garbage_and_logs_without_plan_type() -> TestResult {
         "2026/12/09/rollout-ok.jsonl",
         &[codex_line("2026-12-09T10:00:00Z", "go")],
     )?;
-    assert_eq!(
-        subs_for(&build_initial_config(h), "openai"),
-        vec![sub("openai", "go")]
-    );
+    assert_eq!(subs_for(&build_initial_config(h), "openai"), vec!["go"]);
     Ok(())
 }
 

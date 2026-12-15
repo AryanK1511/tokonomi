@@ -46,7 +46,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
             "antigravity": { "enabled": false }
           },
           "watcher": { "debounce_ms": 500 },
-          "subscriptions": [{ "provider": "anthropic", "plan": "max" }],
+          "subscriptions": [{ "id": "anthropic", "provider": "anthropic", "plan": "max" }],
           "capture": {
             "traces": false,
             "exclude_projects": ["github.com/org/secret"],
@@ -95,7 +95,7 @@ fn tokonomi_config_defaults_full_parse_and_validation_errors() -> TestResult {
             "url",
         ),
         (
-            r#"{"subscriptions":[{"provider":"unknown","plan":"tier"}]}"#,
+            r#"{"subscriptions":[{"id":"unknown","provider":"unknown","plan":"tier"}]}"#,
             "unknown",
         ),
         (

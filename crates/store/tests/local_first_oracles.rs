@@ -8,7 +8,7 @@ use tokonomi_core::blob::{BlobError, ChunkBlobStore};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent, compute_event_id, sha256_hex};
 use tokonomi_core::trace::{blob_key, compute_source_hash};
 use tokonomi_store::StoreError;
-use tokonomi_store::{NewLocalTraceChunk, TokonomiStore};
+use tokonomi_store::{NewLocalTraceChunk, QueryFilter, TokonomiStore};
 use tokonomi_store::{SourceCursor, TraceCursor};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -397,10 +397,12 @@ fn purge_expired_local_traces_removes_old_local_chunks_only_preserving_usage_ses
     Ok(())
 }
 
-// Covers: R-LFT-20
+// Covers: R-LFT-20 R-DB-2 R-STOR-8
 #[test]
 fn reset_local_sync_state_resets_only_local_usage_events_and_trace_chunks() -> TestResult {
-    let mut store = TokonomiStore::open_in_memory()?;
+    let tmp = TempDir::new()?;
+    let path = tmp.path().join("tokonomi.sqlite");
+    let mut store = TokonomiStore::open(&path)?;
     let local_id = store.local_machine_id()?;
     store.create_remote_machine("m_remote", "other-mac", b"hash", 1_000)?;
 
@@ -462,6 +464,17 @@ fn reset_local_sync_state_resets_only_local_usage_events_and_trace_chunks() -> T
         },
     )?;
 
+    drop(store);
+    let mut store = TokonomiStore::open(&path)?;
+    assert_eq!(store.local_machine_id()?, local_id);
+    let chunks = store.list_trace_chunks(Some(&local_id))?;
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].synced_at_us, Some(2_000));
+    assert_eq!(chunks[0].source_hash, tr_cursor.source_hash);
+    assert_eq!(
+        chunks[0].blob_key,
+        blob_key(&local_id, Tool::ClaudeCode, &hash, 0)
+    );
     assert!(store.list_local_unsynced_events(10)?.is_empty());
     assert!(store.list_local_unsynced_chunks(10)?.is_empty());
 
@@ -474,5 +487,49 @@ fn reset_local_sync_state_resets_only_local_usage_events_and_trace_chunks() -> T
     assert_eq!(store.list_trace_chunks(Some("m_remote"))?.len(), 1);
     assert_eq!(store.get_source_cursor("/logs/s1.jsonl")?, Some(src_cursor));
     assert_eq!(store.get_trace_cursor("/logs/s1.jsonl")?, Some(tr_cursor));
+    Ok(())
+}
+
+// Covers: R-HIST-2 R-LFT-1 INV-5
+#[test]
+fn history_and_checkpoint_survive_reopen_without_an_installed_parser() -> TestResult {
+    let tmp = TempDir::new()?;
+    let path = tmp.path().join("tokonomi.sqlite");
+    let tool = "retired".parse()?;
+    let event = make_event(tool, "s", "k", 1_765_000_000, 20, 1, None)?;
+    let cursor = SourceCursor {
+        source_path: "old.jsonl".into(),
+        file_id: None,
+        byte_offset: 37,
+        last_row_idx: None,
+        checkpoint_json: Some(r#"{"session_id":"s"}"#.into()),
+    };
+    let mut store = TokonomiStore::open(&path)?;
+    let local_id = store.local_machine_id()?;
+    for _ in 0..2 {
+        store.commit_local_scan_batch(&cursor, std::slice::from_ref(&event))?;
+    }
+    drop(store);
+    for _ in 0..2 {
+        let store = TokonomiStore::open(&path)?;
+        assert_eq!(store.local_machine_id()?, local_id);
+        assert_eq!(
+            store.get_source_cursor("old.jsonl")?.as_ref(),
+            Some(&cursor)
+        );
+        let all = store.query_local_events(&QueryFilter::default())?;
+        assert_eq!(all.as_slice(), std::slice::from_ref(&event));
+        assert_eq!(
+            all,
+            store.query_local_events(&QueryFilter {
+                tool: Some(tool),
+                ..QueryFilter::default()
+            })?
+        );
+        let sessions = store.list_sessions(None)?;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].tool, tool);
+        assert_eq!(sessions[0].tokens, event.tokens);
+    }
     Ok(())
 }

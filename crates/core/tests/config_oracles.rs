@@ -2,9 +2,8 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokonomi_core::model::Tool;
 use tokonomi_integrations::config::{
-    CollectionPolicy, ConfigError, HubConfig, RedactionPolicy, Subscription, bundled_plan_catalog,
-    default_tokonomi_config_json, parse_tokonomi_config, parse_usd_nanodollars, provider_for_tool,
-    resolve_plan_prices,
+    CollectionPolicy, ConfigError, HubConfig, RedactionPolicy, bundled_plan_catalog,
+    default_tokonomi_config_json, parse_tokonomi_config, parse_usd_nanodollars,
 };
 
 fn default_config() -> Value {
@@ -36,14 +35,6 @@ fn with(path: &[&str], value: Value) -> String {
     }
     *slot = value;
     config.to_string()
-}
-
-fn sub(provider: &str, plan: &str, custom: Option<u64>) -> Subscription {
-    Subscription {
-        provider: provider.to_owned(),
-        plan: plan.to_owned(),
-        custom_monthly_nanodollars: custom,
-    }
 }
 
 fn catalog_price(provider: &str, plan: &str) -> Option<u64> {
@@ -87,61 +78,32 @@ fn bundled_plan_catalog_has_exact_nanodollar_prices() {
     }
 }
 
-// Covers: R-CFG-2
+// Covers: R-CFG-2 R-PAY-1
 #[test]
-fn plan_price_per_tool_sums_provider_subscriptions_with_custom_override() {
-    assert_eq!(provider_for_tool(Tool::ClaudeCode), "anthropic");
-    assert_eq!(provider_for_tool(Tool::Codex), "openai");
-    assert_eq!(provider_for_tool(Tool::Antigravity), "google");
-
-    let prices = resolve_plan_prices(&[
-        sub("anthropic", "max", None),
-        sub("anthropic", "max", None),
-        sub("openai", "plus", Some(25 * USD)),
-        sub("openai", "business", None),
-    ]);
-    assert_eq!(prices.by_tool.get(&Tool::ClaudeCode), Some(&(200 * USD)));
-    assert_eq!(prices.by_tool.get(&Tool::Codex), Some(&(50 * USD)));
-    assert_eq!(
-        prices.by_tool.get(&Tool::Antigravity).copied().unwrap_or(0),
-        0
-    );
-    assert_eq!(prices.overall_nanodollars, 250 * USD);
-}
-
-proptest! {
-    // Covers: R-CFG-2
-    #[test]
-    fn plan_price_sums_saturate_without_overflow(customs in proptest::collection::vec(any::<u64>(), 0..6)) {
-        let subs: Vec<_> = customs.iter().map(|c| sub("anthropic", "pro", Some(*c))).collect();
-        let expected = customs.iter().fold(0u64, |acc, c| acc.saturating_add(*c));
-        let prices = resolve_plan_prices(&subs);
-        prop_assert_eq!(prices.by_tool.get(&Tool::ClaudeCode).copied().unwrap_or(0), expected);
-        prop_assert_eq!(prices.overall_nanodollars, expected);
-    }
-}
-
-// Covers: R-CFG-3
-#[test]
-fn unmapped_provider_counts_only_toward_overall_plan_price() {
-    let prices = resolve_plan_prices(&[
-        sub("mistral", "le_chat_pro", Some(15 * USD)),
-        sub("anthropic", "pro", None),
-    ]);
-    assert_eq!(prices.by_tool.get(&Tool::ClaudeCode), Some(&(20 * USD)));
-    assert_eq!(prices.by_tool.values().sum::<u64>(), 20 * USD);
-    assert_eq!(prices.overall_nanodollars, 35 * USD);
+fn monthly_price_uses_catalog_unless_explicitly_overridden() -> Result<(), ConfigError> {
+    let config = parse_tokonomi_config(&with(
+        &["subscriptions"],
+        json!([
+            {"id":"first","provider":"anthropic","plan":"max"},
+            {"id":"second","provider":"anthropic","plan":"max","price_usd":0},
+            {"id":"other","provider":"mistral","plan":"custom","price_usd":15}
+        ]),
+    ))?;
+    let prices: Vec<_> = config.subscriptions.iter().map(|s| s.price()).collect();
+    assert_eq!(prices, [100 * USD, 0, 15 * USD]);
+    Ok(())
 }
 
 // Covers: R-CFG-4
 #[test]
-fn custom_monthly_usd_accepts_only_plain_non_negative_decimals() {
+fn price_usd_accepts_only_plain_non_negative_decimals() {
     for (literal, expected) in [
         ("0", 0),
         ("20", 20 * USD),
         ("19.99", 19_990_000_000),
         ("0.000000001", 1),
         ("100.5", 100_500_000_000),
+        ("18446744073.709551615", u64::MAX),
     ] {
         assert_eq!(parse_usd_nanodollars(literal), Ok(expected), "{literal}");
     }
@@ -152,6 +114,7 @@ fn custom_monthly_usd_accepts_only_plain_non_negative_decimals() {
         "1E2",
         "19.9999999999",
         "18446744074",
+        "18446744073.709551616",
         "",
         "abc",
     ] {
@@ -160,48 +123,49 @@ fn custom_monthly_usd_accepts_only_plain_non_negative_decimals() {
 
     let parsed = parse_hub_config(&with(
         &["subscriptions"],
-        json!([{ "provider": "google", "plan": "ai_pro", "custom_monthly_usd": 19.99 }]),
+        json!([{ "id": "one", "provider": "google", "plan": "ai_pro", "price_usd": 19.99 }]),
     ));
     assert_eq!(
-        parsed.map(|c| c.subscriptions),
-        Ok(vec![sub("google", "ai_pro", Some(19_990_000_000))])
+        parsed.map(|c| c.subscriptions[0].price()),
+        Ok(19_990_000_000)
     );
     for raw in [r#""19.99""#, "-1", "1e2", "1.0000000001"] {
         let text = default_config().to_string().replace(
             r#""subscriptions":[]"#,
-            &format!(r#""subscriptions":[{{"provider":"openai","plan":"plus","custom_monthly_usd":{raw}}}]"#),
+            &format!(r#""subscriptions":[{{"id":"one","provider":"openai","plan":"plus","price_usd":{raw}}}]"#),
         );
         assert!(parse_hub_config(&text).is_err(), "{raw}");
     }
 }
 
 proptest! {
-    // Covers: R-CFG-4
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+    // Covers: R-CFG-2 R-CFG-4
     #[test]
-    fn custom_monthly_usd_round_trips_integer_math(whole in 0u64..1_000_000, frac in 0u64..1_000_000_000) {
+    fn price_usd_round_trips_integer_math(whole in 0u64..1_000_000, frac in 0u64..1_000_000_000) {
         let literal = format!("{whole}.{frac:09}");
         prop_assert_eq!(parse_usd_nanodollars(&literal), Ok(whole * USD + frac));
+        let text = format!(r#"{{"subscriptions":[{{"id":"one","provider":"openai","plan":"plus","price_usd":{literal}}}]}}"#);
+        prop_assert_eq!(parse_tokonomi_config(&text).map(|c| c.subscriptions[0].price()), Ok(whole * USD + frac));
     }
 }
 
 // Covers: R-CFG-5
 #[test]
-fn unknown_provider_or_plan_requires_custom_price() {
+fn unknown_or_annual_plan_requires_explicit_price() {
     for entry in [
-        json!({ "provider": "anthropic", "plan": "mega" }),
-        json!({ "provider": "mistral", "plan": "pro" }),
+        json!({ "id": "one", "provider": "anthropic", "plan": "pro", "period":"annual" }),
+        json!({ "id": "one", "provider": "anthropic", "plan": "mega" }),
+        json!({ "id": "one", "provider": "mistral", "plan": "pro" }),
     ] {
         let err = parse_hub_config(&with(&["subscriptions"], json!([entry.clone()])));
         let message = err.err().map(|e| e.message).unwrap_or_default();
-        assert!(
-            message.contains(entry["plan"].as_str().unwrap_or_default()),
-            "{entry}: {message}"
-        );
+        assert!(message.contains("one"), "{entry}: {message}");
     }
     assert!(
         parse_hub_config(&with(
             &["subscriptions"],
-            json!([{ "provider": "mistral", "plan": "pro", "custom_monthly_usd": 15 }]),
+            json!([{ "id": "one", "provider": "mistral", "plan": "pro", "price_usd": 15 }]),
         ))
         .is_ok()
     );

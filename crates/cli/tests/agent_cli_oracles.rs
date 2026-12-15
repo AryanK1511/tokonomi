@@ -442,7 +442,7 @@ fn failed_source_keeps_cursor_and_reports_only_a_status_code_until_recovery()
     );
     db.execute_batch("ALTER TABLE broken RENAME TO gen_metadata; INSERT INTO gen_metadata VALUES(8,x'0A0422021001');")?;
     let recovered = run()?;
-    assert_eq!(recovered["status"], "connected");
+    assert_eq!(recovered["status"], "detected");
     assert_eq!(recovered["error"], Value::Null);
     assert!(recovered["last_success_us"].as_i64() > first["last_success_us"].as_i64());
     assert_eq!(cursor()?.ok_or("ag cursor")?.last_row_idx, Some(8));

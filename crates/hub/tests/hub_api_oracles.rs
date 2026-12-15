@@ -52,7 +52,10 @@ impl ApiHarness {
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default()
         {
-            if k == "subscriptions" {
+            if matches!(
+                k.as_str(),
+                "subscriptions" | "usage_mappings" | "reporting_time_zone"
+            ) {
                 cfg[k] = v;
             } else {
                 cfg["hub"][k] = v;
@@ -554,7 +557,7 @@ async fn hub_starts_unpriced_supports_runtime_replacement_and_zero_floats() -> T
         .json_req("GET", "/api/v1/overview?range=all", &[], None)
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(before["total_api_cost_nanodollars"].as_u64(), Some(0));
+    assert_eq!(before["cost_nanodollars"].as_u64(), Some(0));
     assert_eq!(before["unpriced_events"].as_u64(), Some(1));
 
     // Runtime catalog swap reprices immediately without restarting
@@ -565,23 +568,15 @@ async fn hub_starts_unpriced_supports_runtime_replacement_and_zero_floats() -> T
         .json_req("GET", "/api/v1/overview?range=all", &[], None)
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        after["total_api_cost_nanodollars"].as_u64(),
-        Some(20_000_000_000)
-    );
+    assert_eq!(after["cost_nanodollars"].as_u64(), Some(20_000_000_000));
     assert_eq!(after["unpriced_events"].as_u64(), Some(0));
     Ok(())
 }
 
 // Covers: R-API-12
 #[tokio::test]
-async fn overview_computes_exact_costs_roi_burn_series_and_rejects_bad_range() -> TestResult {
-    let hub = ApiHarness::new(Some(json!({
-        "subscriptions": [
-            { "provider": "anthropic", "plan": "pro" },
-            { "provider": "openai", "plan": "plus" }
-        ]
-    })))?;
+async fn overview_computes_exact_costs_burn_series_and_rejects_bad_range() -> TestResult {
+    let hub = ApiHarness::new(None)?;
     hub.state
         .set_price_catalog(fixed_catalog("test-model", 10_000_000, 20_000_000));
     let (_, secret) = hub
@@ -633,35 +628,24 @@ async fn overview_computes_exact_costs_roi_burn_series_and_rejects_bad_range() -
         .await?;
     assert_eq!(status, StatusCode::OK, "{ov_24h}");
     assert_eq!(ov_24h["range"], json!("24h"));
-    assert_eq!(
-        ov_24h["total_api_cost_nanodollars"].as_u64(),
-        Some(20_000_000_000)
-    );
-    // anthropic pro ($20) + openai plus ($20) = $40 -> 20 / 40 = 0.5x = 5000 bps
-    assert_eq!(
-        ov_24h["total_plan_price_nanodollars"].as_u64(),
-        Some(40_000_000_000)
-    );
-    assert_eq!(ov_24h["overall_roi_bps"].as_u64(), Some(5_000));
+    assert_eq!(ov_24h["cost_nanodollars"].as_u64(), Some(20_000_000_000));
     assert_eq!(ov_24h["unpriced_models"], json!(["mystery-model"]));
     assert_eq!(ov_24h["unpriced_events"].as_u64(), Some(1));
     assert_eq!(ov_24h["active_machine_count"].as_u64(), Some(1));
     assert_eq!(ov_24h["total_machine_count"].as_u64(), Some(2));
-    assert_eq!(ov_24h["by_tool"].as_array().map(Vec::len), Some(3));
+    let tools = ov_24h["by_tool"].as_array().ok_or("by_tool")?;
+    for tool in ["claude_code", "antigravity"] {
+        assert!(tools.iter().any(|row| row["tool"] == tool));
+    }
     assert!(
         ov_24h["burn_series"]
             .as_array()
             .is_some_and(|series| !series.is_empty())
     );
 
-    // 30d includes both priced events: $20 + $10 = $30 -> 30 / 40 = 7500 bps
     let (status, _, ov_30d) = hub.json_req("GET", "/api/v1/overview", &[], None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        ov_30d["total_api_cost_nanodollars"].as_u64(),
-        Some(30_000_000_000)
-    );
-    assert_eq!(ov_30d["overall_roi_bps"].as_u64(), Some(7_500));
+    assert_eq!(ov_30d["cost_nanodollars"].as_u64(), Some(30_000_000_000));
 
     let (bad_status, _, _) = hub
         .json_req("GET", "/api/v1/overview?range=12y", &[], None)
@@ -992,11 +976,8 @@ async fn machines_endpoint_reports_online_offline_revoked_and_rolling_metrics() 
     let find = |id: &str| list.iter().find(|m| m["machine_id"] == id);
     let online = find(&m_online).ok_or("online")?;
     assert_eq!(online["status"], json!("online"));
-    assert_eq!(online["event_count_24h"].as_u64(), Some(1));
-    assert_eq!(
-        online["cost_nanodollars_30d"].as_u64(),
-        Some(10_000_000_000)
-    );
+    assert_eq!(online["event_count"].as_u64(), Some(1));
+    assert_eq!(online["cost_nanodollars"].as_u64(), Some(10_000_000_000));
     assert_eq!(online["active_tools"], json!(["codex"]));
     assert_eq!(online["os"], json!("macOS"));
 
@@ -1182,34 +1163,80 @@ async fn server_shuts_down_cleanly_on_shutdown_signal() -> TestResult {
     Ok(())
 }
 
-// Covers: R-API-12
+// Covers: R-API-12 R-BILL-3 R-BILL-8
 #[tokio::test]
-async fn overview_reports_per_tool_plan_prices_and_null_plan_when_unsubscribed() -> TestResult {
+async fn overview_keeps_monthly_roi_independent_of_filtered_activity() -> TestResult {
     let hub = ApiHarness::new(Some(json!({
-        "subscriptions": [
-            { "provider": "anthropic", "plan": "pro" },
-            { "provider": "openai", "plan": "plus" }
-        ]
+        "subscriptions": [{"id":"shared","provider":"openai","plan":"plus"}],
+        "usage_mappings": [{"tool":"codex","subscription_id":"shared"}]
     })))?;
-    let (status, _, ov) = hub.json_req("GET", "/api/v1/overview", &[], None).await?;
-    assert_eq!(status, StatusCode::OK, "{ov}");
-    let by_tool = ov["by_tool"].as_array().ok_or("by_tool")?;
-    assert_eq!(by_tool[0]["tool"], json!("claude_code"));
-    assert_eq!(by_tool[0]["plan_id"], json!("pro"));
-    assert_eq!(by_tool[0]["plan_label"], json!("anthropic/pro"));
-    assert_eq!(
-        by_tool[0]["plan_price_nanodollars"].as_u64(),
-        Some(20_000_000_000)
-    );
-    assert_eq!(by_tool[2]["tool"], json!("antigravity"));
-    assert_eq!(by_tool[2]["plan_id"], Value::Null);
-    assert_eq!(by_tool[2]["plan_price_nanodollars"], Value::Null);
+    hub.state
+        .set_price_catalog(fixed_catalog("m", 10_000_000, 0));
+    let (_, secret) = hub.enroll_with_meta("box", None, None, None).await?;
+    let events = json!([
+        event_json(
+            Tool::Codex,
+            "a",
+            "1",
+            "m",
+            T0 - MIN_US,
+            2_000_000,
+            0,
+            None,
+            None,
+            false
+        )?,
+        event_json(
+            Tool::Codex,
+            "b",
+            "2",
+            "m",
+            T0 - 10 * DAY_US,
+            1_000_000,
+            0,
+            None,
+            None,
+            false
+        )?,
+        event_json(
+            Tool::Codex,
+            "c",
+            "3",
+            "m",
+            T0 - 25 * DAY_US,
+            4_000_000,
+            0,
+            None,
+            None,
+            false
+        )?
+    ]);
+    assert_eq!(hub.ingest(&secret, events).await?.0, StatusCode::OK);
+    for (range, cost) in [("24h", 20_000_000_000u64), ("30d", 70_000_000_000)] {
+        let (status, _, ov) = hub
+            .json_req("GET", &format!("/api/v1/overview?range={range}"), &[], None)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{ov}");
+        assert_eq!(ov["cost_nanodollars"], cost);
+        assert_eq!(ov["overall_roi_bps"], 15_000);
+        let tools = ov["by_tool"].as_array().ok_or("by_tool")?;
+        assert!(tools.iter().any(|row| row["tool"] == "codex"));
+        for row in tools {
+            assert!(row["plan_price_nanodollars"].is_null());
+            assert!(row["roi_bps"].is_null());
+        }
+    }
+    Ok(())
+}
 
+// Covers: R-API-12 R-BILL-7
+#[tokio::test]
+async fn overview_without_subscriptions_has_no_roi() -> TestResult {
     let bare = ApiHarness::new(None)?;
     let (status, _, ov) = bare.json_req("GET", "/api/v1/overview", &[], None).await?;
     assert_eq!(status, StatusCode::OK, "{ov}");
     assert_eq!(ov["total_plan_price_nanodollars"], Value::Null);
-    assert_eq!(ov["overall_roi_bps"], Value::Null);
+    assert_eq!(ov.get("overall_roi_bps"), Some(&Value::Null));
     assert_eq!(
         ov["generated_at"],
         json!(Timestamp::from_microsecond(T0)?.to_string())
@@ -1217,9 +1244,9 @@ async fn overview_reports_per_tool_plan_prices_and_null_plan_when_unsubscribed()
     Ok(())
 }
 
-// Covers: R-API-17
+// Covers: R-API-17 R-RANGE-1
 #[tokio::test]
-async fn machines_cost_window_covers_exactly_the_last_30_days() -> TestResult {
+async fn machine_activity_uses_one_selected_window_and_current_status() -> TestResult {
     let hub = ApiHarness::new(None)?;
     hub.state
         .set_price_catalog(fixed_catalog("test-model", 10_000_000, 0));
@@ -1264,18 +1291,27 @@ async fn machines_cost_window_covers_exactly_the_last_30_days() -> TestResult {
     ]);
     hub.ingest(&s1, evs).await?;
 
-    let (status, _, body) = hub.json_req("GET", "/api/v1/machines", &[], None).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let machine = body["machines"]
-        .as_array()
-        .and_then(|list| list.iter().find(|m| m["machine_id"] == json!(m1)))
-        .ok_or("machine m1")?;
-    assert_eq!(
-        machine["cost_nanodollars_30d"].as_u64(),
-        Some(30_000_000_000)
-    );
-    assert_eq!(machine["event_count_24h"].as_u64(), Some(0));
-    assert_eq!(machine["active_tools"], json!(["codex"]));
+    for (range, events, tokens) in [
+        ("24h", 0, 0u64),
+        ("30d", 2, 3_000_000),
+        ("all", 3, 7_000_000),
+    ] {
+        let (status, _, body) = hub
+            .json_req("GET", &format!("/api/v1/machines?range={range}"), &[], None)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let machine = body["machines"]
+            .as_array()
+            .and_then(|list| list.iter().find(|m| m["machine_id"] == m1))
+            .ok_or("machine m1")?;
+        assert_eq!(machine["status"], "online");
+        assert_eq!(machine["event_count"], events);
+        assert_eq!(machine["total_tokens"], tokens);
+        assert_eq!(machine["cost_nanodollars"], tokens * 10_000);
+        let tools = machine["active_tools"].as_array().ok_or("active tools")?;
+        assert_eq!(tools.contains(&json!("codex")), events > 0);
+        assert_eq!(tools.contains(&json!("claude_code")), events == 3);
+    }
     Ok(())
 }
 
@@ -1715,7 +1751,7 @@ async fn overview_reports_auto_review_estimates_separately_from_unpriced_events(
         .await?;
     assert_eq!(v["auto_review_estimates"]["gpt-5.6-luna"], 1);
     assert_eq!(v["unpriced_events"], 0);
-    assert_eq!(v["total_api_cost_nanodollars"], 200_000_000);
+    assert_eq!(v["cost_nanodollars"], 200_000_000);
     Ok(())
 }
 

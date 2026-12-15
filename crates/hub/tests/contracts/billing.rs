@@ -1,197 +1,297 @@
+use super::integrations::save_config;
 use super::*;
-use tokonomi_core::model::sha256_hex;
 
-fn account<'a>(body: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
-    body["accounts"]
+fn subscription<'a>(report: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
+    report["subscriptions"]
         .as_array()
-        .ok_or("accounts")?
+        .ok_or("subscriptions")?
         .iter()
-        .find(|a| a["id"] == id)
-        .ok_or_else(|| format!("missing account {id}").into())
+        .find(|row| row["id"] == id)
+        .ok_or_else(|| format!("missing subscription {id}").into())
 }
 
-// Covers: R-PAY-1 R-PAY-2 R-ACCT-1 R-ACCT-2 R-ACCT-3 R-ACCT-4 R-ACCT-5 R-VIEW-5 R-VIEW-6 R-BILL-1 R-BILL-2 R-BILL-3 R-API-13
-#[tokio::test]
-async fn monthly_billing_reconciles_only_matching_scopes_and_preserves_unknowns() -> TestResult {
-    let hub = ApiHarness::new(None)?;
-    let (m1, auth1) = hub.enroll_with_meta("personal", None, None, None).await?;
-    let (m2, auth2) = hub.enroll_with_meta("work", None, None, None).await?;
-    let month = Timestamp::from_microsecond(T0)?
-        .strftime("%Y-%m")
-        .to_string();
-    let hash = sha256_hex(b"response");
-    let mut settings = json!({
-    "accounts":[
-    {"id":"own","name":"Personal","payer":"personal","kind":"subscription","provider":"gateway","prices":[{"month":month,"months":3,"nanodollars":"30001"}],"charges":[{"id":"invoice","month":month,"kind":"payment","nanodollars":"30001"},{"id":"extra","month":month,"kind":"overage","nanodollars":"999"}]},
-    {"id":"work","name":"Office","payer":"employer","kind":"prepaid","provider":"gateway","charges":[{"id":"top","month":month,"kind":"top_up","nanodollars":"90000"},{"id":"used","month":month,"kind":"consumption","nanodollars":"4000"}]}
-    ],
-    "assignments":[{"tool":"codex","account":"own"},{"tool":"claude_code","account":"own"},{"machine_id":m2,"tool":"claude_code","account":"work"}],
-    "reports":[
-    {"account":"own","provider":"gateway","month":month,"tokens":10,"definition":"disjoint","response_hash":hash},
-    {"account":"own","provider":"gateway","month":month,"tokens":35,"definition":"disjoint"},
-    {"account":"work","provider":"gateway","month":month,"tokens":1,"definition":"disjoint"}
-    ]});
-    super::integrations::save_config(&hub, |v| v["billing"] = settings.clone()).await?;
-    hub.state.set_price_catalog(fixed_catalog("m", 1000000, 0));
-    for (secret, tool, id, count, provider) in [
-        (&auth1, Tool::Codex, "s1", 10, Some("gateway")),
-        (&auth2, Tool::Codex, "s2", 12, Some("gateway")),
-        (&auth1, Tool::ClaudeCode, "s3", 8, Some("gateway")),
-        (&auth2, Tool::ClaudeCode, "s4", 80, Some("gateway")),
-        (&auth1, Tool::Antigravity, "s5", 5, None),
-    ] {
-        let mut e = event_json(tool, id, id, "m", T0, count, 0, Some("demo"), None, false)?;
-        e["provider"] = json!(provider);
-        if id == "s1" || id == "s4" {
-            e["response_hash"] = json!(hash);
-        }
-        e["account"] = json!("work");
-        assert_eq!(hub.ingest(secret, json!([e])).await?.0, StatusCode::OK);
-    }
+async fn report(hub: &ApiHarness) -> Result<Value, Box<dyn Error>> {
     let (status, _, data) = hub.json_req("GET", "/api/v1/billing", &[], None).await?;
     assert_eq!(status, StatusCode::OK, "{data}");
-    assert_eq!(data["month"], month);
-    let own = account(&data, "own")?;
-    let work = account(&data, "work")?;
-    assert_eq!(own["tokens"], 30);
-    assert_eq!(own["matched_responses"], 1);
-    assert_eq!(own["unattributed_tokens"], 5);
-    assert_eq!(own["actual_spend_nanodollars"], "30001");
-    assert_eq!(own["effective_cost_nanodollars"], "11000");
-    assert_eq!(own["api_value_nanodollars"], "30000");
-    assert_eq!(own["roi_bps"], 27272);
-    assert_eq!(work["tokens"], 80);
-    assert_eq!(work["matched_responses"], 0);
-    assert_eq!(work["actual_spend_nanodollars"], "90000");
-    assert_eq!(work["effective_cost_nanodollars"], "4000");
-    assert_eq!(work["discrepancy_tokens"], 79);
-    assert_eq!(work["unattributed_tokens"], Value::Null);
-    assert_eq!(data["personal"]["roi_bps"], 27272);
-    assert_eq!(data["employer"]["effective_cost_nanodollars"], "4000");
-    assert_eq!(data["unassigned_tokens"], 5);
-    for (dim, wants) in [
-        (
-            "account",
-            vec![("own", 30), ("work", 80), ("unattributed", 5)],
-        ),
-        ("provider", vec![("gateway", 110), ("unattributed", 5)]),
-    ] {
-        let (status, _, attr) = hub
-            .json_req("GET", &format!("/api/v1/attribution?by={dim}"), &[], None)
-            .await?;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(attr["total_tokens"], 115);
-        for (key, expected) in wants {
-            let row = attr["rows"]
-                .as_array()
-                .ok_or("rows")?
-                .iter()
-                .find(|row| row["key"] == key)
-                .ok_or("key")?;
-            assert_eq!(row["total_tokens"], expected);
-        }
+    assert_eq!(
+        data["month"],
+        Timestamp::from_microsecond(T0)?
+            .strftime("%Y-%m")
+            .to_string()
+    );
+    Ok(data)
+}
+
+// Covers: R-ACCT-5
+#[tokio::test]
+async fn billing_rejects_invalid_calendar_months() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    for month in ["2026-13", "2026-00", "2026-1", "invalid"] {
+        let uri = format!("/api/v1/billing?month={month}");
+        assert_eq!(
+            hub.json_req("GET", &uri, &[], None).await?.0,
+            StatusCode::BAD_REQUEST,
+            "{month}"
+        );
     }
-    let (_, _, detail) = hub
-        .json_req("GET", &format!("/api/v1/sessions/{m1}/s1"), &[], None)
-        .await?;
-    assert!(detail.to_string().contains("demo"));
-    settings["reports"][1]["definition"] = json!("other");
-    settings["reports"][0]["provider"] = json!("other");
-    settings["assignments"]
-        .as_array_mut()
-        .ok_or("rules")?
-        .push(json!({"tool":"codex","account":"work"}));
-    super::integrations::save_config(&hub, |v| v["billing"] = settings).await?;
-    let (_, _, ambiguous) = hub.json_req("GET", "/api/v1/billing", &[], None).await?;
-    assert_eq!(ambiguous["unassigned_tokens"], 27);
-    assert_eq!(
-        account(&ambiguous, "own")?["unattributed_tokens"],
-        Value::Null
-    );
-    assert_eq!(account(&ambiguous, "own")?["matched_responses"], 0);
-    assert_eq!(
-        hub.json_req("GET", "/api/v1/billing?month=2026-13", &[], None)
-            .await?
-            .0,
-        StatusCode::BAD_REQUEST
-    );
     Ok(())
 }
 
-// Covers: R-BILL-1 R-BILL-2 R-BILL-3 R-BILL-4 R-PAY-1 R-VIEW-6 R-ACCT-5
+// Covers: R-ACCT-1 R-API-13
 #[tokio::test]
-async fn pricing_history_preserves_nanodollars_payment_periods_and_missing_costs() -> TestResult {
+async fn provider_groups_keep_unknowns_even_when_the_model_is_identical() -> TestResult {
     let hub = ApiHarness::new(None)?;
-    super::integrations::save_config(&hub,|v|v["billing"]=json!({"accounts":[
- {"id":"plan","name":"Plan","kind":"subscription","payer":"personal","prices":[
- {"month":"2025-12","months":12,"nanodollars":"120000000001"},
- {"month":"2026-12","months":1,"nanodollars":"14000000000"}],
- "charges":[{"id":"invoice","month":"2025-11","kind":"payment","nanodollars":"120000000001"}]},
- {"id":"local","name":"Local","kind":"self_hosted","payer":"personal"},
- {"id":"free","name":"Free","kind":"free","payer":"personal"},
- {"id":"usage","name":"API","kind":"metered","payer":"employer","charges":[{"id":"m","month":"2026-12","kind":"metered","nanodollars":"9007199254740993"}]}
- ]})).await?;
-    for (month, want) in [
-        ("2025-11", Value::Null),
-        ("2025-12", json!("10000000001")),
-        ("2026-01", json!("10000000000")),
-        ("2026-12", json!("14000000000")),
+    let (machine, secret) = hub.enroll_with_meta("box", None, None, None).await?;
+    for (id, count, provider) in [
+        ("a", 10, Some("gateway")),
+        ("b", 20, Some("openai")),
+        ("c", 5, None),
     ] {
-        let (status, _, report) = hub
+        let mut event = event_json(
+            Tool::Codex,
+            "s",
+            id,
+            "gpt-5.2-codex",
+            T0 - 1,
+            count,
+            0,
+            Some("demo"),
+            None,
+            false,
+        )?;
+        event["provider"] = json!(provider);
+        assert_eq!(hub.ingest(&secret, json!([event])).await?.0, StatusCode::OK);
+    }
+    let (status, _, data) = hub
+        .json_req("GET", "/api/v1/attribution?by=provider", &[], None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data["total_tokens"], 35);
+    let rows = data["rows"].as_array().ok_or("rows")?;
+    for (key, count) in [("gateway", 10), ("openai", 20), ("unattributed", 5)] {
+        let row = rows
+            .iter()
+            .find(|row| row["key"] == key)
+            .ok_or("missing provider")?;
+        assert_eq!(row["total_tokens"], count);
+    }
+    let (status, _, detail) = hub
+        .json_req("GET", &format!("/api/v1/sessions/{machine}/s"), &[], None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(detail.to_string().contains("demo"));
+    Ok(())
+}
+
+// Covers: R-PAY-2 R-PAY-3 R-ACCT-4 R-ACCT-5 R-BILL-7 R-BILL-8
+#[tokio::test]
+async fn overall_roi_includes_unused_fees_and_excludes_both_sides_of_opted_out_plans() -> TestResult
+{
+    let hub = ApiHarness::new(None)?;
+    hub.state
+        .set_price_catalog(fixed_catalog("m", 1_000_000, 0));
+    save_config(&hub, |v| {
+        v["subscriptions"] = json!([
+            {"id":"shared","provider":"openai","plan":"plus"},
+            {"id":"unused","provider":"openai","plan":"go"},
+            {"id":"excluded","provider":"anthropic","plan":"pro","include_in_roi":false}
+        ]);
+        v["usage_mappings"] = json!([
+            {"tool":"codex","subscription_id":"shared"},
+            {"tool":"claude_code","subscription_id":"excluded"}
+        ]);
+    })
+    .await?;
+    save_config(&hub, |v| {
+        assert_eq!(v["subscriptions"][2]["include_in_roi"], false);
+        v["reporting_time_zone"] = json!("UTC");
+    })
+    .await?;
+    for (name, tool, count) in [
+        ("a", Tool::Codex, 18_000_000),
+        ("b", Tool::Codex, 10_000_000),
+        ("c", Tool::ClaudeCode, 40_000_000),
+    ] {
+        let (_, auth) = hub.enroll_with_meta(name, None, None, None).await?;
+        let event = event_json(tool, "s", name, "m", T0 - 1, count, 0, None, None, false)?;
+        assert_eq!(hub.ingest(&auth, json!([event])).await?.0, StatusCode::OK);
+    }
+    let data = report(&hub).await?;
+    let shared = subscription(&data, "shared")?;
+    assert_eq!(shared["effective_cost_nanodollars"], "20000000000");
+    assert_eq!(shared["api_value_nanodollars"], "28000000000");
+    assert_eq!(shared["roi_bps"], 14_000);
+    let excluded = subscription(&data, "excluded")?;
+    assert_eq!(excluded["include_in_roi"], false);
+    assert_eq!(excluded["api_value_nanodollars"], "40000000000");
+    assert_eq!(excluded["effective_cost_nanodollars"], "20000000000");
+    assert_eq!(excluded.get("roi_bps"), Some(&Value::Null));
+    assert_eq!(data["overall"]["effective_cost_nanodollars"], "28000000000");
+    assert_eq!(data["overall"]["api_value_nanodollars"], "28000000000");
+    assert_eq!(data["overall"]["roi_bps"], 10_000);
+    Ok(())
+}
+
+// Covers: R-ACCT-1 R-BILL-5 R-PAY-5
+#[tokio::test]
+async fn mappings_require_every_selector_and_ties_are_order_independent() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (machine, auth) = hub.enroll_with_meta("box", None, None, None).await?;
+    for (id, provider, count) in [("a", Some("openai"), 10), ("b", None, 20)] {
+        let mut ev = event_json(
+            Tool::Codex,
+            "s",
+            id,
+            "m",
+            T0 - 1,
+            count,
+            0,
+            None,
+            None,
+            false,
+        )?;
+        ev["provider"] = json!(provider);
+        assert_eq!(hub.ingest(&auth, json!([ev])).await?.0, StatusCode::OK);
+    }
+    let mut rules = vec![
+        json!({"tool":"codex","api":true}),
+        json!({"machine_id":machine,"tool":"codex","subscription_id":"one"}),
+        json!({"provider":"openai","tool":"codex","api":true}),
+    ];
+    for _ in 0..2 {
+        save_config(&hub, |v| {
+            v["subscriptions"] = json!([{"id":"one","provider":"openai","plan":"plus"}]);
+            v["usage_mappings"] = json!(rules);
+        })
+        .await?;
+        let data = report(&hub).await?;
+        assert_eq!(subscription(&data, "one")?["tokens"], 20);
+        assert_eq!(data["unassigned_tokens"], 10);
+        rules.reverse();
+    }
+    Ok(())
+}
+
+// Covers: R-BILL-1 R-BILL-5 R-BILL-6 R-STOR-38
+#[tokio::test]
+async fn recorded_api_charges_survive_replay_and_only_missing_charges_are_estimated() -> TestResult
+{
+    let hub = ApiHarness::new(None)?;
+    hub.state
+        .set_price_catalog(fixed_catalog("m", 1_000_000, 0));
+    let (_, auth) = hub.enroll_with_meta("box", None, None, None).await?;
+    for (id, tokens, charge) in [
+        ("zero", 10, Some(0u64)),
+        ("paid", 20, Some(9_007_199_254_740_993)),
+        ("missing", 30, None),
+    ] {
+        let mut ev = event_json(
+            Tool::Codex,
+            "s",
+            id,
+            "m",
+            T0 - 2,
+            tokens,
+            0,
+            None,
+            None,
+            false,
+        )?;
+        ev["billing_method"] = json!("api");
+        if let Some(value) = charge {
+            ev["actual_spend_nanodollars"] = json!(value);
+        }
+        for _ in 0..2 {
+            assert_eq!(hub.ingest(&auth, json!([ev])).await?.0, StatusCode::OK);
+        }
+        if id == "zero" {
+            assert_eq!(report(&hub).await?["actual_spend_nanodollars"], "0");
+        }
+    }
+    let data = report(&hub).await?;
+    assert_eq!(data["actual_spend_nanodollars"], "9007199254740993");
+    assert_eq!(data["estimated_api_spend_nanodollars"], "30000");
+    let mut correction = event_json(
+        Tool::Codex,
+        "s",
+        "paid",
+        "m",
+        T0 - 2,
+        20,
+        0,
+        None,
+        None,
+        false,
+    )?;
+    assert_eq!(
+        hub.ingest(&auth, json!([correction])).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        report(&hub).await?["actual_spend_nanodollars"],
+        "9007199254740993"
+    );
+    correction["timestamp"] = json!(Timestamp::from_microsecond(T0 - 1)?.to_string());
+    correction["actual_spend_nanodollars"] = json!(42);
+    assert_eq!(
+        hub.ingest(&auth, json!([correction])).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(report(&hub).await?["actual_spend_nanodollars"], "42");
+    Ok(())
+}
+
+// Covers: R-BILL-2 R-BILL-3 R-BILL-4 R-ACCT-5
+#[tokio::test]
+async fn calendar_months_use_current_annual_price_and_free_plans_have_no_ratio() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    save_config(&hub,|v| v["subscriptions"]=json!([
+        {"id":"annual","provider":"openai","plan":"plus","period":"annual","price_usd":120.000000001},
+        {"id":"free","provider":"openai","plan":"free"}
+    ])).await?;
+    for (month, want) in [
+        ("2025-12", "10000000000"),
+        ("2026-01", "10000000001"),
+        ("2026-02", "10000000000"),
+    ] {
+        let (status, _, data) = hub
             .json_req("GET", &format!("/api/v1/billing?month={month}"), &[], None)
             .await?;
         assert_eq!(status, StatusCode::OK);
-        let plan = account(&report, "plan")?;
-        assert_eq!(plan["effective_cost_nanodollars"], want);
+        assert_eq!(data["month"], month);
         assert_eq!(
-            plan["actual_spend_nanodollars"],
-            if month == "2025-11" {
-                json!("120000000001")
-            } else {
-                Value::Null
-            }
+            subscription(&data, "annual")?["effective_cost_nanodollars"],
+            want
         );
-        let free = account(&report, "free")?;
-        assert_eq!(free["actual_spend_nanodollars"], "0");
+        let free = subscription(&data, "free")?;
         assert_eq!(free["effective_cost_nanodollars"], "0");
-        assert_eq!(free["roi_bps"], Value::Null);
-        let local = account(&report, "local")?;
-        assert_eq!(local["actual_spend_nanodollars"], Value::Null);
-        assert_eq!(local["effective_cost_nanodollars"], Value::Null);
-        assert_eq!(report["personal"]["roi_bps"], Value::Null);
-        if month == "2026-12" {
-            assert_eq!(
-                account(&report, "usage")?["effective_cost_nanodollars"],
-                "9007199254740993"
-            );
-        }
+        assert_eq!(free.get("roi_bps"), Some(&Value::Null));
     }
     Ok(())
 }
 
 proptest! {
- #![proptest_config(ProptestConfig::with_cases(12))]
- // Covers: R-ACCT-4 R-BILL-3 R-PAY-2
- #[test]
- fn adding_machines_to_a_shared_plan_never_multiplies_cost(counts in proptest::collection::vec(1u64..1000,1..5), fee in 1_u64..=10_000_000) {
-   let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e|TestCaseError::fail(e.to_string()))?;
-   let (amount,roi)=runtime.block_on(async {
-    let hub=ApiHarness::new(None)?;
-    let month=Timestamp::from_microsecond(T0)?.strftime("%Y-%m").to_string();
-    let config=json!({"accounts":[{"id":"shared","name":"Shared","payer":"personal","kind":"subscription","prices":[{"month":month,"months":1,"nanodollars":fee.to_string()}]}],"assignments":[{"tool":"codex","account":"shared"}]});
-    super::integrations::save_config(&hub,|v|v["billing"]=config).await?;
-    hub.state.set_price_catalog(fixed_catalog("m",1000000,0));
-    for (i,count) in counts.iter().enumerate(){
-     let (_,auth)=hub.enroll_with_meta(&format!("host{i}"),None,None,None).await?;
-     let ev=event_json(Tool::Codex,"s","resp","m",T0,*count,0,None,None,false)?;
-     let (code,_)=hub.ingest(&auth,json!([ev])).await?;
-     assert_eq!(code,StatusCode::OK);
+    #![proptest_config(ProptestConfig { cases:12, failure_persistence:None, ..ProptestConfig::default() })]
+    // Covers: R-ACCT-4 R-PAY-2 R-PR-4
+    #[test]
+    fn shared_fee_is_independent_of_machine_count(counts in proptest::collection::vec(1u64..1_000_000,1..5), fee in 1_u64..=100) {
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let data=runtime.block_on(async {
+            let hub=ApiHarness::new(Some(json!({
+                "subscriptions":[{"id":"shared","provider":"openai","plan":"plus","price_usd":fee}],
+                "usage_mappings":[{"tool":"codex","subscription_id":"shared"}]
+            })))?;
+            hub.state.set_price_catalog(fixed_catalog("m",1_000_000,0));
+            for (i,count) in counts.iter().enumerate(){
+                let (_,auth)=hub.enroll_with_meta(&format!("host{i}"),None,None,None).await?;
+                let ev=event_json(Tool::Codex,"s","resp","m",T0-1,*count,0,None,None,false)?;
+                assert_eq!(hub.ingest(&auth,json!([ev])).await?.0,StatusCode::OK);
+            }
+            report(&hub).await
+        }).map_err(|e|TestCaseError::fail(e.to_string()))?;
+        let amount=fee*1_000_000_000;
+        let value=counts.iter().sum::<u64>()*1000;
+        prop_assert_eq!(&data["overall"]["effective_cost_nanodollars"],&json!(amount.to_string()));
+        prop_assert_eq!(&data["overall"]["roi_bps"],&json!(value*10_000/amount));
     }
-    let (_,_,report)=hub.json_req("GET","/api/v1/billing",&[],None).await?;
-    let personal=&report["personal"];
-    Ok::<_,Box<dyn Error>>((personal["effective_cost_nanodollars"].clone(),personal["roi_bps"].clone()))
-   }).map_err(|e|TestCaseError::fail(e.to_string()))?;
-   prop_assert_eq!(amount,json!(fee.to_string()));
-   prop_assert_eq!(roi,json!(counts.iter().sum::<u64>()*1000*10_000/fee));
- }
 }

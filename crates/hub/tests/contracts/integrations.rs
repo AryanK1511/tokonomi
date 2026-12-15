@@ -25,7 +25,7 @@ pub(super) async fn save_config(hub: &ApiHarness, edit: impl FnOnce(&mut Value))
 }
 
 fn inventory_item(id: &str) -> Value {
-    json!({"id":id,"name":"Fourth Studio","color":"#2694B8","capabilities":["usage"],"status":"connected","last_success_us":T0,"error":null})
+    json!({"id":id,"name":"Fourth Studio","color":"#2694B8","capabilities":["usage"],"status":"detected","last_success_us":T0,"error":null})
 }
 
 // Covers: R-CAT-1 R-CAT-3 R-CAT-4 R-DISC-4 R-CFG-9 R-VIEW-1 R-VIEW-3 R-INT-1 R-INT-3
@@ -106,7 +106,7 @@ async fn authenticated_inventory_is_data_only_and_only_its_machine_can_use_it() 
         .find(|s| s["machine_id"] == machine)
         .ok_or("remote status")?;
     assert_eq!(status["last_success_us"], T0);
-    assert_eq!(status["status"], "connected");
+    assert_eq!(status["status"], "detected");
     assert_eq!(status["allowed"], false);
     assert_eq!(item["capabilities"], json!(["usage"]));
     assert!(catalog_item(&catalog, "malformed").is_err());
@@ -214,7 +214,7 @@ async fn repeated_tool_union_and_dynamic_maps_reconcile_to_exact_integer_totals(
     }
     assert_eq!(hub.ingest(&secret, json!(events)).await?.0, StatusCode::OK);
     for (resource, rows, total) in [
-        ("overview", "burn_series", "total_api_cost_nanodollars"),
+        ("overview", "burn_series", "cost_nanodollars"),
         ("attribution", "rows", "total_cost_nanodollars"),
     ] {
         let url = format!("/api/v1/{resource}?tool=muse_code&tool=pi&tool=codex&tool=pi");

@@ -276,7 +276,7 @@ fn applies_cache_control_by_asset_location() {
         "/index.html",
         "/favicon.ico",
         "/manifest.json",
-        "/traces",
+        "/projects",
     ] {
         match resolve_asset(&bundle, non_immutable, None) {
             AssetLookup::Found(asset) => {
@@ -327,7 +327,7 @@ fn computes_etag_and_handles_if_none_match() {
 
     // SPA fallback respects If-None-Match against index.html's ETag with no-cache.
     assert_eq!(
-        resolve_asset(&bundle, "/attribution", Some(&expected_html_etag)),
+        resolve_asset(&bundle, "/analytics", Some(&expected_html_etag)),
         AssetLookup::NotModified {
             etag: expected_html_etag,
             cache_control: CACHE_CONTROL_NO_CACHE,
@@ -408,9 +408,9 @@ fn spa_fallback_excludes_missing_static_files() {
     }
 
     for spa_route in [
-        "/overview",
+        "/",
         "/sessions/work-mbp.local/sess-42",
-        "/traces/sessions/dev.box/trace-1",
+        "/sessions/dev.box/trace-1?tool=codex",
     ] {
         match resolve_asset(&bundle, spa_route, None) {
             AssetLookup::Found(asset) => {
@@ -476,12 +476,11 @@ fn canonical_spa_routes_and_session_detail_resolve() {
         CANONICAL_SPA_ROUTES,
         &[
             "/",
-            "/attribution",
+            "/analytics",
             "/sessions",
-            "/traces",
+            "/projects",
             "/machines",
             "/settings",
-            "/integrations",
         ]
     );
 
