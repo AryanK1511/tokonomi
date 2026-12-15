@@ -366,7 +366,7 @@ impl HubClient {
                 json_body,
             )
             .map_err(AgentAuthError::Transport)?;
-        self.observe(response)
+        self.observe(endpoint, response)
     }
 
     pub fn post_trace_chunk(
@@ -384,10 +384,14 @@ impl HubClient {
                 compressed,
             )
             .map_err(AgentAuthError::Transport)?;
-        self.observe(response)
+        self.observe(AgentEndpoint::TraceChunks, response)
     }
 
-    fn observe(&mut self, response: HubResponse) -> Result<HubResponse, AgentAuthError> {
+    fn observe(
+        &mut self,
+        endpoint: AgentEndpoint,
+        response: HubResponse,
+    ) -> Result<HubResponse, AgentAuthError> {
         if response.status == 401 {
             self.stopped.store(true, Ordering::Release);
             return Err(AgentAuthError::ReEnrollRequired);
@@ -404,7 +408,12 @@ impl HubClient {
             if policy.get("tools").is_none() {
                 decoded.tools = tokonomi_integrations::registry::Registry::builtin().tools();
             }
-            *current = Some(decoded);
+            // An in-flight upload must not restore a policy invalidated by a failed heartbeat.
+            if endpoint == AgentEndpoint::Heartbeat || current.is_some() {
+                *current = Some(decoded);
+            }
+        } else if endpoint == AgentEndpoint::Heartbeat {
+            self.expire_policy();
         }
         Ok(response)
     }
@@ -587,6 +596,33 @@ mod tests {
         });
         let client = HubClient::new(creds(), Box::new(transport.clone()), false).unwrap();
         (client, transport)
+    }
+
+    // Covers: R-AGNT-14, R-PASS-6
+    #[test]
+    fn late_upload_cannot_restore_policy_after_a_policyless_heartbeat() {
+        let (mut client, _) = hub(200, policy_json(true));
+        client.post(AgentEndpoint::Heartbeat, "{}").unwrap();
+        let mut upload = client.fork(Box::new(CurlHubTransport));
+        client
+            .observe(
+                AgentEndpoint::Heartbeat,
+                HubResponse {
+                    status: 200,
+                    body: "{}".into(),
+                },
+            )
+            .unwrap();
+        upload
+            .observe(
+                AgentEndpoint::TraceChunks,
+                HubResponse {
+                    status: 200,
+                    body: policy_json(true),
+                },
+            )
+            .unwrap();
+        assert!(upload.policy().is_none());
     }
 
     #[test]

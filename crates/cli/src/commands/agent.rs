@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 mod collection;
@@ -22,7 +22,7 @@ use tokonomi_agent::trace_syncer::TraceSyncer;
 use tokonomi_agent::watcher::{RescanReason, ShutdownSignal};
 use tokonomi_core::blob::ChunkBlobStore;
 use tokonomi_core::blob::LocalFsBlobStore;
-use tokonomi_core::progress::{CollectionProgress, StageStatus};
+use tokonomi_core::progress::StageStatus;
 use tokonomi_store::{TokonomiStore, peek_local_machine_id};
 
 use crate::cli::{CliError, next_value, system_hostname};
@@ -93,8 +93,7 @@ struct AgentRunContext {
     sources: SourcesConfig,
     client: Option<HubClient>,
     syncer: EventSyncer,
-    last_report: Option<CollectionProgress>,
-    trace_syncer: TraceSyncer,
+    upload: Option<HubClient>,
     collection: Collection,
     collector: Collector,
     hostname: String,
@@ -142,8 +141,7 @@ impl AgentRunContext {
             config,
             client,
             syncer: EventSyncer::new(),
-            last_report: None,
-            trace_syncer: TraceSyncer::new(Instant::now()),
+            upload: None,
             collector,
             hostname: system_hostname(),
             sleep,
@@ -193,42 +191,12 @@ impl AgentRunContext {
     }
 
     fn contact(&mut self, progress_only: bool) -> Result<bool, AgentAuthError> {
-        let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
+        let Some(client) = self.client.as_mut() else {
             return Ok(false);
         };
         let config = self.collection.settings();
-        if !progress_only {
-            let queued = self
-                .store
-                .list_local_unsynced_events(tokonomi_agent::syncer::MAX_INGEST_BATCH)
-                .unwrap_or_default();
-            self.collection.start_usage_sync(&queued);
-        }
-        let mut snapshot = self
-            .collection
-            .report
-            .lock()
-            .ok()
-            .map(|report| report.clone())
-            .unwrap_or_default();
-        if let Some(remote) = client.policy() {
-            for (&tool, stage) in &mut snapshot.tools {
-                if !remote.allows_tool(tool) {
-                    stage.usage_sync = Some(StageStatus::Disabled);
-                }
-                if !remote.traces || !remote.allows_tool(tool) {
-                    stage.trace_sync = Some(StageStatus::Disabled);
-                }
-            }
-        }
-        if progress_only
-            && (snapshot.tools.is_empty() || self.last_report.as_ref() == Some(&snapshot))
-        {
-            return Ok(false);
-        }
-        if !snapshot.tools.is_empty() {
-            self.syncer.report_progress(snapshot.clone(), progress_only);
-        }
+        self.syncer
+            .track_progress(self.collection.report.clone(), progress_only);
         let outcome = self.syncer.drain_once(
             &mut self.store,
             client,
@@ -239,9 +207,6 @@ impl AgentRunContext {
             &mut SystemJitterRng,
         );
         let success = matches!(outcome, Ok(SyncOutcome::Synced { .. } | SyncOutcome::Idle));
-        if success {
-            self.last_report = Some(snapshot);
-        }
         if !progress_only {
             self.collection.finish_usage_sync(if success {
                 StageStatus::Idle
@@ -268,23 +233,53 @@ impl AgentRunContext {
         }
     }
 
+    fn wait_with_progress<T>(&mut self, rx: mpsc::Receiver<T>) -> Result<T, AgentAuthError> {
+        loop {
+            match rx.recv_timeout(workers::PROGRESS_TICK) {
+                Ok(result) => return Ok(result),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.contact(true)?;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("scoped worker panicked"),
+            }
+        }
+    }
+
     fn sync_traces(&mut self, backfill: bool) -> Result<(), AgentAuthError> {
-        let Some(client) = self.client.as_mut().filter(|c| !c.is_stopped()) else {
+        let separate = self.upload.is_some();
+        let Some(mut client) = self.upload.take().or_else(|| self.client.take()) else {
             return Ok(());
         };
         let config = self.collection.settings();
-        self.trace_syncer
-            .track_progress(self.collection.report.clone());
-        match self.trace_syncer.drain_once(
-            &mut self.store,
-            self.blobs.as_ref(),
-            client,
-            &config.capture,
-            &config.sync,
-            backfill,
-            Timestamp::now(),
-            &mut self.sleep,
-        ) {
+        let mut syncer = TraceSyncer::new(Instant::now());
+        syncer.track_progress(self.collection.report.clone());
+        let mut store = self.store.clone();
+        let blobs = self.blobs.clone();
+        let mut sleep = std::mem::replace(&mut self.sleep, Box::new(std::thread::sleep));
+        let (client, sleep, result) = std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            scope.spawn(move || {
+                let result = syncer.drain_once(
+                    &mut store,
+                    blobs.as_ref(),
+                    &mut client,
+                    &config.capture,
+                    &config.sync,
+                    backfill,
+                    Timestamp::now(),
+                    &mut sleep,
+                );
+                let _ = tx.send((client, sleep, result));
+            });
+            self.wait_with_progress(rx)
+        })?;
+        self.sleep = sleep;
+        if separate {
+            self.upload = Some(client);
+        } else {
+            self.client = Some(client);
+        }
+        match result {
             Ok(out) => {
                 if out.chunks_uploaded > 0 {
                     self.syncer.record_contact(Instant::now());
@@ -372,14 +367,36 @@ impl AgentRunContext {
         let mut capture = Capture::new(self);
         let traces = plan.clone();
         let (stats, ready) = std::thread::scope(|scope| -> Result<_, CliError> {
-            scope.spawn(move || capture.run(traces));
+            let (tx, rx) = mpsc::channel();
+            scope.spawn(move || {
+                capture.run(traces);
+                let _ = tx.send(());
+            });
             let stats = self.ingest(plan)?;
-            Ok((stats, self.sync_events()?))
+            let ready = self.sync_events()?;
+            self.wait_with_progress(rx)?;
+            Ok((stats, ready))
         })?;
         if ready {
             self.sync_traces(matches!(reason, RescanReason::Startup))?;
         }
         Ok(stats.events_upserted)
+    }
+
+    fn run_once(&mut self) -> Result<u64, CliError> {
+        self.reload_config(&RescanReason::Startup);
+        let scanned = self.handle_reason(&RescanReason::Startup)?;
+        // After a failed ingest the final error report must also observe backoff.
+        if let Some(at) = self.syncer.retry_at()
+            && self
+                .client
+                .as_ref()
+                .is_some_and(|client| client.policy().is_some())
+        {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        }
+        self.contact(true)?;
+        Ok(scanned)
     }
 }
 
@@ -435,9 +452,8 @@ fn run_collector(
         ctx.blobs = blobs;
     }
     if a.once {
-        ctx.reload_config(&RescanReason::Startup);
-        let scanned = ctx.handle_reason(&RescanReason::Startup)?;
-        ctx.contact(true)?;
+        ctx.upload = ctx.client.as_ref().map(|client| client.fork(transport()));
+        let scanned = ctx.run_once()?;
         return Ok(format!(
             "Scanned {scanned} events; synced {} events; uploaded {} trace chunks; watching {} directories ({} missing)\n",
             ctx.events_synced,
@@ -930,6 +946,175 @@ mod tests {
                 usize::try_from(expected)? + 1
             );
         }
+        Ok(())
+    }
+
+    #[derive(Clone, Default)]
+    struct UploadHub {
+        attempts: Arc<std::sync::Mutex<Vec<(String, Instant)>>>,
+        reports: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        fail_first: bool,
+    }
+
+    impl HubTransport for UploadHub {
+        fn post(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<HubResponse, String> {
+            if url.ends_with("/heartbeat") {
+                let payload: serde_json::Value =
+                    serde_json::from_str(body).map_err(|e| e.to_string())?;
+                let stage = &payload["progress"]["tools"]["claude_code"];
+                self.reports.lock().unwrap().push((
+                    stage["usage_sync"].as_str().unwrap_or_default().to_owned(),
+                    stage["trace_sync"].as_str().unwrap_or_default().to_owned(),
+                ));
+            } else {
+                let mut uploads = self.attempts.lock().unwrap();
+                let first = !uploads.iter().any(|(path, _)| path == url);
+                uploads.push((url.to_owned(), Instant::now()));
+                if self.fail_first && first {
+                    return Err("offline".into());
+                }
+            }
+            AcceptAll::default().post(url, bearer, body)
+        }
+
+        fn post_bytes(
+            &self,
+            url: &str,
+            bearer: Option<&str>,
+            _: &[(&str, String)],
+            _: &[u8],
+        ) -> Result<HubResponse, String> {
+            if !self.fail_first {
+                // Hold the request open until its heartbeat reaches the Hub.
+                let start = Instant::now();
+                while !self
+                    .reports
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, trace)| trace == "running")
+                {
+                    if start.elapsed() > Duration::from_secs(4) {
+                        return Err("no progress".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            self.post(url, bearer, "")
+        }
+    }
+
+    fn upload_context(
+        dir: &Path,
+        hub: &UploadHub,
+    ) -> Result<AgentRunContext, Box<dyn std::error::Error>> {
+        let projects = dir.join("projects");
+        std::fs::create_dir_all(projects.join("work"))?;
+        let log = projects.join("work/s.jsonl");
+        std::fs::write(
+            &log,
+            concat!(
+                r#"{"type":"assistant","sessionId":"s","timestamp":"2026-12-09T10:00:00Z","message":{"id":"m","model":"claude-opus-4","usage":{"input_tokens":7}}}"#,
+                "\n"
+            ),
+        )?;
+        std::fs::File::open(&log)?.set_modified(std::time::UNIX_EPOCH)?;
+        let sources = SourcesConfig::from([(Tool::ClaudeCode, vec![projects])]);
+        let client = new_client(Box::new(hub.clone()))?;
+        let upload = client.fork(Box::new(hub.clone()));
+        let mut ctx = context(dir, sources, client)?;
+        ctx.upload = Some(upload);
+        Ok(ctx)
+    }
+
+    // Covers: R-PROG-1, R-PROG-4, R-AGNT-24
+    #[test]
+    fn once_reports_usage_then_live_trace_then_idle() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let hub = UploadHub::default();
+        let mut ctx = upload_context(dir.path(), &hub)?;
+        ctx.run_once()?;
+        assert_eq!((ctx.events_synced, ctx.chunks_uploaded), (1, 1));
+        let reports = hub.reports.lock().unwrap();
+        let stages = reports
+            .iter()
+            .map(|(u, t)| (u.as_str(), t.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            [("running", "idle"), ("idle", "running"), ("idle", "idle")]
+        );
+        Ok(())
+    }
+
+    // Covers: R-AGNT-16, R-AGNT-24, R-PROG-4
+    #[test]
+    fn once_reports_ingest_error_without_retrying_the_batch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let hub = UploadHub {
+            fail_first: true,
+            ..Default::default()
+        };
+        let mut ctx = upload_context(dir.path(), &hub)?;
+        ctx.run_once()?;
+        let uploads = hub.attempts.lock().unwrap();
+        assert_eq!(uploads.len(), 1);
+        assert!(uploads[0].1.elapsed() >= Duration::from_secs(1));
+        assert_eq!(hub.reports.lock().unwrap().last().unwrap().0, "error");
+        assert_eq!(ctx.store.list_local_unsynced_events(1)?.len(), 1);
+        Ok(())
+    }
+
+    // Covers: R-AGNT-16, R-SYNC-1, R-PROG-1, R-PROG-4
+    #[test]
+    fn service_retries_both_uploads_without_another_scan() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let hub = UploadHub {
+            fail_first: true,
+            ..Default::default()
+        };
+        let mut ctx = upload_context(dir.path(), &hub)?;
+        let upload = ctx.upload.take();
+        let shutdown = ShutdownSignal::new();
+        let stop = shutdown.clone();
+        let worker =
+            std::thread::spawn(move || watch(ctx, &stop, upload).map_err(|e| e.to_string()));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if hub.attempts.lock().unwrap().len() >= 4
+                && hub
+                    .reports
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|(u, t)| u == "idle" && t == "idle")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        shutdown.trigger();
+        let run = worker.join().map_err(|_| "worker panicked")??;
+        assert_eq!((run.periodic_scans, run.fs_event_batches), (0, 0));
+        let uploads = hub.attempts.lock().unwrap();
+        assert_eq!(uploads.len(), 4);
+        for pair in uploads.as_chunks::<2>().0 {
+            assert_eq!(pair[0].0, pair[1].0);
+            assert!(pair[1].1.duration_since(pair[0].1) >= Duration::from_secs(1));
+        }
+        let reports = hub.reports.lock().unwrap();
+        assert!(reports.iter().any(|(u, _)| u == "error"), "{reports:?}");
+        assert!(
+            reports.iter().any(|(u, t)| u == "idle" && t == "error"),
+            "{reports:?}"
+        );
+        assert!(
+            reports
+                .last()
+                .is_some_and(|(u, t)| u == "idle" && t == "idle")
+        );
         Ok(())
     }
 

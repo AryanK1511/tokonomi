@@ -166,3 +166,31 @@ it("shows separate usage and trace counts per machine and dates stale reports", 
   expect(row(/dev-hetzner/)).toHaveTextContent(/12\s*(?:of|\/)\s*91/);
   expect(row(/dev-hetzner/)).toHaveTextContent(/8\s*h(?:ours?)? ago/i);
 });
+
+// Covers: R-VIEW-13, R-VIEW-19, R-PROG-4
+it("shows live sync states only for online remote machines, including mixed tool failures", async () => {
+  const machines = [0, 1, 2].map((index) => report(index, 1, 1, 1));
+  for (const machine of machines) {
+    Object.assign(machine.tools.codex, { usage_sync: "idle", trace_sync: "running" });
+  }
+  const remote = machines[1];
+  remote.tools.claude_code = { ...remote.tools.codex, usage_sync: "disabled", trace_sync: "error" };
+  vi.spyOn(progress, "getProgress").mockReturnValue({ machines });
+  renderAppAt("/machines");
+  const row = await screen.findByRole("row", { name: /workstation-nixos/ });
+  expect(await within(row).findByText("Usage sync idle")).toBeVisible();
+  expect(row).toHaveTextContent("Uploading transcripts · Trace sync error");
+  expect(screen.getAllByText(/Uploading transcripts/)).toHaveLength(1);
+  expect(screen.getByRole("row", { name: /dev-hetzner/ })).toHaveTextContent("Last reported · Trace sync running");
+  expect(screen.getByRole("row", { name: /mbp-m4-max/ })).not.toHaveTextContent("Usage sync idle");
+});
+
+// Covers: R-VIEW-13, R-PROG-4
+it("distinguishes a usage upload from disabled Trace sync", async () => {
+  const remote = report(1, 0, 0, 0);
+  Object.assign(remote.tools.codex, { usage_sync: "running", trace_sync: "disabled" });
+  vi.spyOn(progress, "getProgress").mockReturnValue({ machines: [remote] });
+  renderAppAt("/machines");
+  expect(await screen.findByText("Uploading usage")).toBeVisible();
+  expect(screen.getByText("Trace sync disabled")).toBeVisible();
+});

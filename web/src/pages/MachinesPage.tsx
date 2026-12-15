@@ -73,7 +73,11 @@ export function MachinesPage() {
                     <div className="mt-1 text-xs text-[var(--text-secondary)]">
                       <ScanStatus machine={m} zone={zone} />
                       {!m.revoked_at && (
-                        <ImportCounts report={progress?.machines.find((p) => p.machine_id === m.machine_id)} zone={zone} />
+                        <ImportCounts
+                          report={progress?.machines.find((p) => p.machine_id === m.machine_id)}
+                          remote={!m.is_local}
+                          zone={zone}
+                        />
                       )}
                     </div>
                   </td>
@@ -150,7 +154,26 @@ export function MachinesPage() {
   );
 }
 
-function ImportCounts({ report, zone }: { report?: MachineProgress; zone: string }) {
+function SyncState({ report, stage }: { report: MachineProgress; stage: "usage_sync" | "trace_sync" }) {
+  const states = Object.values(report.tools).map((tool) => tool[stage]);
+  const label = stage === "usage_sync" ? "Usage" : "Trace";
+  const failed = states.includes("error");
+  const running = states.includes("running");
+  if (!states.some(Boolean)) return null;
+  const upload = label === "Usage" ? "Uploading usage" : "Uploading transcripts";
+  const offline = report.status === "offline";
+  const status = failed ? "error" : states.includes("idle") ? "idle" : "disabled";
+  return (
+    <div className={failed ? "text-[var(--status-warn)]" : undefined}>
+      {offline && "Last reported · "}
+      {running && (offline ? label + " sync running" : upload)}
+      {running && failed && " · "}
+      {(!running || failed) && `${label} sync ${status}`}
+    </div>
+  );
+}
+
+function ImportCounts({ report, remote, zone }: { report?: MachineProgress; remote: boolean; zone: string }) {
   if (!report?.updated_at_us) return null;
   const { usage, capture, status, updated_at_us } = report;
   const time = new Date(updated_at_us / 1000).toISOString();
@@ -158,6 +181,12 @@ function ImportCounts({ report, zone }: { report?: MachineProgress; zone: string
     <div className="mt-1 space-y-0.5 tabular-nums">
       {usage.total > 0 && <div>Usage {formatInteger(usage.processed)} of {formatInteger(usage.total)}</div>}
       {capture.total > 0 && <div>Traces {formatInteger(capture.processed)} of {formatInteger(capture.total)}</div>}
+      {remote && (
+        <>
+          <SyncState report={report} stage="usage_sync" />
+          <SyncState report={report} stage="trace_sync" />
+        </>
+      )}
       {status === "offline" && (
         <time dateTime={time} title={formatTimestamp(time, zone)}>
           Last report {formatRelativeTime(time)}

@@ -110,18 +110,6 @@ impl Collection {
         });
     }
 
-    pub(super) fn start_usage_sync(&self, queued: &[tokonomi_core::model::UsageEvent]) {
-        self.update(|report| {
-            for event in queued {
-                if let Some(entry) = report.tools.get_mut(&event.tool)
-                    && entry.usage_sync != Some(StageStatus::Disabled)
-                {
-                    entry.usage_sync = Some(StageStatus::Running);
-                }
-            }
-        });
-    }
-
     pub(super) fn finish_usage_sync(&self, status: StageStatus) {
         self.update(|report| {
             for entry in report.tools.values_mut() {
