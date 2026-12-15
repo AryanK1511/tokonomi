@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -45,6 +45,31 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+// Covers: R-NAV-3 R-VIEW-15
+it("keeps rapid edits intact and clears the search from session links", async () => {
+  const requests = vi.spyOn(hubFixture, "getSessions");
+  const user = open("/sessions?range=all");
+  const input = screen.getByRole<HTMLInputElement>("searchbox", { name: search });
+  act(() => {
+    for (const char of "ListAgents") {
+      fireEvent.change(input, { target: { value: input.value + char } });
+    }
+  });
+  expect(input).toHaveValue("ListAgents");
+  await waitFor(() => expect(requests.mock.lastCall?.[0].get("q")).toBe("ListAgents"));
+  await user.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(input).toHaveValue("");
+  const link = await screen.findByRole("link", { name: hubFixture.sessions[0].session_id });
+  expect(link.getAttribute("href")).not.toContain("q=");
+  fireEvent.change(input, { target: { value: "cancelled" } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(requests.mock.calls.some(([params]) => params.get("q") === "cancelled")).toBe(false);
+  await user.click(input);
+  await user.paste("pasted text");
+  expect(input).toHaveValue("pasted text");
+  await waitFor(() => expect(requests.mock.lastCall?.[0].get("q")).toBe("pasted text"));
 });
 
 // Covers: R-VIEW-9 R-VIEW-15
