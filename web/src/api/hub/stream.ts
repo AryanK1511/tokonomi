@@ -59,6 +59,8 @@ export function useHubStream(): HubStreamState {
         void queryClient.invalidateQueries({ queryKey: hubKeys.attribution() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.sessions() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.sessionDetail() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.traceSession() });
+        void queryClient.invalidateQueries({ queryKey: hubKeys.traceSearch() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.machines() });
         void queryClient.invalidateQueries({ queryKey: hubKeys.integrations() });
       } else if (eventType === "machine_heartbeat") {

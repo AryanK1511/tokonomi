@@ -23,11 +23,21 @@ export function sendJson(method: string, body: unknown): RequestInit {
 
 export function withFilters(
   qs: URLSearchParams,
-  filters: Record<string, string | undefined>,
+  filters: Record<string, string | string[] | number | undefined>,
 ): URLSearchParams {
   for (const [key, value] of Object.entries(filters)) {
-    if (!value || (value === "all" && key === "machine_id")) continue;
-    qs.set(key, value);
+    if (value == null || value === "" || (value === "all" && key === "machine_id")) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      qs.append(key, String(item));
+    }
   }
   return qs;
+}
+
+export function filteredPath(
+  path: string,
+  filters: Record<string, string | string[] | number | undefined>,
+) {
+  const params = withFilters(new URLSearchParams(), filters);
+  return params.size ? path + "?" + params : path;
 }

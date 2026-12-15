@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getMetrics, hubFetch, sendJson } from "./client";
+import type { ActivityFilters } from "./types";
+import { filteredPath, getMetrics, hubFetch, sendJson } from "./client";
 import type { CreateJoinTokenRequest } from "./generated/CreateJoinTokenRequest";
 import type { CreateJoinTokenResponse } from "./generated/CreateJoinTokenResponse";
 import type { MachineSummary } from "./generated/MachineSummary";
@@ -11,8 +12,10 @@ export type { CreateJoinTokenRequest } from "./generated/CreateJoinTokenRequest"
 export type { CreateJoinTokenResponse } from "./generated/CreateJoinTokenResponse";
 export type { MachineSummary } from "./generated/MachineSummary";
 
-export async function getMachines(): Promise<MachineSummary[]> {
-  return (await getMetrics<MachinesResponse>("/machines")).machines;
+export type { MachinesResponse };
+
+export async function getMachines(filters: ActivityFilters = {}): Promise<MachineSummary[]> {
+  return (await getMetrics<MachinesResponse>(filteredPath("/machines", filters))).machines;
 }
 
 export function createJoinToken(req: CreateJoinTokenRequest): Promise<CreateJoinTokenResponse> {
@@ -25,10 +28,11 @@ export async function revokeMachine(machineId: string): Promise<void> {
   });
 }
 
-export function useMachinesQuery() {
+export function useMachinesQuery(filters: ActivityFilters = {}, enabled = true) {
   return useQuery({
-    queryKey: hubKeys.machines(),
-    queryFn: getMachines,
+    queryKey: hubKeys.machines(filters),
+    queryFn: () => getMachines(filters),
+    enabled,
   });
 }
 
