@@ -128,6 +128,31 @@ describe("Settings", () => {
     expect(hub.config.sync).toEqual({ usage: true, traces: false });
   });
 
+  // Covers: R-VIEW-7 R-LFT-8
+  it("reads the Hub's preserved privacy policy after a sparse save without SSE", async () => {
+    const user = userEvent.setup();
+    const capture = { traces: false, exclude_projects: ["private"] };
+    hub.config.capture = capture;
+    hub.config.sync = { traces: false };
+    renderAppAt("/settings?section=privacy");
+    await user.click(await screen.findByRole("button", { name: "Raw JSON" }));
+    edit("Raw config.json editor", "{}");
+    await user.click(save());
+    await screen.findByText("Saved");
+    const put = requests.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(put?.[1]?.body).toBe("{}");
+    expect(hub.config.capture).toEqual(capture);
+    expect(screen.getByRole("switch", { name: "Capture local traces" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Sync traces" })).not.toBeChecked();
+    expect(screen.getByText("private")).toBeVisible();
+    const etag = hub.currentEtag();
+    edit("Trace retention (days)", "7");
+    await user.click(save());
+    await waitFor(() => expect(hub.config.capture).toEqual({ ...capture, trace_retention_days: 7 }));
+    const writes = requests.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(new Headers(writes[1][1]?.headers).get("If-Match")).toBe(etag);
+  });
+
   // Covers: R-VIEW-7 R-VIEW-18 R-CFG-15
   it.each([
     ["subscriptions", "Add mapping"],
