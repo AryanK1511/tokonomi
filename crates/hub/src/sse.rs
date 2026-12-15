@@ -101,6 +101,14 @@ impl EventBroadcaster {
         let _ = self.tx.send(event);
     }
 
+    pub(crate) fn refresh_usage(&self, now_us: i64, local_machine_id: &str) {
+        self.send(HubStreamEvent::usage_updated(
+            format_ts_us(now_us),
+            local_machine_id.to_owned(),
+            0,
+        ));
+    }
+
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<HubStreamEvent> {
         self.tx.subscribe()
     }

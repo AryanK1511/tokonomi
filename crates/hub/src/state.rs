@@ -7,8 +7,6 @@ use tokonomi_core::config::default_tokonomi_config_json;
 use tokonomi_core::pricing::PriceCatalog;
 use tokonomi_store::hub::{ChunkBlobStore, HubStore, LocalFsBlobStore, MachineInfo};
 
-use crate::HubStreamEvent;
-use crate::api::format_ts_us;
 use crate::config::{ConfigState, parse_config};
 use crate::sse::{DEFAULT_SSE_PING_INTERVAL, EventBroadcaster};
 use crate::{AuditWriter, Clock, HubError, store_err};
@@ -106,11 +104,8 @@ impl HubState {
         *active = catalog;
         drop(active);
         if changed {
-            self.events.send(HubStreamEvent::usage_updated(
-                format_ts_us(self.clock.now_us()),
-                self.local_machine_id.clone(),
-                0,
-            ));
+            self.events
+                .refresh_usage(self.clock.now_us(), &self.local_machine_id);
         }
     }
 
