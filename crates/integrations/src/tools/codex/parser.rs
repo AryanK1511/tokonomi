@@ -1,11 +1,13 @@
 use std::path::Path;
+use crate::config::plan_label;
+use crate::sources::usage::{billing_method, count, provider_id};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use tokonomi_core::model::{
-    ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
+    BillingMethod, ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, normalize_event,
 };
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -43,10 +45,18 @@ fn non_empty_str(val: Option<&Value>) -> Option<&str> {
     val.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+pub fn parent_thread_id(payload: &Value) -> Option<&str> {
+    non_empty_str(payload.get("parent_thread_id"))
+        .or_else(|| non_empty_str(payload.pointer("/source/subagent/thread_spawn/parent_thread_id")))
+}
+
 fn extract_subagent_label(subagent_val: &Value) -> Option<String> {
     match subagent_val {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         Value::Object(map) => {
+            if let Some(spawn) = map.get("thread_spawn") {
+                return non_empty_str(spawn.get("agent_nickname")).map(str::to_owned);
+            }
             if let Some(other) = non_empty_str(map.get("other")) {
                 return Some(other.to_owned());
             }
@@ -146,11 +156,9 @@ pub fn parse_codex_bytes(
                     .and_then(Value::as_object)
                     .and_then(|obj| obj.get("subagent"))
                     .filter(|v| !v.is_null());
-                let parent = non_empty_str(payload.get("parent_thread_id"));
+                let parent = parent_thread_id(payload);
                 let has_parent = parent.is_some();
-                checkpoint.provider = non_empty_str(payload.get("model_provider"))
-                    .filter(|value| crate::sources::usage::portable_identifier(value))
-                    .map(str::to_owned);
+                checkpoint.provider = provider_id(&payload["model_provider"]);
                 checkpoint.project = non_empty_str(payload.get("cwd")).map(str::to_owned);
                 checkpoint.parent_session_id = parent.map(str::to_owned);
 
@@ -165,6 +173,9 @@ pub fn parse_codex_bytes(
                 }
             }
             "turn_context" => {
+                if let Some(provider) = payload.get("model_provider") {
+                    checkpoint.provider = provider_id(provider);
+                }
                 let model = non_empty_str(payload.get("model")).or_else(|| {
                     non_empty_str(
                         payload
@@ -238,11 +249,13 @@ pub fn parse_codex_bytes(
                     .and_then(|s| s.parse::<Timestamp>().ok())
                     .unwrap_or(Timestamp::UNIX_EPOCH);
 
+                let plan = super::plan::canonical_plan(&plan_label(payload["rate_limits"].get("plan_type")));
                 let event = UsageEvent {
                     provider: checkpoint.provider.clone(),
-                    billing_method: None,
-                    plan: None,
-                    actual_spend_nanodollars: None,
+                    billing_method: billing_method(&payload["billing_method"])
+                        .or_else(|| plan.map(|_| BillingMethod::Subscription)),
+                    plan: plan.map(str::to_owned),
+                    actual_spend_nanodollars: count(&payload["actual_spend_nanodollars"]),
                     response_hash: None,
                     event_id: compute_event_id(Tool::Codex, &session_id, &format!("seq:{seq}")),
                     tool: Tool::Codex,

@@ -3,6 +3,8 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::Value;
+use crate::sources::usage::{billing_method,count,plan_id,provider_id};
 
 use tokonomi_core::model::{
     ParseOutput, ParseWarning, TokenCounts, Tool, UsageEvent, compute_event_id, merge_events,
@@ -35,6 +37,14 @@ struct RawClaudeLine {
 
 #[derive(Deserialize)]
 struct RawClaudeMessage {
+    #[serde(default)]
+    provider: Value,
+    #[serde(default)]
+    billing_method: Value,
+    #[serde(default)]
+    plan: Value,
+    #[serde(default)]
+    actual_spend_nanodollars: Value,
     id: Option<String>,
     model: Option<String>,
     usage: Option<RawClaudeUsage>,
@@ -208,10 +218,10 @@ pub fn parse_claude_tail(
             .unwrap_or(Timestamp::UNIX_EPOCH);
 
         let event = UsageEvent {
-            provider: None,
-            billing_method: None,
-            plan: None,
-            actual_spend_nanodollars: None,
+            provider: provider_id(&message.provider),
+            billing_method: billing_method(&message.billing_method),
+            plan: plan_id(&message.plan),
+            actual_spend_nanodollars: count(&message.actual_spend_nanodollars),
             response_hash: message
                 .id
                 .as_deref()

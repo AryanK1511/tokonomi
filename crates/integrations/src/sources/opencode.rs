@@ -48,9 +48,11 @@ fn assistant(tool: Tool, session: &str, key: &str, v: &Value, v2: bool) -> Optio
         time_ms(&v["time"]["created"])?,
         counts,
     )?;
-    event.provider = text(&v["providerID"])
-        .or_else(|| text(&v["model"]["providerID"]))
-        .map(str::to_owned);
+    event.provider =
+        provider_id(&v["providerID"]).or_else(|| provider_id(&v["model"]["providerID"]));
+    event.billing_method = billing_method(&v["billing_method"]);
+    event.plan = plan_id(&v["plan"]);
+    event.actual_spend_nanodollars = count(&v["actual_spend_nanodollars"]);
     event.project = text(&v["path"]["cwd"]).map(str::to_owned);
     Some(event)
 }

@@ -18,7 +18,11 @@ pub(crate) fn detect(home: &Path) -> Option<&'static str> {
             }
         }
     }
-    match latest?.1.as_str() {
+    canonical_plan(&latest?.1)
+}
+
+pub(super) fn canonical_plan(label: &str) -> Option<&'static str> {
+    match label {
         "free" => Some("free"),
         "go" => Some("go"),
         "plus" => Some("plus"),
