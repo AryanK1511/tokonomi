@@ -12,6 +12,7 @@ import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatPercentFromBps } from "@/lib/format";
+import "./activity-tables.css";
 
 export const groupNames = {
   project: "Project",
@@ -78,11 +79,12 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
     return <p>No matching activity. Try another time range or clear a filter.</p>;
 
   const measure = query.data.total_cost_nanodollars > 0 ? "cost" : "tokens";
+  const shareLabel = measure === "cost" ? "Value share" : "Token share";
   return (
-    <div className="overflow-x-auto">
+    <div className="activity-table">
       <table
         aria-label={groupNames[group] + " activity"}
-        className="w-full min-w-[42rem] text-right text-[13px]"
+        className="activity-breakdown w-full text-right text-[13px]"
       >
         <thead className="text-[var(--text-secondary)]">
           <tr className="[&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
@@ -90,7 +92,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
             <th>Sessions</th>
             <th>Tokens</th>
             <th>API-equivalent value</th>
-            <th>{measure === "cost" ? "Value share" : "Token share"}</th>
+            <th>{shareLabel}</th>
           </tr>
         </thead>
         {query.data.rows.map((row) => {
@@ -102,7 +104,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
           const unpriced = row.unpriced_events > 0 && row.unpriced_events === row.event_count;
           return (
             <tbody key={row.key} className="border-y">
-              <tr className="font-mono tabular-nums hover:bg-[var(--bg-elevated)] [&>td]:px-3">
+              <tr className="activity-summary font-mono tabular-nums hover:bg-[var(--bg-elevated)] [&>td]:px-3">
                 <th scope="row" className="max-w-80 text-left font-medium">
                   <button
                     type="button"
@@ -116,7 +118,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
                       <IntegrationIcon id={row.key} className="size-5 rounded" />
                     )}
                     <span className="min-w-0">
-                      <span className="block truncate" title={label}>
+                      <span className="block [overflow-wrap:anywhere]" title={label}>
                         {label}
                       </span>
                       {showKey && (
@@ -127,12 +129,12 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
                     </span>
                   </button>
                 </th>
-                <td>{formatInteger(row.session_count)}</td>
-                <td>{formatInteger(row.total_tokens)}</td>
-                <td>
+                <td data-label="Sessions">{formatInteger(row.session_count)}</td>
+                <td data-label="Tokens">{formatInteger(row.total_tokens)}</td>
+                <td data-label="API-equivalent value">
                   {formatApiValue(row.cost_nanodollars, row.unpriced_events, row.event_count)}
                 </td>
-                <td className="w-1/5">
+                <td data-label={shareLabel} className="w-1/5">
                   {measure === "cost" && unpriced ? (
                     "—"
                   ) : (

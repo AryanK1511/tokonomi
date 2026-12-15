@@ -17,7 +17,7 @@ export function AnalyticsPage() {
     <Tabs value={by} onValueChange={changeGroup}>
       <TabsList aria-label="Group activity by" className="max-w-full flex-wrap">
         {groups.map((group) => (
-          <TabsTrigger key={group} value={group} className="min-h-8 px-3">
+          <TabsTrigger key={group} value={group} className="min-h-8 px-3 max-sm:min-h-11">
             {groupNames[group]}
           </TabsTrigger>
         ))}
