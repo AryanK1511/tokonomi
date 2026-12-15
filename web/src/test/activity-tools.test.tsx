@@ -51,7 +51,7 @@ describe("Activity and tools", () => {
     try {
       renderAppAt("/");
       expect(await screen.findByText("$10,000,000.00")).toBeVisible();
-      expect(screen.getByText("$0.000000001")).toBeVisible();
+      expect(screen.getByText("<$0.01")).toBeVisible();
       expect(screen.queryByText("Unavailable")).toBeNull();
     } finally {
       overview.mockRestore();
@@ -132,7 +132,7 @@ describe("Catalog charts and money", () => {
       const totals = rows.map((_, i) => series.reduce((sum, s) => sum + BigInt(s.values[i]), 0n));
       expect(totals).toEqual(rows.map((_, i) => BigInt(21 + i + (i === 17 ? 1 : 0))));
     }
-    expect(formatUsdFromNanodollars(1n)).toBe("$0.000000001");
+    expect(formatUsdFromNanodollars(1n)).toBe("<$0.01");
   });
   it.each([true, false])(
     "retains every contributing tool, disambiguates colors and preserves sub-cent amounts · dark %s",
@@ -177,7 +177,8 @@ describe("Catalog charts and money", () => {
   it("distinguishes an absent payment, a free plan and the smallest exact payment", () => {
     expect(formatMoney(null)).toBe("Unavailable");
     expect(formatMoney("0")).toBe("$0.00");
-    expect(formatMoney("1")).toBe("$0.000000001");
+    expect(formatMoney("1")).toBe("<$0.01");
+    expect(decimalAmount("1")).toBe("0.000000001");
     expect(formatMoney("9999999999")).toBe("$10.00");
     expect(parseAmount(decimalAmount("18446744073709551615"))).toBe("18446744073709551615");
     for (const invalid of ["-1", "1e5", "1.", "0.0000000001", "18446744073.709551616"])

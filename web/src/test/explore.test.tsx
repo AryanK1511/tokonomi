@@ -147,6 +147,13 @@ describe("Explore usage", () => {
     expect(query.get("interval")).toBe("hour");
   });
 
+  // Covers: R-VIEW-11 R-VIEW-12 R-DRILL-1
+  it.each(["projects", "analytics"] as const)("labels the Unattributed project on %s", async (page) => {
+    const user = mount(page, "by=project");
+    await user.click(await screen.findByRole("button", { name: "Unattributed" }));
+    await waitFor(() => expect(lastQuery("sessions")?.get("project")).toBe("unattributed"));
+  });
+
   // Covers: R-VIEW-12 R-DRILL-1 R-STYLE-3
   it("keeps equal project labels distinct and drills into their full keys across machines", async () => {
     const result = hub.getAttribution("project");

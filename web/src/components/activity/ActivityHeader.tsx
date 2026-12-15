@@ -6,6 +6,7 @@ import type { Dimension } from "@/api/hub/types";
 import { ToolFilter } from "@/components/integrations/ToolFilter";
 import { Button, Input, Modal } from "@/components/ui/primitives";
 import { clearBucket, useActivity } from "@/lib/activity";
+import { groupLabel } from "@/lib/format";
 import { TimePicker } from "./TimePicker";
 
 const fields = {
@@ -18,9 +19,8 @@ const fields = {
 type Field = keyof typeof fields;
 const names = Object.keys(fields) as Field[];
 
-function FilterValues({ field, onChange }: { field: Field; onChange: (values: string[]) => void }) {
+function useFilterOptions(field: Field) {
   const { filters, params } = useActivity();
-  const [search, setSearch] = useState("");
   const selected = params.getAll(field);
   const scoped = { ...filters };
   delete scoped[field];
@@ -38,6 +38,22 @@ function FilterValues({ field, onChange }: { field: Field; onChange: (values: st
       : field === "machine_id"
         ? machines.data?.map((m) => ({ key: m.machine_id, label: m.hostname }))
         : rows.data?.rows;
+  return { options, request, selected };
+}
+
+function FilterLabel({ field, value }: { field: Field; value: string }) {
+  const { options } = useFilterOptions(field);
+  const label = options?.find(({ key }) => key === value)?.label ?? value;
+  return (
+    <span className="truncate font-mono" title={value}>
+      {groupLabel(field, value, label)}
+    </span>
+  );
+}
+
+function FilterValues({ field, onChange }: { field: Field; onChange: (values: string[]) => void }) {
+  const [search, setSearch] = useState("");
+  const { options, request, selected } = useFilterOptions(field);
 
   function toggle(value: string) {
     if (selected.includes(value)) onChange(selected.filter((v) => v !== value));
@@ -83,7 +99,7 @@ function FilterValues({ field, onChange }: { field: Field; onChange: (values: st
             className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-[13px] hover:bg-[var(--bg-subtle)]"
           >
             <span className="min-w-0 flex-1 break-words">
-              {label}
+              {groupLabel(field, key, label)}
               {key !== label && field !== "subagents" && (
                 <span className="block break-all font-mono text-[11px] text-[var(--text-muted)]">
                   {key}
@@ -144,9 +160,7 @@ export function ActivityHeader({ title }: { title: string }) {
               }
             >
               {fields[key]}{" "}
-              <span className="truncate font-mono" title={value}>
-                {value}
-              </span>
+              <FilterLabel field={key} value={value} />
               <X size={13} />
             </Button>
           ))}

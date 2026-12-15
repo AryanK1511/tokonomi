@@ -41,7 +41,7 @@ it("shows the leading contributors and expands Other without losing tokens or va
   expect(screen.getByRole("button", { name: /Show sessions for.*55 tokens/ })).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "API-equivalent value" }));
   expect(
-    await screen.findByRole("button", { name: /Show sessions for.*0\.000000055/ }),
+    await screen.findByRole("button", { name: /Show sessions for.*<\$0\.01/ }),
   ).toBeVisible();
 });
 

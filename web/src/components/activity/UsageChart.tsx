@@ -6,10 +6,10 @@ import { groupSeries, seriesLimit, toolSeries, type Series } from "@/components/
 import { useCatalog } from "@/components/integrations/Catalog";
 import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
-import { formatBucket } from "@/lib/time";
+import { axisTickFormatter, formatBucket } from "@/lib/time";
 
 const EChart = lazy(async () => ({ default: (await import("@/components/charts/EChart")).EChart }));
-const grid = { left: 60, top: 14, right: 6, bottom: 34 };
+const grid = { left: 60, top: 14, right: 6, bottom: 42 };
 const height = 252;
 type Props = {
   report: OverviewResponse;
@@ -40,14 +40,20 @@ function chartOptions(
     notation: "compact",
     maximumSignificantDigits: 3,
   });
-  const date = new Intl.DateTimeFormat("en-US", {
-    timeZone: zone,
-    ...(span <= 86_400_000_000
-      ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
-      : span > 365 * 86_400_000_000
-        ? { month: "short", year: "2-digit" }
-        : { month: "short", day: "numeric" }),
-  });
+  function ticks(count: number) {
+    const interval = span / count;
+    return {
+      interval,
+      axisLabel: {
+        ...axis,
+        margin: 13,
+        hideOverlap: true,
+        showMaxLabel: false,
+        align: "left" as const,
+        formatter: axisTickFormatter(start, span, interval, zone),
+      },
+    };
+  }
   return {
     animation: false,
     grid,
@@ -55,20 +61,13 @@ function chartOptions(
       type: "value",
       min: 0,
       max: span,
-      interval: span / 8,
       splitLine: { show: false },
-      axisLabel: {
-        ...axis,
-        margin: 13,
-        hideOverlap: true,
-        showMaxLabel: false,
-        align: "left",
-        formatter: (us: number) => date.format((us + start) / 1000),
-      },
+      ...ticks(8),
     },
     media: [
-      { query: { maxWidth: 720 }, option: { xAxis: { interval: span / 5 } } },
-      { query: { maxWidth: 480 }, option: { xAxis: { interval: span / 3 } } },
+      { query: { maxWidth: 720 }, option: { xAxis: ticks(5) } },
+      { query: { maxWidth: 480 }, option: { xAxis: ticks(3) } },
+      { option: { xAxis: ticks(8) } },
     ],
     yAxis: {
       type: "value",

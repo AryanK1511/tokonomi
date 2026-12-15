@@ -20,8 +20,10 @@ export function decimalAmount(units: string, digits = 9) {
 
 export function formatMoney(nanodollars: string | null) {
   if (nanodollars == null) return "Unavailable";
-  const value = BigInt(nanodollars);
-  if (value > 0n && value < 10_000_000n) return "$" + decimalAmount(nanodollars);
+  const signed = BigInt(nanodollars);
+  const value = signed < 0n ? -signed : signed;
+  if (value > 0n && value < 10_000_000n) return signed < 0n ? ">-$0.01" : "<$0.01";
   const cents = (value + 5_000_000n) / 10_000_000n;
-  return "$" + (cents / 100n).toLocaleString("en-US") + "." + String(cents % 100n).padStart(2, "0");
+  const prefix = signed < 0n ? "-$" : "$";
+  return prefix + (cents / 100n).toLocaleString("en-US") + "." + String(cents % 100n).padStart(2, "0");
 }

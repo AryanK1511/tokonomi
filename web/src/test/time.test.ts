@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { browserTimeZone, formatBucket, formatTimestamp, resolveTime } from "@/lib/time";
+import { axisTickFormatter, browserTimeZone, formatBucket, formatTimestamp, resolveTime } from "@/lib/time";
 
 const zone = "America/Toronto";
 const ms = Date.parse("2026-03-09T14:30:00Z");
@@ -80,13 +80,36 @@ describe("reporting windows", () => {
     }
   });
 
+  // Covers: R-TIME-5 R-TIME-6
+  it("labels intraday ticks and date changes in the Reporting Time Zone", () => {
+    const start = us("2026-12-08T05:00:00Z");
+    const hour = 3_600_000_000;
+    const tick = axisTickFormatter(start, 48 * hour, 6 * hour, zone);
+    expect(tick(0)).toBe("00:00\nDec 8");
+    expect(tick(6 * hour)).toBe("06:00");
+    expect(tick(24 * hour)).toBe("00:00\nDec 9");
+    expect(axisTickFormatter(start, 72 * hour, 9 * hour, zone)(27 * hour)).toBe("03:00\nDec 9");
+    expect(axisTickFormatter(start, 72 * hour, 24 * hour, zone)(24 * hour)).toBe("Dec 9");
+    expect(axisTickFormatter(start, 24 * 400 * hour, 24 * 50 * hour, zone)(0)).toMatch(/^Dec .*26$/);
+    expect(axisTickFormatter(start, 120_000_000, 15_000_000, zone)(15_000_000)).toBe("00:00:15");
+  });
+
   // Covers: R-TIME-5
   it("disambiguates both occurrences of the fall-back hour by UTC offset", () => {
+    const start = us("2026-11-01T04:00:00Z");
+    const day = 86_400_000_000;
+    const daily = axisTickFormatter(start, 3 * day, day, zone);
+    expect(daily(0)).toBe("00:00\nNov 1");
+    expect(daily(day)).toBe("23:00");
     for (const [iso, expected] of [
       ["2026-11-01T05:30:00Z", /GMT-0?4/],
       ["2026-11-01T06:30:00Z", /GMT-0?5/],
     ] as const) {
-      for (const label of [formatTimestamp(iso, zone), formatBucket(us(iso), "hour", zone)]) {
+      for (const label of [
+        formatTimestamp(iso, zone),
+        formatBucket(us(iso), "hour", zone),
+        axisTickFormatter(start, 8 * 3_600_000_000, 3_600_000_000, zone)(us(iso) - start),
+      ]) {
         expect(label).toMatch(/1:30/);
         expect(label).toMatch(expected);
       }

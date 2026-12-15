@@ -28,9 +28,25 @@ const destinations = [
 ] as const;
 
 const statusText = { connected: "Hub connected", connecting: "Connecting", offline: "Hub offline" };
+const sidebarKey = "tokonomi-sidebar-collapsed";
 
 function Navigation({ stream }: { stream: HubStreamState }) {
   const { theme, toggleTheme } = useTheme();
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(sidebarKey) === "true";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    document.documentElement.classList.toggle("narrow-rail", collapsed);
+    try {
+      window.localStorage.setItem(sidebarKey, String(collapsed));
+    } catch {
+      // Private browsing can make storage unavailable.
+    }
+  }, [collapsed]);
   const [params] = useSearchParams();
   const next = new URLSearchParams();
   for (const key of ["range", "interval", "since_us", "until_us", "month", ...dimensions]) {
@@ -48,7 +64,8 @@ function Navigation({ stream }: { stream: HubStreamState }) {
           type="button"
           className="rail-toggle"
           aria-label="Toggle sidebar"
-          onClick={() => document.documentElement.classList.toggle("narrow-rail")}
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed(!collapsed)}
         >
           <PanelLeft size={15} />
         </button>

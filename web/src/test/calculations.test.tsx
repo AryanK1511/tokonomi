@@ -73,6 +73,8 @@ it("retains a partially priced response and explains the missing cache rate in t
   expect(value).toHaveTextContent(/partial/i);
   await user.click(within(value).getByRole("button"));
   const details = await screen.findByRole("region", { name: /pricing|cost|value|rates/i });
+  // Keep absolutely positioned per-million labels inside the table's scroll container.
+  expect(within(details).getByRole("table").parentElement).toHaveClass("relative", "overflow-x-auto");
   expect(details).toHaveTextContent(/claude-test/i);
   expect(details).toHaveTextContent(/cache (reads?|hits?)|cached input/i);
   expect(details).toHaveTextContent(/8,?123/);
