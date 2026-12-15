@@ -27,6 +27,7 @@ mod tests {
         let mut sc = Scanner {
             store: &mut TokonomiStore::open(&store_path)?,
             hook: &mut |_| {},
+            deferred: Vec::new(),
         };
         // Protobuf field 1.4.2 records one input token.
         let insert = "INSERT INTO gen_metadata VALUES (?1, X'0A0422021001')";

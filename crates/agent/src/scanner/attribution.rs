@@ -8,7 +8,7 @@ use tokonomi_core::model::{Tool, UsageEvent};
 use tokonomi_integrations::registry::{TraceFormat, trace_format};
 use tokonomi_store::{StoreError, TokonomiStore};
 
-use super::{ScanStats, scan_files, scan_sources_with};
+use super::{ScanStats, scan_files};
 use crate::config::{SourcesConfig, home_dir, resolve_sources};
 use crate::project::{ProjectResolver, SessionProjectTracker};
 use crate::trace_capturer::TraceCapturer;
@@ -55,9 +55,7 @@ impl Collector {
     ) -> Result<ScanStats, StoreError> {
         let mut unresolved = Vec::new();
         let stats = scan_files(store, sources, changed, &mut |file| {
-            for event in file.events {
-                self.attribute(event);
-            }
+            self.attribute_batch(file.events);
             if !policy.traces || trace_format(file.tool).is_none() {
                 return;
             }
@@ -81,6 +79,16 @@ impl Collector {
             capture_trace(store, blobs, policy, project.as_deref(), tool, &path);
         }
         Ok(stats)
+    }
+
+    fn attribute_batch(&mut self, events: &mut [UsageEvent]) {
+        // A SQLite snapshot can contain parent and child sessions in either order.
+        for event in events.iter_mut().filter(|event| event.project.is_some()) {
+            self.attribute(event);
+        }
+        for event in events.iter_mut().filter(|event| event.project.is_none()) {
+            self.attribute(event);
+        }
     }
 
     fn attribute(&mut self, event: &mut UsageEvent) {
@@ -122,7 +130,9 @@ pub fn scan_into_store(
     sources: &SourcesConfig,
 ) -> Result<ScanStats, StoreError> {
     let mut collector = Collector::new(store)?;
-    scan_sources_with(store, sources, &mut |event| collector.attribute(event))
+    scan_files(store, sources, None, &mut |file| {
+        collector.attribute_batch(file.events)
+    })
 }
 
 fn capture_trace(
