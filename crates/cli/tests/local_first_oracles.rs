@@ -549,3 +549,60 @@ fn hub_serve_logs_collector_failure_to_stderr_and_keeps_serving_http() -> TestRe
     );
     Ok(())
 }
+
+// Covers: R-LFT-4, R-AUTH-20, R-INIT-15
+#[test]
+fn enroll_checks_the_configured_store_before_using_a_join_token() -> TestResult {
+    let home = TempDir::new()?;
+    let cfg = home.path().join(".config/tokonomi");
+    fs::create_dir_all(&cfg)?;
+    let addr = free_loopback_addr()?;
+    let url = format!("http://{addr}");
+    fs::write(
+        cfg.join("config.json"),
+        json!({
+            "db_path": home.path().join("active.sqlite"),
+            "hub": {"server": {"url": url}}
+        })
+        .to_string(),
+    )?;
+    // A leftover store at the default path has an unrelated local identity.
+    TokonomiStore::open(&home.path().join(".local/share/tokonomi/tokonomi.sqlite"))?;
+    let issued = tokonomi_bin(home.path())
+        .args(["hub", "token", "create"])
+        .output()?;
+    let issued = String::from_utf8(issued.stdout)?;
+    let token = issued
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("Join token: "))
+        .ok_or("missing token")?;
+    let mut hub = tokonomi_bin(home.path())
+        .args(["hub", "serve", "--no-scan"])
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let result = (|| -> TestResult {
+        wait_for_port_bound(addr, Some(&mut hub), Duration::from_secs(5))?;
+        let args = ["agent", "enroll", &url, token];
+        let local = tokonomi_bin(home.path()).args(args).output()?;
+        let stderr = String::from_utf8(local.stderr)?;
+        if local.status.success()
+            || !stderr.contains("409")
+            || cfg.join("credentials.json").exists()
+        {
+            return Err(format!(
+                "expected local enrollment rejection without credentials: {stderr}"
+            )
+            .into());
+        }
+        let remote = TempDir::new()?;
+        let output = tokonomi_bin(remote.path()).args(args).output()?;
+        if !output.status.success() {
+            return Err(String::from_utf8(output.stderr)?.into());
+        }
+        Ok(())
+    })();
+    terminate_and_wait(&mut hub)?;
+    result
+}
