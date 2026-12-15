@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, GitBranch } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
+import type { Measure } from "@/api/hub/types";
 import type { SessionSummary } from "@/api/hub/sessions";
 import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { Button } from "@/components/ui/primitives";
@@ -20,7 +21,7 @@ const pageSize = 100;
 
 type Props = {
   sessions: SessionSummary[];
-  measure?: "cost" | "tokens";
+  measure?: Measure;
   showShares?: boolean;
   query?: string;
 };

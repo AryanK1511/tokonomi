@@ -1,7 +1,8 @@
 import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
 import type { BurnPoint, OverviewResponse } from "@/api/hub/overview";
-import { toolSeries } from "@/components/charts/tool-series";
+import type { Measure } from "@/api/hub/types";
+import { groupSeries, seriesLimit, toolSeries, type Series } from "@/components/charts/tool-series";
 import { useCatalog } from "@/components/integrations/Catalog";
 import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
@@ -10,10 +11,6 @@ import { formatBucket } from "@/lib/time";
 const EChart = lazy(async () => ({ default: (await import("@/components/charts/EChart")).EChart }));
 const grid = { left: 60, top: 14, right: 6, bottom: 34 };
 const height = 252;
-const limit = 5;
-
-export type Measure = "tokens" | "cost";
-type Series = { name: string; color: string; values: (number | bigint)[] };
 type Props = {
   report: OverviewResponse;
   measure: Measure;
@@ -22,29 +19,6 @@ type Props = {
   onSelect: (point: BurnPoint) => void;
   onZoom: (window: Pick<BurnPoint, "start_us" | "end_us">) => void;
 };
-
-function groupSeries(items: ReturnType<typeof toolSeries>, dark: boolean, expanded: boolean) {
-  const sorted = items
-    .map(({ name, itemStyle, values }) => ({
-      name,
-      color: itemStyle.color,
-      values,
-      total: values.reduce<bigint>((sum, n) => sum + BigInt(n), 0n),
-    }))
-    .sort((a, b) => Number(b.total - a.total));
-  if (expanded || sorted.length <= limit) return sorted;
-  const rest = sorted.slice(limit);
-  return [
-    ...sorted.slice(0, limit),
-    {
-      name: "Other (" + rest.length + ")",
-      color: dark ? "#A8A69C" : "#68645D",
-      values: rest[0].values.map((_, i) =>
-        rest.reduce((sum, item) => sum + BigInt(item.values[i]), 0n),
-      ),
-    },
-  ];
-}
 
 function chartOptions(
   report: OverviewResponse,
@@ -194,7 +168,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
           {series.map(({ color, name }, i) => (
             <li key={name}>
               <span className="swatch" style={{ background: color }} />
-              {!expanded && count > limit && i === limit ? (
+              {!expanded && count > seriesLimit && i === seriesLimit ? (
                 <button type="button" onClick={() => setExpanded(true)}>
                   {name}
                 </button>
@@ -203,7 +177,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
               )}
             </li>
           ))}
-          {expanded && count > limit && (
+          {expanded && count > seriesLimit && (
             <li>
               <button type="button" onClick={() => setExpanded(false)}>
                 Show less

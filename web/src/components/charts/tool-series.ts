@@ -1,38 +1,11 @@
-import { exactInteger } from "@/lib/amounts";
+import type { Measure } from "@/api/hub/types";
 import type { ByToolNanodollars } from "@/api/hub/overview";
-import { formatInteger, formatUsdFromNanodollars, NANODOLLARS_PER_USD } from "@/lib/format";
 import type { useCatalog } from "@/components/integrations/Catalog";
 
 type Row = {
   by_tool_nanodollars: ByToolNanodollars;
   by_tool_tokens?: Record<string, number | bigint>;
 };
-
-export function chartAmount(dollars: unknown) {
-  const amount = Number(dollars);
-  if (!Number.isFinite(amount)) return "Unavailable";
-  return formatUsdFromNanodollars(Math.round(amount * NANODOLLARS_PER_USD));
-}
-
-export const attributionLimit = 14;
-
-export function attributionBars(rows: (Row & { label: string })[], expanded: boolean) {
-  if (expanded || rows.length <= attributionLimit) return rows;
-  const head = rows.slice(0, attributionLimit - 1);
-  const remainder = new Map<string, number | bigint>();
-  for (const row of rows.slice(head.length)) {
-    for (const [id, value] of Object.entries(row.by_tool_nanodollars)) {
-      remainder.set(id, exactInteger(BigInt(remainder.get(id) ?? 0) + BigInt(value)));
-    }
-  }
-  return [
-    ...head,
-    {
-      label: "Other (" + (rows.length - head.length) + ")",
-      by_tool_nanodollars: Object.fromEntries(remainder),
-    },
-  ];
-}
 
 function channels(hex: string) {
   return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -75,7 +48,7 @@ export function toolSeries(
   rows: Row[],
   catalog: ReturnType<typeof useCatalog>,
   dark: boolean,
-  measure: "tokens" | "cost" = "cost",
+  measure: Measure = "cost",
 ) {
   const amounts = rows.map((row) =>
     measure === "tokens" ? (row.by_tool_tokens ?? {}) : row.by_tool_nanodollars,
@@ -98,15 +71,42 @@ export function toolSeries(
       id,
       values,
       name: labels.indexOf(label) === labels.lastIndexOf(label) ? label : label + " · " + id,
-      itemStyle: { color: tint },
-      // Only the plotted coordinates need a double. Show the original amount on hover.
-      data: values.map((value) => Number(value) / (measure === "cost" ? NANODOLLARS_PER_USD : 1)),
-      tooltip: {
-        valueFormatter: (_: unknown, index: number) =>
-          measure === "cost"
-            ? formatUsdFromNanodollars(values[index])
-            : formatInteger(values[index]),
-      },
+      color: tint,
     };
   });
+}
+
+export const seriesLimit = 5;
+export type Series = { name: string; color: string; values: (number | bigint)[] };
+
+export function groupSeries(
+  items: ReturnType<typeof toolSeries>,
+  dark: boolean,
+  expanded: boolean,
+): Series[] {
+  const sorted = items
+    .map(({ name, color, values }) => ({
+      name,
+      color,
+      values,
+      total: values.reduce<bigint>((sum, n) => sum + BigInt(n), 0n),
+    }))
+    .sort((a, b) => Number(b.total - a.total));
+  if (expanded || sorted.length <= seriesLimit) return sorted;
+  const leading = sorted.slice(0, seriesLimit);
+  const rest = sorted.slice(seriesLimit);
+  return [
+    ...leading,
+    {
+      name: "Other (" + rest.length + ")",
+      color: chartColor(
+        dark ? "#A8A69C" : "#68645D",
+        dark,
+        leading.map(({ color }) => color),
+      ),
+      values: rest[0].values.map((_, i) =>
+        rest.reduce((sum, item) => sum + BigInt(item.values[i]), 0n),
+      ),
+    },
+  ];
 }

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { activityRefresh, filteredPath, getMetrics } from "./client";
-import type { ActivityFilters } from "./types";
+import type { ActivityFilters, Measure } from "./types";
 import type { SessionDetailResponse } from "./generated/SessionDetailResponse";
 import type { SessionsResponse } from "./generated/SessionsResponse";
 import { hubKeys } from "./keys";
@@ -15,7 +15,7 @@ export type { SessionTreeNode } from "./generated/SessionTreeNode";
 
 export interface SessionFilters extends ActivityFilters {
   q?: string;
-  measure?: "tokens" | "cost";
+  measure?: Measure;
   bucket_start_us?: number;
 }
 

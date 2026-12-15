@@ -6,7 +6,7 @@ import {
   type AttributionRow,
 } from "@/api/hub/attribution";
 import { useSessionsQuery } from "@/api/hub/sessions";
-import type { ActivityFilters } from "@/api/hub/types";
+import type { ActivityFilters, Measure } from "@/api/hub/types";
 import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button } from "@/components/ui/primitives";
@@ -40,8 +40,6 @@ function withinGroup(group: AttributionGroupBy, row: AttributionRow, filters: Ac
       return { ...filters, [group]: row.key };
   }
 }
-
-type Measure = "cost" | "tokens";
 
 function Matches({ filters, measure }: { filters: ActivityFilters; measure: Measure }) {
   const query = useSessionsQuery({ ...filters, measure });

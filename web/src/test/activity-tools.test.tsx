@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { attributionBars, chartAmount, toolSeries } from "@/components/charts/tool-series";
+import { groupSeries, toolSeries } from "@/components/charts/tool-series";
+import { formatUsdFromNanodollars } from "@/lib/format";
 import { catalogFrom } from "@/components/integrations/Catalog";
 import { decimalAmount, formatMoney, parseAmount } from "@/lib/amounts";
 import { hubFetchMock } from "./hub-fetch";
@@ -70,9 +71,12 @@ describe("Activity and tools", () => {
     await user.clear(search);
     await user.click(button("OpenAI Codex"));
     await user.keyboard("{Escape}");
-    const selected = (endpoint: string) => requests.mock.calls.map(([url]) => String(url))
-      .filter((url) => url.startsWith("/api/v1/" + endpoint + "?"))
-      .map((url) => new URL(url, "http://test").searchParams.getAll("tool")).at(-1);
+    const selected = (endpoint: string) =>
+      requests.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/api/v1/" + endpoint + "?"))
+        .map((url) => new URL(url, "http://test").searchParams.getAll("tool"))
+        .at(-1);
     await waitFor(() => expect(selected("overview")).toEqual(["studio", "codex"]));
     await user.click(screen.getByRole("link", { name: "Analytics" }));
     await user.click(screen.getByRole("tab", { name: "Provider" }));
@@ -84,37 +88,52 @@ describe("Activity and tools", () => {
 // Covers: R-VIEW-1 R-VIEW-2 R-STYLE-2 R-STYLE-3
 describe("Catalog charts and money", () => {
   it("sums the original integers in Other and rounds its tooltip only after addition", () => {
-    const rows = Array.from({ length: 15 }, (_, i) => ({
-      label: "group " + i,
-      by_tool_nanodollars: { price_usd: i === 13 ? 10_000_000_004_999_998n : 1 },
-    }));
-    const bars = attributionBars(rows, false);
-    expect(bars.at(-1)?.by_tool_nanodollars.price_usd).toBe(10_000_000_004_999_999n);
-    const [series] = toolSeries(bars, catalogFrom(), false);
-    expect(series.tooltip.valueFormatter(series.data[13], 13)).toBe("$10,000,000.00");
+    const large = 10_000_000_004_999_998n;
+    const rows = [
+      {
+        by_tool_nanodollars: {
+          a: large + 10n,
+          b: large + 9n,
+          c: large + 8n,
+          d: large + 7n,
+          e: large + 6n,
+          sixth: large,
+          seventh: 1,
+        },
+      },
+    ];
+    const other = groupSeries(toolSeries(rows, catalogFrom(), false), false, false).at(-1)!;
+    expect(other.name).toBe("Other (2)");
+    expect(other.values[0]).toBe(10_000_000_004_999_999n);
+    expect(formatUsdFromNanodollars(other.values[0])).toBe("$10,000,000.00");
   });
 
-  it("includes every group in the collapsed chart and restores individual labels on expansion", () => {
+  it("includes every group in Other and restores individual labels on expansion", () => {
     const rows = Array.from({ length: 18 }, (_, i) => ({
-      label: "Group " + i,
-      by_tool_nanodollars: { studio: i + 1, constructor: 3, tail: i === 17 ? 1 : 0 },
+      by_tool_nanodollars: {
+        studio: i + 1,
+        constructor: 3,
+        a: 4,
+        b: 5,
+        c: 6,
+        d: 2,
+        tail: i === 17 ? 1 : 0,
+      },
     }));
-    const bars = attributionBars(rows, false);
-    expect(bars).toHaveLength(14);
-    expect(bars.slice(0, 13)).toEqual(rows.slice(0, 13));
-    expect(bars.at(-1)).toEqual({
-      label: "Other (5)",
-      by_tool_nanodollars: { studio: 80, constructor: 15, tail: 1 },
-    });
-    expect(attributionBars(rows, true)).toEqual(rows);
-    for (const state of [true, false]) {
-      const data = toolSeries(attributionBars(rows, state), catalogFrom(), true);
-      const totals = Object.fromEntries(
-        data.map((s) => [s.id, s.data.reduce((n, v) => n + Math.round(v * 1e9), 0)]),
-      );
-      expect(totals).toEqual({ studio: 171, constructor: 54, tail: 1 });
+    const tools = toolSeries(rows, catalogFrom(), true);
+    const bars = groupSeries(tools, true, false);
+    const expanded = groupSeries(tools, true, true);
+    expect(bars).toHaveLength(6);
+    expect(expanded).toHaveLength(7);
+    expect(bars.slice(0, 5)).toEqual(expanded.slice(0, 5));
+    expect(bars.at(-1)?.name).toBe("Other (2)");
+    expect(bars.at(-1)?.values).toEqual(rows.map((_, i) => (i === 17 ? 3n : 2n)));
+    expect(expanded.map((s) => s.name)).toEqual(expect.arrayContaining(["Tail", "D"]));
+    for (const series of [bars, expanded]) {
+      const totals = rows.map((_, i) => series.reduce((sum, s) => sum + BigInt(s.values[i]), 0n));
+      expect(totals).toEqual(rows.map((_, i) => BigInt(21 + i + (i === 17 ? 1 : 0))));
     }
-    expect(chartAmount(1e-9)).toBe("$0.000000001");
+    expect(formatUsdFromNanodollars(1n)).toBe("$0.000000001");
   });
   it.each([true, false])(
     "retains every contributing tool, disambiguates colors and preserves sub-cent amounts · dark %s",
@@ -128,12 +147,12 @@ describe("Catalog charts and money", () => {
       ];
       const series = toolSeries(rows, catalogFrom(data), dark);
       expect(series.map((s) => s.id).sort()).toEqual(["claude_code", "custom", "uninstalled"]);
-      expect(series[0].itemStyle.color).toBe("#D97757");
-      expect(new Set(series.map((s) => s.itemStyle.color)).size).toBe(3);
+      expect(series[0].color).toBe("#D97757");
+      expect(new Set(series.map((s) => s.color)).size).toBe(3);
       expect(new Set(series.map((s) => s.name)).size).toBe(3);
-      expect(
-        rows.map((_, i) => series.reduce((n, s) => n + Math.round(s.data[i] * 1e9), 0)),
-      ).toEqual([308, 6]);
+      expect(rows.map((_, i) => series.reduce((n, s) => n + Number(s.values[i]), 0))).toEqual([
+        308, 6,
+      ]);
     },
   );
   it.each([true, false])(
@@ -150,9 +169,9 @@ describe("Catalog charts and money", () => {
       );
       const series = toolSeries([{ by_tool_nanodollars }], catalogFrom(data), dark);
       expect(series).toHaveLength(25);
-      expect(new Set(series.map((s) => s.itemStyle.color)).size).toBe(25);
+      expect(new Set(series.map((s) => s.color)).size).toBe(25);
       expect(new Set(series.map((s) => s.name)).size).toBe(25);
-      expect(series.reduce((sum, s) => sum + Math.round(s.data[0] * 1e9), 0)).toBe(325);
+      expect(series.reduce((sum, s) => sum + Number(s.values[0]), 0)).toBe(325);
     },
   );
 
