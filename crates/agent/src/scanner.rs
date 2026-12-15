@@ -138,6 +138,7 @@ pub struct ScanPlan {
     partial: bool,
     incoming: Option<Arc<Mutex<Option<ScanPlan>>>>,
     files: Vec<(Tool, PathBuf)>,
+    scanned_roots: BTreeSet<Tool>,
     failed: BTreeSet<Tool>,
 }
 
@@ -218,6 +219,9 @@ impl ScanPlan {
                     self.failed.insert(id);
                     continue;
                 };
+                if !self.partial && path == root {
+                    self.scanned_roots.insert(id);
+                }
                 for entry in entries {
                     let Ok(entry) = entry else {
                         self.failed.insert(id);
@@ -353,7 +357,7 @@ impl ScanPlan {
             deferred: Vec::new(),
         };
         let mut totals = ScanStats::default();
-        let mut visited = BTreeSet::new();
+        let mut visited = std::mem::take(&mut self.scanned_roots);
         let mut blocked = BTreeSet::new();
         let mut unresolved = BTreeSet::new();
         // Schedule repairs in the same newest-first pass as ordinary files, so

@@ -25,17 +25,6 @@ export function useHubStream(): HubStreamState {
       return;
     }
 
-    setState((prev) => ({ ...prev, status: "connecting" }));
-    const source = new EventSource("/api/v1/stream");
-
-    source.onopen = () => {
-      setState((prev) => ({
-        ...prev,
-        status: "connected",
-        lastEventAt: new Date().toISOString(),
-      }));
-    };
-
     const handleEvent = (raw: MessageEvent<string>, fallbackType: HubStreamEvent["type"]) => {
       let parsed: HubStreamEvent | null = null;
       try {
@@ -82,27 +71,56 @@ export function useHubStream(): HubStreamState {
       }
     };
 
-    source.onmessage = (e) => handleEvent(e, "usage_updated");
-    source.addEventListener("usage_updated", (e) =>
-      handleEvent(e as MessageEvent<string>, "usage_updated"),
-    );
-    source.addEventListener("machine_heartbeat", (e) =>
-      handleEvent(e as MessageEvent<string>, "machine_heartbeat"),
-    );
-    source.addEventListener("config_changed", (e) =>
-      handleEvent(e as MessageEvent<string>, "config_changed"),
-    );
-    source.addEventListener("ping", (e) => handleEvent(e as MessageEvent<string>, "ping"));
+    const connect = (resume: boolean) => {
+      const source = new EventSource("/api/v1/stream");
 
-    source.onerror = () => {
-      setState((prev) => ({
-        ...prev,
-        status: source.readyState === EventSource.CLOSED ? "offline" : "connecting",
-      }));
+      source.onopen = () => {
+        if (resume) void queryClient.invalidateQueries({ queryKey: hubKeys.all });
+        setState((prev) => ({
+          ...prev,
+          status: "connected",
+          lastEventAt: new Date().toISOString(),
+        }));
+      };
+
+      source.onmessage = (e) => handleEvent(e, "usage_updated");
+      source.addEventListener("usage_updated", (e) =>
+        handleEvent(e as MessageEvent<string>, "usage_updated"),
+      );
+      source.addEventListener("machine_heartbeat", (e) =>
+        handleEvent(e as MessageEvent<string>, "machine_heartbeat"),
+      );
+      source.addEventListener("config_changed", (e) =>
+        handleEvent(e as MessageEvent<string>, "config_changed"),
+      );
+      source.addEventListener("ping", (e) => handleEvent(e as MessageEvent<string>, "ping"));
+
+      source.onerror = () => {
+        setState((prev) => ({
+          ...prev,
+          status: source.readyState === EventSource.CLOSED ? "offline" : "connecting",
+        }));
+      };
+
+      return source;
     };
 
+    // Hidden tabs would otherwise occupy the browser's per-origin HTTP/1.1 connections.
+    let source = document.hidden ? null : connect(false);
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        source?.close();
+        source = null;
+        setState((prev) => ({ ...prev, status: "connecting" }));
+      } else if (!source) {
+        source = connect(true);
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      source.close();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      source?.close();
     };
   }, [queryClient]);
 
