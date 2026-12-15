@@ -75,6 +75,7 @@ export function useDeleteTracesMutation(
       void queryClient.invalidateQueries({ queryKey: hubKeys.traceSearch() });
       void queryClient.invalidateQueries({ queryKey: hubKeys.traceSession() });
       void queryClient.invalidateQueries({ queryKey: hubKeys.sessions() });
+      void queryClient.invalidateQueries({ queryKey: hubKeys.sessionDetail() });
       return callbacks?.onSuccess?.(...args);
     },
   });

@@ -1,283 +1,72 @@
-import { useMemo, useState } from "react";
-import {
-  createColumnHelper,
-  flexRender,
-  getCoreRowModel,
-  getSortedRowModel,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table";
-import { ArrowUpDown, ChevronRight, FileText, GitBranch, Search } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
-import { useMachinesQuery } from "@/api/hub/machines";
-import { type SessionSummary, useSessionsQuery } from "@/api/hub/sessions";
-import {
-  HubUnavailableBanner,
-  Input,
-  PageHeader,
-  Panel,
-  ToolBadge,
-} from "@/components/ui/primitives";
-import {
-  formatDuration,
-  formatRelativeTime,
-  formatTokens,
-  formatApiValue,
-  shortProjectName,
-} from "@/lib/format";
-import { ToolFilter } from "@/components/integrations/ToolFilter";
-
-const columnHelper = createColumnHelper<SessionSummary>();
+import { Search, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useSessionsQuery } from "@/api/hub/sessions";
+import { SessionRows } from "@/components/sessions/SessionRows";
+import { sessionFilters } from "@/components/sessions/navigation";
+import { Button, Input } from "@/components/ui/primitives";
+import { useActivity } from "@/lib/activity";
+import { formatInteger } from "@/lib/format";
 
 export function SessionsPage() {
-  const navigate = useNavigate();
-  const [toolFilter, setToolFilter] = useState<string>("");
-  const [machineFilter, setMachineFilter] = useState<string>("all");
-  const [query, setQuery] = useState("");
-  const [sorting, setSorting] = useState<SortingState>([{ id: "started_at", desc: true }]);
+  const { params, setParams, filters } = useActivity();
+  const query = params.get("q") ?? "";
+  const [settled, setSettled] = useState(query);
+  useEffect(() => {
+    if (settled === query) return;
+    const timer = window.setTimeout(() => setSettled(query), 180);
+    return () => window.clearTimeout(timer);
+  }, [query, settled]);
 
-  const machinesQuery = useMachinesQuery();
-
-  const sessionsQuery = useSessionsQuery({
-    tool: toolFilter,
-    machine_id: machineFilter,
-    q: query,
-  });
-
-  const columns = useMemo(
-    () => [
-      columnHelper.accessor("session_id", {
-        header: "Session",
-        cell: (info) => {
-          const s = info.row.original;
-          return (
-            <div className="flex items-center gap-2">
-              <ToolBadge tool={s.tool} machine={s.machine_id} compact />
-              <div>
-                <Link
-                  to={`/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}?tool=${s.tool}`}
-                  className="font-mono text-xs font-medium text-[var(--text-primary)] hover:underline"
-                >
-                  {s.session_id}
-                </Link>
-                <div className="font-mono text-[11px] text-[var(--text-muted)]">
-                  {shortProjectName(s.project)}
-                </div>
-              </div>
-            </div>
-          );
-        },
-      }),
-      columnHelper.accessor("machine_hostname", {
-        header: "Machine",
-        cell: (info) => (
-          <span className="font-mono text-xs text-[var(--text-secondary)]">{info.getValue()}</span>
-        ),
-      }),
-      columnHelper.accessor("model", {
-        header: "Model",
-        cell: (info) => (
-          <span className="font-mono text-xs text-[var(--text-primary)]">{info.getValue()}</span>
-        ),
-      }),
-      columnHelper.accessor("subagent_count", {
-        header: "Subagents",
-        cell: (info) => {
-          const n = info.getValue();
-          return (
-            <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-              <GitBranch className="h-3 w-3 opacity-60" />
-              {n}
-            </span>
-          );
-        },
-      }),
-      columnHelper.accessor("total_tokens", {
-        header: "Tokens",
-        cell: (info) => (
-          <span className="font-mono text-xs tabular-nums">{formatTokens(info.getValue())}</span>
-        ),
-      }),
-      columnHelper.accessor("cost_nanodollars", {
-        header: "Est. API value",
-        cell: (info) => (
-          <span className="font-mono text-xs font-semibold tabular-nums">
-            {formatApiValue(
-              info.getValue(),
-              info.row.original.unpriced_events,
-              info.row.original.event_count,
-            )}
-          </span>
-        ),
-      }),
-      columnHelper.accessor("duration_ms", {
-        header: "Duration",
-        cell: (info) => (
-          <span className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
-            {formatDuration(info.getValue())}
-          </span>
-        ),
-      }),
-      columnHelper.accessor("started_at", {
-        header: "Started",
-        cell: (info) => (
-          <div className="flex items-center justify-end gap-2">
-            {info.row.original.has_traces && (
-              <span
-                title="Trace transcript archived"
-                className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-              >
-                <FileText className="h-2.5 w-2.5" />
-                trace
-              </span>
-            )}
-            <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-              {formatRelativeTime(info.getValue())}
-            </span>
-            <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-          </div>
-        ),
-      }),
-    ],
-    [],
-  );
-
-  const table = useReactTable({
-    data: sessionsQuery.data?.sessions ?? [],
-    columns,
-    state: { sorting },
-    onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-  });
-
-  if (sessionsQuery.error) {
-    return (
-      <div>
-        <PageHeader
-          title="Sessions"
-          subtitle="Inspect sessions, nested subagent trees, and per-step token burn waterfalls"
-        />
-        <HubUnavailableBanner
-          error={sessionsQuery.error as Error}
-          onRetry={() => void sessionsQuery.refetch()}
-        />
-      </div>
-    );
+  const scope = sessionFilters(filters, params);
+  const { data, error, refetch } = useSessionsQuery(scope, settled === query);
+  const loading = settled !== query || (!data && !error);
+  function search(value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set("q", value);
+    else next.delete("q");
+    setParams(next, { replace: true });
   }
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        title="Sessions"
-        subtitle="Filterable session stream across machines with subagent drill-down waterfalls"
-      />
-
+    <section aria-label="Session history" className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <ToolFilter
-            single
-            selected={toolFilter ? [toolFilter] : []}
-            onChange={(selected) => {
-              setToolFilter(selected[0] ?? "");
-            }}
-          />
-
-          <select
-            aria-label="Filter by machine"
-            value={machineFilter}
-            onChange={(e) => setMachineFilter(e.target.value)}
-            className="h-8 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 font-mono text-xs text-[var(--text-primary)] focus:outline-none"
-          >
-            <option value="all">All Machines</option>
-            {(machinesQuery.data ?? []).map((m) => (
-              <option key={m.machine_id} value={m.machine_id}>
-                {m.hostname}
-              </option>
-            ))}
-          </select>
+        <div className="relative w-full max-w-lg">
+          <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-[var(--text-secondary)]" />
+          <Input type="search" aria-label="Search sessions and transcripts"
+            placeholder="Search sessions and transcripts" value={query} onChange={(e) => search(e.target.value)}
+            className="h-9 pr-10 pl-9 text-[13px] [&::-webkit-search-cancel-button]:hidden" />
+          {query && (
+            <Button size="icon" variant="ghost" className="absolute top-0.5 right-0.5"
+              aria-label="Clear search" onClick={() => search("")}><X className="size-4" /></Button>
+          )}
         </div>
-
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search session, model, project…"
-            className="pl-8"
-          />
-        </div>
+        {!loading && !error && data && (
+          <span role="status" className="font-mono text-xs text-[var(--text-secondary)]">
+            {formatInteger(data.total)} {data.total === 1 ? "session" : "sessions"}
+          </span>
+        )}
       </div>
-
-      <Panel className="overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              {table.getHeaderGroups().map((hg) => (
-                <tr
-                  key={hg.id}
-                  className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  {hg.headers.map((header) => (
-                    <th key={header.id} className="px-3.5 py-2.5">
-                      <button
-                        type="button"
-                        onClick={header.column.getToggleSortingHandler()}
-                        className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
-                      >
-                        {flexRender(header.column.columnDef.header, header.getContext())}
-                        <ArrowUpDown className="h-3 w-3 opacity-50" />
-                      </button>
-                    </th>
-                  ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {sessionsQuery.isLoading ? (
-                <tr>
-                  <td
-                    colSpan={columns.length}
-                    className="px-4 py-8 text-center text-[var(--text-muted)]"
-                  >
-                    Loading sessions…
-                  </td>
-                </tr>
-              ) : table.getRowModel().rows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={columns.length}
-                    className="px-4 py-8 text-center text-[var(--text-muted)]"
-                  >
-                    No sessions match the active filters.
-                  </td>
-                </tr>
-              ) : (
-                table.getRowModel().rows.map((row) => {
-                  const s = row.original;
-                  return (
-                    <tr
-                      key={row.id}
-                      onClick={() =>
-                        navigate(
-                          `/sessions/${encodeURIComponent(s.machine_id)}/${encodeURIComponent(s.session_id)}?tool=${s.tool}`,
-                        )
-                      }
-                      className="cursor-pointer border-b border-[var(--border-hairline)] last:border-b-0 hover:bg-[var(--bg-elevated)]/55"
-                    >
-                      {row.getVisibleCells().map((cell) => (
-                        <td key={cell.id} className="px-3.5 py-2.5 whitespace-nowrap">
-                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+      {loading ? (
+        <div role="status" className="border-y py-5 text-sm text-[var(--text-secondary)]">Loading sessions…</div>
+      ) : error ? (
+        <div role="alert" className="flex items-center gap-4 border-y py-5 text-sm">
+          Couldn’t load sessions. <Button onClick={() => void refetch()}>Retry</Button>
         </div>
-      </Panel>
-    </div>
+      ) : !data?.sessions.length ? (
+        <div className="border-y py-8">
+          <h2 className="font-medium">{query.trim() ? "No matching sessions" : "No sessions in this selection"}</h2>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">
+            {query.trim() ? "Try another keyword or widen the time range." : "Widen the time range or check the filters."}
+          </p>
+        </div>
+      ) : (
+        <>
+          {data.matches_truncated && <p role="status" className="text-sm text-[var(--text-secondary)]">
+            Search results are limited. More matches may exist. Narrow the time range to see them.
+          </p>}
+          <SessionRows sessions={data.sessions} query={query.trim()} />
+        </>
+      )}
+    </section>
   );
 }
