@@ -68,6 +68,8 @@ Run `just` for all recipes. Cargo's `-p` selects the package and `--` passes the
 | `just build-hub` | Build the UI and the Hub-enabled CLI at `target/debug/tokonomi`. |
 | `just check` | Type-check the Rust workspace. |
 
+The Hub and Agent watch for file changes and rescan every five minutes by default. Some apps keep SQLite files open. If the OS delays the change notification, the next scan picks up the committed records.
+
 The Hub and Agent pick up source, watcher and capture changes on subsequent scans. Restart after changing `db_path` or `hub.local_collection`. Command-line overrides take precedence.
 
 **Pre-release data** · V1 starts with a [fresh Diesel schema](crates/store/migrations). It refuses incompatible databases and never automatically resets them. Stop Tokonomi and back up your data and config before switching versions. Use a fresh data directory and compatible config. Only if you intend to permanently discard the default data, config, credentials and pricing cache, run `just reset` and review the paths before confirming. Custom paths require separate handling.
