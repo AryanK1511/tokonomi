@@ -1,0 +1,17 @@
+allowBuilds:
+  esbuild: true
+  sharp: true
+minimumReleaseAgeExclude:
+  - '@next/env@16.5.2'
+  - '@next/swc-darwin-arm64@16.5.2'
+  - '@next/swc-darwin-x64@16.5.2'
+  - '@next/swc-linux-arm64-gnu@16.5.2'
+  - '@next/swc-linux-arm64-musl@16.5.2'
+  - '@next/swc-linux-x64-gnu@16.5.2'
+  - '@next/swc-linux-x64-musl@16.5.2'
+  - '@next/swc-win32-arm64-msvc@16.5.2'
+  - '@next/swc-win32-x64-msvc@16.5.2'
+  - fumadocs-core@17.0.1
+  - fumadocs-mdx@16.1.4
+  - fumadocs-ui@17.0.1
+  - next@16.5.2

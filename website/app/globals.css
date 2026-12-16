@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+@theme {
+  --font-sans: "Geist Variable", "Geist", system-ui, sans-serif;
+  --font-heading: "Space Grotesk Variable", "Space Grotesk", var(--font-sans);
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #F8F6EF;
+  --bg-panel: #FFFCF6;
+  --bg-elevated: #EEE9DD;
+  --bg-subtle: #F2EEE4;
+  --border-hairline: #E3DFD4;
+  --border-strong: #D3CEC0;
+  --text-primary: #262521;
+  --text-secondary: #55534C;
+  --text-muted: #6C675E;
+  --status-ok: #086744;
+  --status-warn: #8A5307;
+  --status-err: #B12642;
+  --chart-grid: #E7E2D7;
+  --chart-axis: #69655C;
+  --chart-tooltip-bg: #FFFCF6;
+  --chart-tooltip-border: #D3CEC0;
+  --accent: #a84423;
+  --rail: 224px;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --bg-canvas: #141414;
+  --bg-panel: #141414;
+  --bg-elevated: #252523;
+  --bg-subtle: #191918;
+  --border-hairline: #30302D;
+  --border-strong: #55544F;
+  --text-primary: #F9F8F4;
+  --text-secondary: #BBB9B0;
+  --text-muted: #9B9991;
+  --status-ok: #7FCEA9;
+  --status-warn: #ED997B;
+  --status-err: #FA8A86;
+  --chart-grid: #30302D;
+  --chart-axis: #A6A49B;
+  --chart-tooltip-bg: #20201E;
+  --chart-tooltip-border: #42423E;
+  --accent: #DA7856;
+}
+
+:root, :root.dark, :root.dark #nd-sidebar {
+  --color-fd-background: var(--bg-canvas);
+  --color-fd-foreground: var(--text-primary);
+  --color-fd-card: var(--bg-subtle);
+  --color-fd-card-foreground: var(--text-primary);
+  --color-fd-muted: var(--bg-subtle);
+  --color-fd-muted-foreground: var(--text-secondary);
+  --color-fd-secondary: var(--bg-elevated);
+  --color-fd-secondary-foreground: var(--text-primary);
+  --color-fd-popover: var(--bg-panel);
+  --color-fd-popover-foreground: var(--text-primary);
+  --color-fd-primary: var(--accent);
+  --color-fd-primary-foreground: var(--bg-canvas);
+  --color-fd-border: var(--border-hairline);
+  --color-fd-accent: var(--bg-elevated);
+  --color-fd-accent-foreground: var(--text-primary);
+  --color-fd-ring: var(--accent);
+  scrollbar-color: var(--border-strong) var(--bg-canvas);
+  caret-color: var(--accent);
+}
+body {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); }
+h1, h2, h3, h4, .brand { font-family: var(--font-heading); letter-spacing: -.03em; }
+nav, code, #nd-sidebar, .install { font-family: var(--font-mono); }
+button, summary { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (min-width: 768px) {
+  #nd-docs-layout:not([data-sidebar-collapsed=true]) { --fd-sidebar-width: var(--rail); }
+}
+.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 600; }
+.install { font-size: 13px; line-height: 1.65; }
+.platforms, .command { display: flex; align-items: center; }
+.platforms { gap: 24px; color: var(--text-muted); }
+.platforms button { padding: 9px 0; border-bottom: 2px solid transparent; }
+.platforms button[aria-pressed=true] { color: var(--text-primary); border-color: var(--accent); }
+.platforms button:hover, .platforms a:hover, .command button:hover { color: var(--accent); }
+.platforms a { margin-left: auto; font-size: 12px; }
+.command {
+  background: var(--bg-subtle); border: 1px solid var(--border-strong); padding: 14px 10px 14px 18px;
+  gap: 12px; border-radius: 0 5px 5px 5px; color: var(--text-primary);
+}
+.command span { color: var(--accent); align-self: flex-start; }
+.command code { min-width: 0; word-break: break-all; user-select: all; }
+.command button { margin-left: auto; padding: 10px; color: var(--text-secondary); }
+@media (max-width: 520px) {
+  .install { font-size: 12px; }
+  .platforms { gap: 15px; }
+  .command { gap: 7px; padding: 12px 4px 12px 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
+}

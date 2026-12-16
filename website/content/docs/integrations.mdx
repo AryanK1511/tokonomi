@@ -1,0 +1,28 @@
+---
+title: Integrations
+description: Tokonomi reads local records from coding tools. No provider login is required.
+---
+
+## Supported tools
+
+| Tool | Usage | Conversation traces |
+| --- | --- | --- |
+| Claude Code | Project logs and subagents | Yes |
+| Codex | Session rollouts | Yes |
+| Antigravity | Conversation databases | Yes |
+| OpenCode | Message database or legacy JSON | No |
+| Gemini CLI | Chat recordings | No |
+
+Other usage sources include Muse Code, Grok Build, Copilot CLI, Pi, OpenClaw, Qwen Code, Kimi Code, Amp, Cline, Roo Code, Kilo Code, Goose, Hermes Agent and Warp.
+
+See the [integration catalog](https://github.com/AryanK1511/tokonomi/blob/main/crates/integrations/src/README.md#supported-inputs) for the exact records each reader accepts.
+
+## Choose folders
+
+Open **Settings → Integrations** on the Hub. Check scan results, disable tools you do not use or restrict a tool to specific folders. Changes apply on the next scan and preserve history. Set paths for a remote machine on that machine.
+
+If a session is missing, check that the tool wrote a supported log on a machine Tokonomi watches. A cloud session with no local record is outside its view.
+
+## Custom JSONL
+
+Choose **Add custom tool**, enter absolute directories and map the fields in your JSONL records. Each response needs a stable identifier, a session identifier, a timestamp and separate token counts. Follow the [worked example](https://github.com/AryanK1511/tokonomi/blob/main/crates/integrations/src/README.md#add-a-jsonl-tool) to avoid double counting cached input or reasoning output.

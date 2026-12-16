@@ -1,0 +1,33 @@
+---
+title: Getting started
+description: Install Tokonomi and open the dashboard on your computer.
+---
+
+## Install the release candidate
+
+Use a regular user account. On macOS and Linux you need Python 3, OpenSSL and curl on x64 or ARM64. On Windows x64 use PowerShell.
+
+<Install />
+
+The [release files](https://github.com/AryanK1511/tokonomi/releases/tag/v0.1.0-rc.1) include the signed checksums.
+Follow any PATH instructions printed by the installer, then run `tokonomi --version` in a new terminal.
+
+## Choose what to collect
+
+By default the Hub imports existing local usage and captures traces for Claude Code, Codex and Antigravity. Conversations and tool output can contain secrets. Start with collection paused to review your settings first.
+
+```sh
+tokonomi hub serve --no-scan
+```
+
+Open [127.0.0.1:7742](http://127.0.0.1:7742), enter the Setup Code printed in your terminal and create the Hub Owner account. The code expires after 15 minutes. Run `tokonomi hub setup-code` on the Hub machine for a replacement.
+
+Choose sources in **Settings → Integrations** and review trace capture under **Settings → Privacy & Storage**. Save your changes and stop the Hub with Ctrl+C.
+
+## Start the dashboard
+
+```sh
+tokonomi hub serve
+```
+
+Return to **Overview** and [investigate a spike](/docs/usage). The Hub watches this machine directly. You only need an Agent to [add a remote machine](/docs/machines).

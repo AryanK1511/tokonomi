@@ -1,0 +1,26 @@
+---
+title: Privacy and storage
+description: Control which logs Tokonomi reads, what it keeps and what an Agent sends to your Hub.
+---
+
+## Before your first scan
+
+Run `tokonomi hub serve --no-scan` to review settings before any local import. Disable a tool or restrict its directories in **Settings → Integrations**. In **Settings → Privacy & Storage**, turn off trace capture if you only want usage metadata.
+
+Traces can include secrets in prompts, code, replies and tool output. By default, Tokonomi retains local traces indefinitely. A retention limit can delete traces still awaiting upload. Deleting a stored trace preserves session totals and leaves the original tool log intact.
+
+## Files on disk
+
+| Default path | Contents |
+| --- | --- |
+| `~/.config/tokonomi/config.json` | Collection and sync settings |
+| `~/.local/share/tokonomi/tokonomi.sqlite` | Usage and search index |
+| `~/.local/share/tokonomi/traces/` | Compressed traces |
+
+Treat the database and trace directory as sensitive. Back up your data and configuration before switching pre-release versions.
+
+## Network activity
+
+The Hub and local CLI periodically fetch public pricing from LiteLLM and models.dev. They can use cached rates offline.
+
+An enrolled standalone Agent sends eligible usage and traces to your Hub by default, including earlier history. Review [remote sync](/docs/machines) before running it. Changing sync settings leaves previously stored history intact.

@@ -1,0 +1,25 @@
+---
+title: Add a remote machine
+description: Send activity from a second computer to the same Hub.
+---
+
+## Prepare the Hub
+
+Sign in as the Hub Owner. Set **Settings → General → Hub URL** to a reachable HTTPS origin and restart the Hub. Forward that origin to `127.0.0.1:7742` on the Hub host. Preserve authentication headers on requests to `/api/v1/agent/`.
+
+## Enroll an Agent
+
+[Install Tokonomi](/docs) on the remote machine. On the Hub choose **Machines → Add machine**. Verify the destination and run the displayed enrollment command on the remote machine. Keep the one-time token private. It expires after 15 minutes.
+
+## Review sync before running
+
+Both usage and trace uploads are enabled by default, including eligible history. Review `sync.usage` and `sync.traces` in the remote machine’s `~/.config/tokonomi/config.json`. To send usage without conversations, set `sync.traces` to `false`.
+
+Run a single pass and check the result.
+
+```sh
+tokonomi agent run --once
+tokonomi agent status
+```
+
+Confirm the machine appears in **Machines**. Run `tokonomi agent run` to keep watching. You can revoke access from **Machines** on the Hub.

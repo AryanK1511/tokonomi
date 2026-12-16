@@ -75,6 +75,19 @@ The Hub and Agent pick up source, watcher and capture changes on subsequent scan
 
 **Reset** · Run `just reset` and review the paths before confirming. It stops your local Tokonomi services and processes, including their workers, then permanently deletes the listed data, config, credentials and pricing cache. If processes are still running after 30 seconds, it aborts before deletion. Custom database paths require separate handling.
 
+### Public website
+
+The public homepage and documentation live in `website/`. They run independently of the Hub dashboard in `web/`. Use Node.js 24 and pnpm 12.28.0.
+
+```sh
+pnpm -C website install --frozen-lockfile
+pnpm -C website dev
+```
+
+Open [localhost:3000](http://localhost:3000). Edit guides in `website/content/docs/` and their navigation order in `meta.json`. The homepage demo uses synthetic data and needs no running Hub.
+
+Run `pnpm -C website typecheck` and `pnpm -C website build` to verify the site.
+
 ### Verify changes
 
 ```sh

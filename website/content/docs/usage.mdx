@@ -1,0 +1,24 @@
+---
+title: Investigate a spike
+description: Follow a jump in token usage from Overview to the sessions behind it.
+---
+
+## Pick an interval
+
+Open **Overview** and choose **Tokens**. Filter by project or tool if you already know where to look. Drag across the chart to zoom. Select a bar with a click or focus it and press Enter.
+
+## Find the contributing sessions
+
+**Contributing sessions** ranks the sessions by usage during that interval, including their subagents. A session spanning multiple days may have a much larger total than its contribution to the selected day.
+
+Open a row for the session timeline. If a trace is available, review the conversation and tool output around the spike. Use Back to return to the same interval.
+
+## Understand the numbers
+
+- **Tokens** counts recorded usage even when pricing is missing.
+- **API-equivalent value** estimates the price at model rates. Missing rates can leave a partial estimate. Check aliases and overrides under **Settings → Pricing**.
+- **Reported charges** includes only amounts recorded by tools. A missing amount is unknown. A recorded zero counts as a charge.
+
+## Find a previous conversation
+
+Open **Sessions** and search for a function name or error message. Expand a match to see the relevant turn. If you only have totals, check [trace support](/docs/integrations) and your [capture settings](/docs/privacy).
