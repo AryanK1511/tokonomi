@@ -19,7 +19,22 @@ test("the production site serves the homepage, guides and search", async (t) => 
   for (const path of ["/", "/docs", "/docs/integrations", "/docs/usage", "/docs/privacy", "/docs/machines"]) {
     const response = await fetch(base + path, { redirect: "manual" });
     assert.equal(response.status, 200, path);
-    assert.match(await response.text(), /<h1[ >]/, path);
+    const html = await response.text();
+    assert.match(html, /<h1[ >]/, path);
+    if (path === "/" || path === "/docs") {
+      for (const os of ["macOS", "Linux", "Windows"]) {
+        assert.ok(html.includes(`>${os}</button>`), `${path} offers ${os}`);
+      }
+      const version = html.match(/\/releases\/tag\/v([\d.]+(?:-rc\.\d+)?)"/)?.[1];
+      assert.ok(version, `${path} links to the release`);
+      const command = html.match(/<code>([^<]+)<\/code>/)?.[1];
+      assert.ok(command, `${path} shows the macOS command`);
+      if (version.includes("-rc.")) {
+        assert.ok(command.includes(`/v${version}/install.sh | sh -s -- --version ${version}`));
+      } else {
+        assert.equal(command, "brew install aryank1511/tap/tokonomi");
+      }
+    }
   }
 
   const results = await fetch(base + "/api/search?query=privacy");
