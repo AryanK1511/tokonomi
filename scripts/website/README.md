@@ -25,6 +25,7 @@ commands there, in order, stopping at the first failure:
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm build
+pnpm test
 ```
 
 It uses a temporary HOME and XDG directories, excludes local `.env*` files,
@@ -36,57 +37,46 @@ snapshot. Rerun the check if you edit the site during verification.
 
 This command is provider-neutral and needs no Vercel CLI or credentials. It
 discards the build output: it verifies source rather than producing a portable
-deployment archive. A local pass does not validate Vercel's hosted integration.
+deployment archive. The smoke test starts the production server on loopback and checks the homepage, guides, search and a missing page.
 
-## Native Vercel Git integration
+## GitHub Actions
 
-`website/vercel.json` selects Next.js, a frozen install, and
-`pnpm typecheck && pnpm build`. A typecheck failure prevents the production
-build from running. Vercel handles Next.js output, functions and static assets;
-leave Output Directory at the framework default. Do not configure `out/`, a
-static export, a CLI deployment job, or a second GitHub Actions deployment.
+[Website](../../.github/workflows/website.yml) verifies changes to the public site,
+its scripts and the workflow on pull requests into `main` and pushes to `main`.
+You can also run it manually on `main` for a production deploy. The native
+release workflow and the Hub dashboard in `web/` are independent.
 
-The Git integration creates previews for non-production branch pushes,
-including updates to PRs; it is not restricted to branches with an open PR.
-Commits on `main` create production deployments. Both use the same checks.
-See [Vercel Git integration](https://vercel.com/docs/git) and
-[build settings](https://vercel.com/docs/builds/configure-a-build).
+The verification job runs without deployment credentials. The deployment job
+requires a successful verification and uses a fresh checkout. Only pull requests
+from branches in this repository get previews. Fork and Dependabot pull requests
+run verification only. Only trusted contributors should be able to push branches
+because the build can access the preview environment's credentials.
 
-### Configure the Vercel project
+[deploy-vercel.sh](deploy-vercel.sh) pulls settings for the target environment,
+builds the Vercel output on the runner and uploads it with `--prebuilt`. Look for
+the deployment URL in the Actions summary and the GitHub environment. To change
+providers, replace the deploy step and its credentials. The verification job uses
+only Node, pnpm and Python.
 
-Clicking Deploy starts a deployment. Configure the project before the first build.
+## First deployment
 
-1. In the intended Vercel account/team, import the Tokonomi Git repository
-   using the native Git integration. Grant the Vercel GitHub App access to
-   this repository as needed. Use a separate project for the public website.
-2. Before the first deployment, set **Root Directory** to `website` and
-   **Framework Preset** to Next.js. Keep access to files outside the root
-   disabled for this independent app. The `vercel.json` belongs inside that
-   root, not at the repository root.
-3. Set **Node.js Version** to **24.x** in Build and Deployment settings.
-   If the application later adds `engines.node`, use `24.x`; package.json
-   can override the dashboard selection. See
-   [supported Node versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions).
-4. Set the non-secret environment variable **ENABLE_EXPERIMENTAL_COREPACK=1**
-   for both **Preview** and **Production** before building. This makes Vercel
-   honor `packageManager: pnpm@12.28.0` instead of inferring an older pnpm
-   from the lockfile or custom install command. Check the first build log
-   reports the pinned version. See [package managers](https://vercel.com/docs/package-managers).
-5. Confirm the effective install and build commands match `vercel.json`.
-   Keep Output Directory at the Next.js default and install devDependencies
-   so TypeScript is available. No application credentials are prescribed by
-   this configuration.
-6. In **Settings → Environments → Production → Branch Tracking**, explicitly
-   select `main`. Keep automatic Git deployments enabled for preview branches.
-   Leave any Ignored Build Step unset initially so it cannot skip these checks.
-7. When activation is authorized, inspect a PR preview: verify successful
-   install, typecheck and build logs; open the home page and documentation;
-   test navigation, search, static assets and a missing route. Confirm the PR
-   links to the expected preview commit. Then verify a `main` deployment is
-   labeled Production. Add a custom domain and DNS only in a later authorized
-   hosting step.
+1. Create a dedicated Next.js project named `tokonomi` in the intended Vercel team
+   without importing a Git repository. Use Node 24.x. Link from the `website/`
+   directory with the project root set to `.`. The CLI runs inside `website/`.
+   [vercel.json](../../website/vercel.json) also disables automatic Git deployments.
+2. Configure GitHub environments `website-production` and `website-preview`.
+   Restrict production to the branch `main` and preview to `refs/pull/*/merge`.
+   Put `VERCEL_PROJECT_ID`, `VERCEL_ORG_ID` and `VERCEL_TOKEN` in each environment.
+   Get the IDs from the linked project's `.vercel/project.json`. Use separate
+   [project-scoped tokens](https://vercel.com/account/tokens) and keep them out
+   of source control, logs and chat.
+3. Leave the repository variable `WEBSITE_DEPLOYMENTS` unset. Run the Website
+   workflow manually on `main` and confirm the production deployment succeeds.
+   Vercel treats the [first deployment](https://vercel.com/docs/git/external-pipelines)
+   as production, even for a preview command.
+4. Set the Actions repository variable `WEBSITE_DEPLOYMENTS` to `enabled` to
+   activate automatic previews and production deployments. Delete the variable
+   to pause automatic publishing while keeping checks and manual deployment available.
 
-The native Vercel deployment status supplies PR feedback. If merge blocking
-is desired, select the actual website project's Vercel check in GitHub branch
-protection after its first run; its name depends on the project. This is a
-separate dashboard change and has not been made here.
+To rotate a token, replace the corresponding environment secret, verify the next
+deployment and revoke the old token in Vercel.

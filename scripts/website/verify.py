@@ -56,7 +56,7 @@ def main():
         package = json.loads((site / "package.json").read_text())
         if package.get("packageManager") != f"pnpm@{PNPM_VERSION}":
             raise ValueError(f"website/package.json must pin pnpm@{PNPM_VERSION}")
-        for script in ("typecheck", "build"):
+        for script in ("typecheck", "build", "test"):
             if not package.get("scripts", {}).get(script):
                 raise ValueError(f"website/package.json is missing the {script} script")
 
@@ -81,6 +81,7 @@ def main():
         run(["pnpm", "install", "--frozen-lockfile"], site, env)
         run(["pnpm", "typecheck"], site, env)
         run(["pnpm", "build"], site, env)
+        run(["pnpm", "test"], site, env)
     print("Website verification passed. Temporary source, home and build output removed.")
 
 

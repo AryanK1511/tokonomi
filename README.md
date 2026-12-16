@@ -86,7 +86,7 @@ pnpm -C website dev
 
 Open [localhost:3000](http://localhost:3000). Edit guides in `website/content/docs/` and their navigation order in `meta.json`. The homepage demo uses synthetic data and needs no running Hub.
 
-Run `pnpm -C website typecheck` and `pnpm -C website build` to verify the site.
+Run `just website-check` to install, typecheck, build and smoke test the site in a disposable copy. See [website deployment](scripts/website/README.md) for the GitHub Actions and Vercel setup.
 
 ### Verify changes
 
