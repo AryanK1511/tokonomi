@@ -105,4 +105,5 @@ jobs:
           test_home=$(mktemp -d)
           trap 'rm -rf -- "$test_home"' EXIT
           export HOME="$test_home"
-          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --test-tool=nextest --timeout-multiplier=3 --no-shuffle
+          # Release tests need the commit SHA in the copied build tree.
+          cargo mutants --copy-vcs=true --in-diff "$RUNNER_TEMP/pr.diff" --test-tool=nextest --timeout-multiplier=3 --no-shuffle
