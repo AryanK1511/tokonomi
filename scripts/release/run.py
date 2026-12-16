@@ -171,10 +171,10 @@ def smoke(archive):
         label = run(exe, "--version", capture=True, env=env)
         require(label == f"tokonomi {VERSION} ({commit[:12]})", f"Unexpected version {label}")
         run(exe, "--help", env=env, capture=True)
-        if platform.system() == "Darwin":
+        if os.name != "nt":
             # brew test invokes the Cellar binary directly. Users run the linked command.
             candidate = f"{VERSION}-rc.1"
-            keg = home / "Cellar/tokonomi" / candidate
+            keg = home / "Cellar/tokonomi-rc" / candidate
             (keg / "bin").mkdir(parents=True)
             (keg / "libexec").mkdir()
             (keg / "bin/tokonomi").hardlink_to(exe)
@@ -186,7 +186,7 @@ def smoke(archive):
             require(run(link, "--version", capture=True, env=env) == f"tokonomi {candidate} ({commit[:12]})",
                     "Homebrew symlink lost the candidate label")
             result = subprocess.run([link, "upgrade", "rc"], env=env, capture_output=True, text=True)
-            require(result.returncode != 0 and "brew upgrade tokonomi" in result.stderr,
+            require(result.returncode != 0 and result.stderr.strip().endswith("brew upgrade tokonomi-rc"),
                     "Homebrew symlink did not preserve package ownership")
         (exe.parent / "release.json").write_text(json.dumps(dict(label=VERSION, platform=host(),
             commit=commit, sha256=hashlib.sha256(binary).hexdigest())))

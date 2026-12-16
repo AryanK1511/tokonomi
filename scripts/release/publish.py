@@ -120,30 +120,36 @@ def publish():
 
 
 def tap():
-    label = LABEL.split("-")[0]
+    candidate = ACTION == "rc"
+    label = LABEL.split("-")[0] if ACTION == "promote" else LABEL
+    name = "tokonomi-rc" if candidate else "tokonomi"
     releases = history()
-    require(label in releases and not any(version(r)[3] and version(r)>version(label) for r in releases),
-            "Refusing to roll back the Tap")
+    # A stable release supersedes RCs for the same target. Newer RCs never supersede stable.
+    current = max((r for r in releases if candidate or version(r)[3]), key=version, default=None)
+    require(label == current and version(label)[3] != candidate, "Stale or unpublished Homebrew release")
     commit = api(f"git/ref/tags/v{label}")["object"]["sha"]
+    require(commit == releases[label]["target_commitish"] == os.environ["RELEASE_COMMIT"],
+            "Homebrew release source does not match the planned commit")
     tap_dir = ROOT / "tap"
-    path = tap_dir / "Formula/tokonomi.rb"
+    formula = Path("Formula") / f"{name}.rb"
+    path = tap_dir / formula
     path.parent.mkdir(exist_ok=True)
     if not OUT.exists():
         fetch(label,OUT)
     run(DIST,"formula",label,commit,OUT,path)
-    if not run("git","status","--porcelain",cwd=tap_dir,capture=True):
+    if not run("git","status","--porcelain","--",formula,cwd=tap_dir,capture=True):
         print("Tap already current")
         return
     run("ruby","-c",path)
     run("brew","tap-new","--no-git","local/tokonomi-test")
     local = Path(run("brew","--repository","local/tokonomi-test",capture=True))
     (local/"Formula").mkdir(exist_ok=True)
-    (local/"Formula/tokonomi.rb").write_bytes(path.read_bytes())
-    run("brew","install","local/tokonomi-test/tokonomi")
-    run("brew","test","local/tokonomi-test/tokonomi")
-    run("git","add","Formula/tokonomi.rb",cwd=tap_dir)
+    (local / formula).write_bytes(path.read_bytes())
+    run("brew","install",f"local/tokonomi-test/{name}")
+    run("brew","test",f"local/tokonomi-test/{name}")
+    run("git","add","--",formula,cwd=tap_dir)
     run("git","-c","user.name=github-actions[bot]","-c","user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        "commit","-m",f"tokonomi {label}",cwd=tap_dir)
+        "commit","-m",f"{name} {label}","--",formula,cwd=tap_dir)
     run("git","push","origin","HEAD:main",cwd=tap_dir)
 
 

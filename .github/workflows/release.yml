@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Create an RC, promote a tested RC, or retry a stable Homebrew update
+        description: Publish an RC or stable release with its Homebrew formula, or retry a stable tap update
         type: choice
         options: [rc, promote, homebrew]
         required: true
@@ -151,10 +151,12 @@ jobs:
     environment: homebrew
     if: >-
       always() && !cancelled() && needs.plan.result == 'success' &&
-      (inputs.action == 'homebrew' || (inputs.action == 'promote' && needs.publish.result == 'success'))
+      (inputs.action == 'homebrew' || needs.publish.result == 'success')
     runs-on: macos-15
     env:
       RELEASE_LABEL: ${{ needs.plan.outputs.label }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,4 +175,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - if: failure()
-        run: echo "::error::Stable published. Retry just release-homebrew ${RELEASE_LABEL%%-*}"
+        run: |
+          if [ "$RELEASE_ACTION" = rc ]; then
+            echo "::error::Retry the candidate tap job with gh run rerun $GITHUB_RUN_ID --failed"
+          else
+            echo "::error::Retry the stable tap update with just release-homebrew ${RELEASE_LABEL%%-*}"
+          fi

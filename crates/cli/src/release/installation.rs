@@ -6,7 +6,18 @@ use std::path::Path;
 pub enum Owner {
     Installer,
     Homebrew,
+    HomebrewRc,
     Manual,
+}
+
+impl Owner {
+    pub(super) fn check_self_upgrade(self) -> Result<(), String> {
+        match self {
+            Self::Homebrew => Err("Use brew upgrade tokonomi".into()),
+            Self::HomebrewRc => Err("Use brew upgrade tokonomi-rc".into()),
+            Self::Installer | Self::Manual => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -67,9 +78,7 @@ pub fn upgrade(
     run: &mut Run<'_>,
 ) -> Result<String, String> {
     use Operation::*;
-    if matches!(current.owner, Owner::Homebrew) {
-        return Err("Use brew upgrade tokonomi".into());
-    }
+    current.owner.check_self_upgrade()?;
     let old = current
         .label
         .ok_or("Reinstall a complete release archive including release.json")?;
@@ -191,6 +200,9 @@ pub fn uninstall(
             message.push_str("Uninstalled Tokonomi.")
         }
         Owner::Homebrew => message.push_str("Run brew uninstall tokonomi to remove the package."),
+        Owner::HomebrewRc => {
+            message.push_str("Run brew uninstall tokonomi-rc to remove the package.")
+        }
         Owner::Manual => message.push_str(&format!(
             "Remove {} and {} manually.",
             current.executable.display(),

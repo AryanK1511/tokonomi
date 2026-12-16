@@ -101,3 +101,69 @@ fn bare_cli_refuses_unmanaged_update_and_noninteractive_purge_without_creating_c
     }
     Ok(())
 }
+
+// Covers: R-REL-10, R-REL-40, R-REL-50, R-REL-57
+#[cfg(unix)]
+#[test]
+fn homebrew_uses_the_linked_formula_even_when_metadata_is_missing() -> Test {
+    use std::os::unix::fs::symlink;
+    let version = env!("CARGO_PKG_VERSION");
+    let commit = env!("TOKONOMI_COMMIT");
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => return Ok(()),
+    };
+    for (name, label) in [
+        ("tokonomi-rc", format!("{version}-rc.9")),
+        ("tokonomi", version.to_owned()),
+    ] {
+        let home = TempDir::new()?;
+        let root = home.path();
+        let keg = root.join("Cellar").join(name).join(&label);
+        fs::create_dir_all(keg.join("bin"))?;
+        fs::create_dir_all(keg.join("libexec"))?;
+        let exe = keg.join("bin/tokonomi");
+        fs::copy(env!("CARGO_BIN_EXE_tokonomi"), &exe)?;
+        let link = root.join("tokonomi");
+        symlink(&exe, &link)?;
+        let metadata = keg.join("libexec/release.json");
+        let digest = tokonomi_core::model::sha256_hex(&fs::read(&exe)?);
+        fs::write(
+            &metadata,
+            serde_json::to_vec(&serde_json::json!({
+                "label":label, "commit":commit, "sha256":digest,
+                "platform":format!("{}-{arch}", std::env::consts::OS),
+            }))?,
+        )?;
+        for bin in [&exe, &link] {
+            let output = isolated(root, bin).arg("--version").output()?;
+            assert!(output.status.success());
+            assert_eq!(
+                std::str::from_utf8(&output.stdout)?.trim(),
+                format!("tokonomi {label} ({commit:.12})")
+            );
+        }
+        fs::remove_file(metadata)?;
+        let output = isolated(root, &link).args(["upgrade", "stable"]).output()?;
+        assert!(!output.status.success());
+        assert!(
+            std::str::from_utf8(&output.stderr)?
+                .trim()
+                .ends_with(&format!("brew upgrade {name}"))
+        );
+        let output = isolated(root, &link)
+            .env("PATH", "/usr/bin:/bin")
+            .arg("uninstall")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(std::str::from_utf8(&output.stdout)?.contains(&format!("brew uninstall {name} ")));
+        assert!(link.is_symlink());
+        assert_eq!(tokonomi_core::model::sha256_hex(&fs::read(exe)?), digest);
+    }
+    Ok(())
+}

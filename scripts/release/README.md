@@ -17,9 +17,9 @@ Merge the changes you want to test into `main`. Only a manual dispatch on
 
 | Action | What it publishes | Where it gets the build |
 | --- | --- | --- |
-| `rc` | A public GitHub prerelease | The exact tip of `origin/main` supplied by `just release-rc` |
-| `promote` | A stable GitHub release, then the Homebrew formula | The selected successful RC, even if `main` has advanced |
-| `homebrew` | Only the formula on `AryanK1511/homebrew-tap` at `main` | The published stable release, with rollback protection |
+| `rc` | A public GitHub prerelease, then `Formula/tokonomi-rc.rb` | The exact tip of `origin/main` supplied by `just release-rc` |
+| `promote` | A stable GitHub release, then `Formula/tokonomi.rb` | The selected successful RC, even if `main` has advanced |
+| `homebrew` | Only the stable formula on `AryanK1511/homebrew-tap` at `main` | The latest published stable release |
 
 The `release` and `homebrew` environments keep the signing key and tap token
 separate. Both restrict access to jobs running from `main`.
@@ -98,28 +98,55 @@ gh secret set TOKONOMI_TAP_TOKEN --env homebrew --repo AryanK1511/tokonomi
    Follow **Actions → Native release**. GitHub checks and packages all five
    targets before making the candidate public. Use `just release-list` to
    see the labels and URLs. A star marks each channel's current selection.
-3. Test on another machine. With the installer from the trusted checkout,
-   run `sh install.sh --channel rc` on macOS or Linux (Python 3 and OpenSSL),
-   or `.\install.ps1 -Channel rc` in Windows PowerShell. For a specific
+3. Wait for the Homebrew job to verify, install, test and push the RC formula.
+   Test on another machine with `brew install aryank1511/tap/tokonomi-rc`.
+   With the installer from the trusted checkout, run `sh install.sh --channel rc`
+   on Linux or macOS (Python 3 and OpenSSL) or `.\install.ps1 -Channel rc`
+   in Windows PowerShell. For a specific
    candidate use `--version 0.1.0-rc.1` or `-Version 0.1.0-rc.1`.
    Run `tokonomi --version` and `tokonomi hub serve --no-scan`.
 4. For fixes, keep the target version, merge the changes, and repeat step 2.
-   Use `tokonomi upgrade rc` on test machines. For a transient failure, rerun
-   the original GitHub Actions run at its original commit to reuse its number.
+   Use `brew update` followed by `brew upgrade tokonomi-rc` for Homebrew or
+   `tokonomi upgrade rc` for the installer. For a transient failure, rerun
+   the failed jobs with `gh run rerun RUN_ID --failed` to reuse the RC number.
 5. Once satisfied, run `just release-promote 0.1.0-rc.1`, substituting the
    tested label. GitHub verifies and republishes the same executable bytes
    with stable metadata. The Homebrew job then tests and pushes the formula.
-   If only Homebrew fails, run `just release-homebrew 0.1.0` with the stable version.
+
+### Retry a tap update
+
+For a failed Homebrew job on an RC run, use `gh run rerun RUN_ID --failed`.
+Promotion checks that original run. For a published stable version, you can
+also run `just release-homebrew 0.1.0` with the stable label. The tap job
+verifies the signed downloads again, rejects superseded labels and skips
+an identical formula.
 
 ## Stable installs
 
 Run the installer without arguments for stable, then use `tokonomi upgrade`
 for future stable releases. Channel choices apply to one command.
-Homebrew users can run `brew install aryank1511/tap/tokonomi` and later
-`brew upgrade tokonomi`.
+Once a stable release is available, Homebrew users can run
+`brew install aryank1511/tap/tokonomi` and later `brew upgrade tokonomi`.
+The RC formula stays on the last published candidate until the next RC.
+Promotion never switches existing Homebrew installations between channels.
+
+Both formulas provide the same `tokonomi` command. To switch from RC to
+stable, stop any foreground processes and run the following after stable ships.
+
+```sh
+tokonomi uninstall
+brew unlink tokonomi-rc
+brew install aryank1511/tap/tokonomi
+tokonomi --version
+```
+
+If stable is already installed, use `brew link tokonomi` in place of the
+install command. To switch back, unlink `tokonomi` and link `tokonomi-rc`.
+Reinstall any managed services you were using. Both formulas use the same
+config and local store. Back them up before switching builds.
 
 `tokonomi uninstall` removes managed services and preserves user data.
 Use `tokonomi uninstall --purge` to review and confirm local data deletion.
 For Homebrew, run the Tokonomi uninstall command before `brew uninstall tokonomi`
-to clean up services. For manual archives, remove the binary and adjacent
-`release.json` yourself after service cleanup.
+or `brew uninstall tokonomi-rc` to clean up services. For manual archives,
+remove the binary and adjacent `release.json` yourself after service cleanup.

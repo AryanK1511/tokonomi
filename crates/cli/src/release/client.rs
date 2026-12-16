@@ -20,18 +20,23 @@ const COMMIT: &str = env!("TOKONOMI_COMMIT");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "AryanK1511/tokonomi";
 
+fn homebrew_keg(exe: &Path) -> Option<(&Path, Owner)> {
+    let bin = exe.parent()?;
+    let prefix = bin.parent()?;
+    let formula = prefix.parent()?;
+    if !bin.ends_with("bin") || !formula.parent()?.ends_with("Cellar") {
+        return None;
+    }
+    let owner = match formula.file_name()?.to_str()? {
+        "tokonomi" => Owner::Homebrew,
+        "tokonomi-rc" => Owner::HomebrewRc,
+        _ => return None,
+    };
+    Some((prefix, owner))
+}
+
 fn metadata_path(exe: &Path) -> PathBuf {
-    if let Some(prefix) = exe.parent().and_then(Path::parent)
-        && prefix
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|s| s == "tokonomi")
-        && prefix
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .is_some_and(|s| s == "Cellar")
-    {
+    if let Some((prefix, _)) = homebrew_keg(exe) {
         return prefix.join("libexec/release.json");
     }
     exe.with_file_name("release.json")
@@ -218,8 +223,8 @@ fn update(
 }
 
 fn owner(exe: &Path, home: &Path) -> Owner {
-    if metadata_path(exe) != exe.with_file_name("release.json") {
-        return Owner::Homebrew;
+    if let Some((_, owner)) = homebrew_keg(exe) {
+        return owner;
     }
     let local = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -303,8 +308,8 @@ pub(crate) fn maintenance(command: &str, args: &[String]) -> Result<String, Stri
             "expected --version, upgrade [stable|rc|<label>] or uninstall [--purge]".into(),
         );
     }
-    if upgrade && matches!(owner, Owner::Homebrew) {
-        return Err("Use brew upgrade tokonomi".into());
+    if upgrade {
+        owner.check_self_upgrade()?;
     }
     if upgrade
         && let Some(label) = args.first()

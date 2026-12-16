@@ -96,7 +96,12 @@ fn main() -> Result<()> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            if let Some(body) = publication::formula(
+            let render = if out.file_name().is_some_and(|name| name == "tokonomi-rc.rb") {
+                publication::candidate_formula
+            } else {
+                publication::formula
+            };
+            if let Some(body) = render(
                 &source,
                 &SignedRelease::load(input, label, &Trusted)?,
                 existing.as_deref(),
