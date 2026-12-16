@@ -5,11 +5,15 @@ description: Install Tokonomi and open the dashboard on your computer.
 
 ## Install Tokonomi
 
-Choose your operating system and run the command from a regular user account. The version link opens the release files and signed checksums.
+On macOS, install [Homebrew](https://brew.sh/) first. Choose your operating system and run the command without `sudo`.
 
 <Install />
 
-Follow any PATH instructions printed by the installer, then run `tokonomi --version` in a new terminal.
+On macOS, `tokonomi-rc` installs the latest release candidate. Run `brew update` and `brew upgrade tokonomi-rc` to update it. The `tokonomi` formula is reserved for stable releases.
+
+On Linux and Windows, the command installs the exact version shown. The version link opens the release files and signed checksums.
+
+Follow any PATH instructions, then run `tokonomi --version` in a new terminal to check your installation.
 
 ## Choose what to collect
 
