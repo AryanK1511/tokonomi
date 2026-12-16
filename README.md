@@ -6,6 +6,18 @@ The [integration catalog](crates/integrations/src/README.md#supported-inputs) li
 
 ## Start the dashboard
 
+On macOS, install the latest release candidate with [Homebrew](https://brew.sh/). See [Getting started](https://tokonomi.sh/docs) for Linux and Windows.
+
+```sh
+brew install aryank1511/tap/tokonomi-rc
+tokonomi --version
+tokonomi hub serve --no-scan
+```
+
+Open [the dashboard](http://127.0.0.1:7742), create your account with the Setup Code from the terminal and review your [collection settings](#control-local-data-and-sync). Stop the Hub with Ctrl+C and run `tokonomi hub serve` to start collecting. Update the candidate with `brew update` and `brew upgrade tokonomi-rc`.
+
+### Run from source
+
 Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0, [just](https://just.systems/) and curl. Run the following from the repository root.
 
 **Collection is on by default.** The Hub imports existing usage and captures traces for Claude Code, Codex and Antigravity. Tokonomi preserves transcript content, including any secrets in prompts, replies, code and tool output. Enrolled Agents can sync those secrets to the Hub. To choose sources or disable traces first, start with `just dev --no-scan`, save your choices in **Settings**, then stop the Hub with Ctrl+C.
@@ -48,7 +60,7 @@ Tokonomi creates [`~/.config/tokonomi/config.json`](spec/config.md) on first use
 ### Add a remote machine
 
 1. Sign in as the Hub Owner. For remote access, set **Settings → General → Hub URL** to a reachable HTTPS origin, restart the Hub and direct that origin to `127.0.0.1:7742` on the Hub host. The Hub listens on loopback for HTTPS deployments. Allow Agent requests to reach `/api/v1/agent/` with their authentication headers intact.
-2. On the remote machine, build the CLI from this checkout with `cargo build -p tokonomi-cli --no-default-features`. Add `target/debug` to your PATH or use `./target/debug/tokonomi` in place of `tokonomi`.
+2. [Install Tokonomi](https://tokonomi.sh/docs) on the remote machine and check `tokonomi --version`. For a source build, run `cargo build -p tokonomi-cli --no-default-features` and use `./target/debug/tokonomi` in place of `tokonomi`.
 3. Choose **Machines → Add machine** on the Hub. Check the destination and run the displayed `tokonomi agent enroll` command on the remote machine. Keep it private. The one-time token expires in 15 minutes.
 4. Run `tokonomi agent run --once`, check `tokonomi agent status` and confirm the machine appears in **Machines**. Use `tokonomi agent run` to keep watching. You can revoke or re-enroll the machine from the same page.
 

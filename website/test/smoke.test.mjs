@@ -27,13 +27,12 @@ test("the production site serves the homepage, guides and search", async (t) => 
       }
       const version = html.match(/\/releases\/tag\/v([\d.]+(?:-rc\.\d+)?)"/)?.[1];
       assert.ok(version, `${path} links to the release`);
-      const command = html.match(/<code>([^<]+)<\/code>/)?.[1];
+      const command = html.match(/<code>([^<]+)<\/code>\s*<button aria-label="Copy install command"/)?.[1];
       assert.ok(command, `${path} shows the macOS command`);
-      if (version.includes("-rc.")) {
-        assert.ok(command.includes(`/v${version}/install.sh | sh -s -- --version ${version}`));
-      } else {
-        assert.equal(command, "brew install aryank1511/tap/tokonomi");
-      }
+      const formula = version.includes("-rc.") ? "tokonomi-rc" : "tokonomi";
+      assert.equal(command, `brew install aryank1511/tap/${formula}`);
+      assert.ok(html.includes("Apple Silicon or Intel · Requires Homebrew"));
+      if (path === "/docs") assert.ok(html.includes('href="https://brew.sh/"'));
     }
   }
 
