@@ -14,7 +14,9 @@ function mockConfigRefresh() {
   const stream = Object.assign(new EventTarget(), { close: vi.fn() });
   vi.stubGlobal(
     "EventSource",
-    vi.fn(() => stream),
+    vi.fn(function () {
+      return stream;
+    }),
   );
   return async () => {
     hub.config.model_aliases = { external: "model" };

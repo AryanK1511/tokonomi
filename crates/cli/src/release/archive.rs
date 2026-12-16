@@ -62,7 +62,7 @@ pub(super) fn unpack(platform: &str, bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>),
         }
         for i in 0..2 {
             let mut file = archive.by_index(i).map_err(err)?;
-            let name = file.name().to_owned();
+            let name = file.name().map_err(err)?.into_owned();
             if !file.is_file()
                 || file.is_symlink()
                 || !matches!(name.as_str(), "tokonomi.exe" | "release.json")

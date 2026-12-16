@@ -42,7 +42,9 @@ afterEach(() => {
 
 // Covers: R-SIGNIN-1
 it("waits for status before opening a stream or requesting any activity and retries on failure", async () => {
-  const stream = vi.fn(() => Object.assign(new EventTarget(), { close: vi.fn() }));
+  const stream = vi.fn(function () {
+    return Object.assign(new EventTarget(), { close: vi.fn() });
+  });
   vi.stubGlobal("EventSource", stream);
   hub.auth.statusError = true;
   open("/machines");
@@ -133,7 +135,9 @@ it.each(["stream", "online"])("locks the tab after remote sign-out on %s", async
   });
   vi.stubGlobal(
     "EventSource",
-    vi.fn(() => stream),
+    vi.fn(function () {
+      return stream;
+    }),
   );
   open("/machines");
   await navigation();

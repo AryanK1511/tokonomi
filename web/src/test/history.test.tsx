@@ -50,7 +50,9 @@ it("releases the Hub stream while hidden and catches up when Machines is visible
     hidden.mockReturnValue(value);
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
   };
-  const streams = vi.fn(() => Object.assign(new EventTarget(), { close: vi.fn(), onopen: vi.fn() }));
+  const streams = vi.fn(function () {
+    return Object.assign(new EventTarget(), { close: vi.fn(), onopen: vi.fn() });
+  });
   vi.stubGlobal("EventSource", streams);
   const { unmount } = renderAppAt("/machines");
   const indicator = await screen.findByTestId("sse-indicator");
@@ -86,7 +88,9 @@ it("releases the Hub stream while hidden and catches up when Machines is visible
 // Covers: R-VIEW-18
 it("updates partial totals, chart and tool cards and finishes usage before remote traces", async () => {
   const stream = Object.assign(new EventTarget(), { close: vi.fn() });
-  vi.stubGlobal("EventSource", vi.fn(() => stream));
+  vi.stubGlobal("EventSource", vi.fn(function () {
+    return stream;
+  }));
   const notify = (type: string) => act(() => {
     stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ type }) }));
   });
