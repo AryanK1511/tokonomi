@@ -88,13 +88,17 @@ button, summary { cursor: pointer; }
   #nd-docs-layout:not([data-sidebar-collapsed=true]) { --fd-sidebar-width: var(--rail); }
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 600; }
-.install { font-size: 13px; line-height: 1.65; }
+.install { container-type: inline-size; font-size: 13px; line-height: 1.65; }
 .platforms, .command { display: flex; align-items: center; }
-.platforms { gap: 24px; color: var(--text-muted); }
+.platforms { gap: 0 24px; flex-wrap: wrap; color: var(--text-muted); }
 .platforms button { padding: 9px 0; border-bottom: 2px solid transparent; }
 .platforms button[aria-pressed=true] { color: var(--text-primary); border-color: var(--accent); }
 .platforms button:hover, .platforms a:hover, .command button:hover { color: var(--accent); }
 .platforms a { margin-left: auto; font-size: 12px; }
+@container (width < 470px) {
+  .platforms a span { display: none; }
+}
+.requirements { margin-top: 8px; font: 13px/1.5 var(--font-sans); color: var(--text-secondary); }
 .command {
   background: var(--bg-subtle); border: 1px solid var(--border-strong); padding: 14px 10px 14px 18px;
   gap: 12px; border-radius: 0 5px 5px 5px; color: var(--text-primary);
@@ -104,7 +108,7 @@ button, summary { cursor: pointer; }
 .command button { margin-left: auto; padding: 10px; color: var(--text-secondary); }
 @media (max-width: 520px) {
   .install { font-size: 12px; }
-  .platforms { gap: 15px; }
+  .platforms { column-gap: 12px; }
   .command { gap: 7px; padding: 12px 4px 12px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
