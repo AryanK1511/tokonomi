@@ -61,6 +61,10 @@ web-test: web-install
 web-build: web-install
     pnpm run build
 
+# Verify the independent public website in a temporary copy and HOME.
+website-check *args:
+    python3 scripts/website/verify.py "$@"
+
 migrate *args:
     cargo run -p tokonomi-cli -- local --no-scan "$@"
 
