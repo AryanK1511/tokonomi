@@ -1,6 +1,6 @@
 use super::{PLATFORMS, archive, catalog::Version, err};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::Path};
 use tokonomi_core::model::sha256_hex;
 
 #[derive(Debug)]
@@ -17,6 +17,33 @@ pub struct SignedRelease {
     pub packages: Vec<Package>,
     pub checksums: Vec<u8>,
     pub signature: Vec<u8>,
+}
+
+impl SignedRelease {
+    pub fn load(dir: &Path, label: &str, trusted: &dyn Signature) -> Result<Self, String> {
+        let read = |name: &str| fs::read(dir.join(name)).map_err(|e| format!("{name}: {e}"));
+        let checksums = read("SHA256SUMS")?;
+        let signature = read("SHA256SUMS.sig")?;
+        let sums = check_sums(&checksums, &signature, label, trusted)?;
+        let mut packages = Vec::new();
+        for platform in PLATFORMS {
+            let archive = read(&archive::filename(platform))?;
+            let metadata = read(&metadata_name(platform))?;
+            let executable = verified_executable(&sums, label, platform, &archive, &metadata)?;
+            packages.push(Package {
+                label: label.into(),
+                platform: platform.into(),
+                executable,
+                archive,
+                metadata,
+            });
+        }
+        Ok(Self {
+            packages,
+            checksums,
+            signature,
+        })
+    }
 }
 
 pub trait Signature {
@@ -153,6 +180,30 @@ pub fn package(
     })
 }
 
+// The .bin entry authenticates the archive member, even for older releases
+// that also published a loose copy of the executable.
+fn verified_executable(
+    sums: &BTreeMap<&str, &str>,
+    label: &str,
+    platform: &str,
+    archive: &[u8],
+    metadata: &[u8],
+) -> Result<Vec<u8>, String> {
+    matches_digest(sums, &archive::filename(platform), archive)?;
+    matches_digest(sums, &metadata_name(platform), metadata)?;
+    let meta = Metadata::parse(metadata, platform)?;
+    let name = binary_name(platform);
+    if meta.label != label || sums.get(name.as_str()).copied() != Some(&meta.sha256) {
+        return Err("inconsistent release metadata".into());
+    }
+    let (bin, json) = archive::unpack(platform, archive)?;
+    matches_digest(sums, &name, &bin)?;
+    if json != metadata {
+        return Err("archive does not match its signed metadata".into());
+    }
+    Ok(bin)
+}
+
 pub fn verify_package(
     release: &SignedRelease,
     label: &str,
@@ -165,16 +216,7 @@ pub fn verify_package(
     if packages.next().is_some() || pkg.label != label {
         return Err("ambiguous package".into());
     }
-    matches_digest(&sums, &archive::filename(platform), &pkg.archive)?;
-    matches_digest(&sums, &metadata_name(platform), &pkg.metadata)?;
-    matches_digest(&sums, &binary_name(platform), &pkg.executable)?;
-    let meta = Metadata::parse(&pkg.metadata, platform)?;
-    let (bin, json) = archive::unpack(platform, &pkg.archive)?;
-    if meta.label != label
-        || meta.sha256 != sha256_hex(&pkg.executable)
-        || bin != pkg.executable
-        || json != pkg.metadata
-    {
+    if verified_executable(&sums, label, platform, &pkg.archive, &pkg.metadata)? != pkg.executable {
         return Err("archive does not match its signed metadata".into());
     }
     Ok(())

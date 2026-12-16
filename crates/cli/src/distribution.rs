@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::{rand::SystemRandom, signature};
 use std::{env, fs, path::Path};
 use tokonomi_cli::release::{
-    self, PLATFORMS, Package, Release, Signature, SignedRelease, Trusted, publication,
+    self, PLATFORMS, Release, Signature, SignedRelease, Trusted, publication,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -30,30 +30,16 @@ impl Signature for Signer {
     }
 }
 
-fn load(dir: &Path, label: &str) -> Result<SignedRelease> {
-    let mut packages = Vec::new();
-    for p in PLATFORMS {
-        packages.push(Package {
-            label: label.into(),
-            platform: p.into(),
-            executable: fs::read(dir.join(release::binary_name(p)))?,
-            archive: fs::read(dir.join(release::filename(p)))?,
-            metadata: fs::read(dir.join(release::metadata_name(p)))?,
-        });
+fn save(out: &Path, artifacts: &SignedRelease, label: &str, trusted: &dyn Signature) -> Result<()> {
+    if artifacts.packages.len() != PLATFORMS.len() {
+        return Err("incomplete platform set".into());
     }
-    Ok(SignedRelease {
-        packages,
-        checksums: fs::read(dir.join("SHA256SUMS"))?,
-        signature: fs::read(dir.join("SHA256SUMS.sig"))?,
-    })
-}
-
-fn save(out: &Path, artifacts: &SignedRelease, label: &str) -> Result<()> {
+    for platform in PLATFORMS {
+        release::verify_package(artifacts, label, platform, trusted)?;
+    }
     fs::create_dir(out)?;
     for pkg in &artifacts.packages {
         let p = &pkg.platform;
-        release::verify_package(artifacts, label, p, &Trusted)?;
-        fs::write(out.join(release::binary_name(p)), &pkg.executable)?;
         fs::write(out.join(release::filename(p)), &pkg.archive)?;
         fs::write(out.join(release::metadata_name(p)), &pkg.metadata)?;
     }
@@ -89,10 +75,11 @@ fn main() -> Result<()> {
                 out,
                 &release::package(label, commit, &executables, &Signer)?,
                 label,
+                &Trusted,
             )
         }
         "promote" => {
-            let old = load(input, label)?;
+            let old = SignedRelease::load(input, label, &Trusted)?;
             let target = label.split_once("-rc.").ok_or("expected candidate")?.0;
             let stable = publication::promote_packages(
                 &source,
@@ -101,7 +88,7 @@ fn main() -> Result<()> {
                 &old,
                 &Signer,
             )?;
-            save(out, &stable, target)
+            save(out, &stable, target, &Trusted)
         }
         "formula" => {
             let existing = match fs::read_to_string(out) {
@@ -109,13 +96,110 @@ fn main() -> Result<()> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.into()),
             };
-            if let Some(body) =
-                publication::formula(&source, &load(input, label)?, existing.as_deref(), &Trusted)?
-            {
+            if let Some(body) = publication::formula(
+                &source,
+                &SignedRelease::load(input, label, &Trusted)?,
+                existing.as_deref(),
+                &Trusted,
+            )? {
                 fs::write(out, body)?;
             }
             Ok(())
         }
         _ => Err("unknown release mode".into()),
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/release/support.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use support::{COMMIT, TestSigner, candidate};
+
+    const LABEL: &str = "0.1.0-rc.2";
+    const TRUST: TestSigner = TestSigner("trusted");
+
+    // Covers: R-REL-7, R-REL-8, INV-8
+    #[test]
+    fn published_files_suffice_for_repackaging_and_homebrew() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("candidate");
+        let original = candidate(LABEL)?;
+        save(&dir, &original, LABEL, &TRUST)?;
+        assert_eq!(fs::read_dir(&dir)?.count(), 12);
+        for platform in PLATFORMS {
+            assert!(!dir.join(release::binary_name(platform)).exists());
+        }
+        let source = Release {
+            label: LABEL.into(),
+            commit: COMMIT.into(),
+            url: String::new(),
+            published: true,
+        };
+        let stable = publication::promote_packages(
+            &source,
+            true,
+            std::slice::from_ref(&source),
+            &SignedRelease::load(&dir, LABEL, &TRUST)?,
+            &TRUST,
+        )?;
+        let dir = tmp.path().join("stable");
+        let target = Release {
+            label: "0.1.0".into(),
+            ..source
+        };
+        save(&dir, &stable, &target.label, &TRUST)?;
+        assert_eq!(fs::read_dir(&dir)?.count(), 12);
+        let loaded = SignedRelease::load(&dir, &target.label, &TRUST)?;
+        let formula =
+            publication::formula(&target, &loaded, None, &TRUST)?.ok_or("missing formula")?;
+        for (before, after) in original.packages.iter().zip(&loaded.packages) {
+            assert_eq!(before.executable, after.executable);
+            assert_eq!(before.platform, after.platform);
+            if !after.platform.starts_with("windows") {
+                assert!(formula.contains(&tokonomi_core::model::sha256_hex(&after.archive)));
+            }
+        }
+        Ok(())
+    }
+
+    // Covers: R-REL-8, R-REL-35, R-REL-36
+    #[test]
+    fn loading_authenticates_before_unpacking_and_ignores_legacy_copies() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("candidate");
+        let original = candidate(LABEL)?;
+        save(&dir, &original, LABEL, &TRUST)?;
+        for p in PLATFORMS {
+            fs::write(dir.join(release::binary_name(p)), b"untrusted copy")?;
+        }
+        let loaded = SignedRelease::load(&dir, LABEL, &TRUST)?;
+        for pkg in loaded.packages {
+            assert_eq!(pkg.executable, pkg.platform.as_bytes());
+        }
+        let load_error = |key: &TestSigner| SignedRelease::load(&dir, LABEL, key).err();
+        let metadata = release::metadata_name(PLATFORMS[0]);
+        fs::write(dir.join(&metadata), b"{}")?;
+        assert_eq!(
+            load_error(&TRUST),
+            Some(format!("checksum mismatch: {metadata}"))
+        );
+        fs::write(dir.join(metadata), &original.packages[0].metadata)?;
+        let name = release::filename(PLATFORMS[0]);
+        fs::write(dir.join(&name), b"invalid archive")?;
+        assert_eq!(
+            load_error(&TestSigner("other")),
+            Some("invalid release signature".into())
+        );
+        assert_eq!(
+            load_error(&TRUST),
+            Some(format!("checksum mismatch: {name}"))
+        );
+        fs::remove_file(dir.join(name))?;
+        assert!(load_error(&TRUST).is_some());
+        Ok(())
     }
 }

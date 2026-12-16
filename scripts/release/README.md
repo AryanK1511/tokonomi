@@ -24,6 +24,25 @@ Merge the changes you want to test into `main`. Only a manual dispatch on
 The `release` and `homebrew` environments keep the signing key and tap token
 separate. Both restrict access to jobs running from `main`.
 
+## What ships
+
+Each release uploads **12 files** to GitHub. For a manual install, choose the
+archive for your OS and CPU and keep `release.json` next to the executable.
+
+| Files | Purpose |
+| --- | --- |
+| Four `.tar.gz` archives and one Windows `.zip` | Each contains the executable and its `release.json`. |
+| Five `.release.json` files | The updater can switch a tested candidate to stable without downloading the same executable again. |
+| `SHA256SUMS` and `SHA256SUMS.sig` | The signature authenticates the label and all 15 hashes, three per platform. |
+
+The `.bin` names in `SHA256SUMS` refer to the executables **inside** the
+archives. The native build jobs pass those files to the publisher internally.
+For manual verification, authenticate the manifest with the project's pinned
+key first. Check each archive and its separate metadata before extracting,
+then compare the extracted executable with its `.bin` hash and the embedded
+metadata with the separate file. Running `shasum -c SHA256SUMS` directly on
+the downloads would report five missing files.
+
 ## Try it locally
 
 `just release-build` builds the web dashboard and packages the optimized CLI
