@@ -1,5 +1,6 @@
 "use client";
 
+import { trackDemoSession } from "./analytics";
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 
@@ -68,7 +69,9 @@ export function Demo() {
           <h3 aria-live="polite">June {day + 1} <span>{(total * 1000).toLocaleString("en-US")} tokens</span></h3>
           <div key={day}>
             {ranked.map(({ id, tool, tokens, title, user, reply }) => (
-              <details key={id} name="session">
+              <details key={id} name="session" onToggle={(event) => {
+                if (event.currentTarget.open) trackDemoSession(tool);
+              }}>
                 <summary>
                   <img src={`/tools/${id}.png`} width={21} height={21} alt={tool} />
                   {title}<span>{tokens}K</span><ChevronDown size={14} />

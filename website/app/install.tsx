@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { trackInstallCopy } from "./analytics";
 import { repo } from "./brand";
 
 const version = "0.1.0-rc.1";
@@ -19,11 +20,13 @@ export function Install() {
   async function copy() {
     try {
       await navigator.clipboard.writeText(command);
-      setMessage("Copied");
-      setTimeout(() => setMessage(""), 2000);
     } catch {
       setMessage("Select the command and copy it manually.");
+      return;
     }
+    setMessage("Copied");
+    setTimeout(() => setMessage(""), 2000);
+    trackInstallCopy(platform, version);
   }
 
   return (

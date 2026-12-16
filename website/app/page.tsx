@@ -56,6 +56,7 @@ export default function Home() {
         <Brand />
         <a href={`${repo}/blob/main/LICENSE`}>MIT License</a>
         <a href={`${repo}/releases`}>Releases</a>
+        <Link href="/docs/privacy#website-analytics">Privacy</Link>
         <a href="/third-party-notices.txt">Credits</a>
       </footer>
     </div>

@@ -24,3 +24,9 @@ Treat the database and trace directory as sensitive. Back up your data and confi
 The Hub and local CLI periodically fetch public pricing from LiteLLM and models.dev. They can use cached rates offline.
 
 An enrolled standalone Agent sends eligible usage and traces to your Hub by default, including earlier history. Review [remote sync](/docs/machines) before running it. Changing sync settings leaves previously stored history intact.
+
+## Website analytics
+
+On tokonomi.sh, we use PostHog to measure visits to public pages, copies of the install command and sessions opened in the sample demo. A copy event does not confirm an installation.
+
+The website keeps analytics identifiers in memory and respects Do Not Track and Global Privacy Control. We disable session replay and automatic click tracking. The self-hosted dashboard does not send your coding activity or conversations to PostHog.
