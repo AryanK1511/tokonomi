@@ -4,7 +4,7 @@ param(
     [Parameter(ParameterSetName='Version',Mandatory=$true)][string]$Version
 )
 $ErrorActionPreference = 'Stop'
-$Key = 'UNCONFIGURED'
+$Key = 'MIIBigKCAYEA4rgO1UnidmM+L0qw3KHunvy4vVP/k3mrkmcYKU8vJ1pNBo/5mYxcTW+AyAkwv69kkv9lOgVI7S2/dQN2ST6OLhK/lPxR/JlwpdfucEaYLtU/9k/elANnxlb1tZK+vwTR9uC6DeDhuk3bgiwRfQ93OXqEHbgNm0bn2rPEvEFEbsbtTG9h0wP8hIVFk91mU8Kpw7p4Y8g8roBMwzYZOfAEGB4RtbKnqgV1jISWQ/5HQZDLMNLjKuBOjrzFpHEzKCNmHMhrHu1nvxiFLzpXbgHhkH4ebOgP5Rin3XOyXBsOAifSTxN6tNd9uyyPISiykmfMkZChqXpfKl6Gq2++Ivwp7HKM0enRMVKWxzwkAYwzEjU1iJMbxBBYoAkpcutH7SIx8NlIPGTtkPqEfv808wQO2f43BrYlEPXR81rg7/W/bSURqBoI5ygKsHtLX7Eq8j+3pFBwdV2+zwLuTMZKQcMKtIa+wN7knSa96CNS5FwkVNmf7WN/1PRThiIAuwwtE8SjAgMBAAE='
 $Repo = 'AryanK1511/tokonomi'
 $LabelPattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?\z'
 if ($Version -and $Version -cnotmatch $LabelPattern) { throw 'Invalid version' }
