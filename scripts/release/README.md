@@ -4,6 +4,26 @@ Run the commands from the repository root. Use Rust stable with Clippy and
 rustfmt, Node 24, the pnpm version in `web/package.json`, Python 3.11+, Git,
 `just`, and a signed-in GitHub CLI (`gh auth status`).
 
+If `python3` is older than 3.11, you can run a release recipe with a newer
+interpreter on your PATH. For example, with uv installed, use
+`uv run --no-project --python 3.12 just release-list`.
+
+## Branches and releases
+
+Pushing a branch, merging a pull request, or creating a tag never starts
+**Native release**. Use a feature branch or `v1-staging` to prepare changes.
+Merge the changes you want to test into `main`. Only a manual dispatch on
+`AryanK1511/tokonomi` at `main` can start the release jobs.
+
+| Action | What it publishes | Where it gets the build |
+| --- | --- | --- |
+| `rc` | A public GitHub prerelease | The exact tip of `origin/main` supplied by `just release-rc` |
+| `promote` | A stable GitHub release, then the Homebrew formula | The selected successful RC, even if `main` has advanced |
+| `homebrew` | Only the formula on `AryanK1511/homebrew-tap` at `main` | The published stable release, with rollback protection |
+
+The `release` and `homebrew` environments keep the signing key and tap token
+separate. Both restrict access to jobs running from `main`.
+
 ## Try it locally
 
 `just release-build` builds the web dashboard and packages the optimized CLI

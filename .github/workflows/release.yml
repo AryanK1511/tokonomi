@@ -1,160 +1,176 @@
-# Disabled on purpose: nothing should run from GitHub Actions for now. Uncomment to re-enable.
-# name: Native release
-# on:
-#   workflow_dispatch:
-#     inputs:
-#       action:
-#         type: choice
-#         options: [rc, promote, homebrew]
-#         required: true
-#       label:
-#         description: Exact candidate for promotion or stable version for a Tap retry
-#         type: string
-#       commit:
-#         description: Clean main SHA supplied by just release-rc
-#         type: string
-# 
-# permissions:
-#   contents: read
-# concurrency:
-#   group: native-release
-#   cancel-in-progress: false
-# 
-# env:
-#   RELEASE_ACTION: ${{ inputs.action }}
-#   RELEASE_LABEL: ${{ inputs.label }}
-#   REQUESTED_COMMIT: ${{ inputs.commit }}
-#   PYTHONDONTWRITEBYTECODE: "1"
-# 
-# jobs:
-#   plan:
-#     if: github.ref == 'refs/heads/main'
-#     runs-on: ubuntu-24.04
-#     permissions:
-#       contents: write
-#       actions: read
-#     outputs:
-#       label: ${{ steps.plan.outputs.label }}
-#       commit: ${{ steps.plan.outputs.commit }}
-#     steps:
-#       - uses: actions/checkout@v4
-#         with:
-#           persist-credentials: false
-#       - id: plan
-#         run: python3 scripts/release/publish.py plan
-#         env:
-#           GH_TOKEN: ${{ github.token }}
-# 
-#   verify:
-#     needs: plan
-#     if: inputs.action == 'rc'
-#     runs-on: ubuntu-24.04
-#     steps:
-#       - uses: actions/checkout@v4
-#         with:
-#           persist-credentials: false
-#       - uses: actions/setup-node@v4
-#         with:
-#           node-version: 24
-#       - uses: pnpm/action-setup@v4
-#         with:
-#           version: 12.28.0
-#       - uses: extractions/setup-just@v3
-#       - run: python3 scripts/release/run.py gates
-# 
-#   native:
-#     needs: plan
-#     if: inputs.action == 'rc'
-#     strategy:
-#       fail-fast: false
-#       matrix:
-#         include:
-#           - { runner: macos-15, platform: macos-arm64 }
-#           - { runner: macos-15-intel, platform: macos-x64 }
-#           - { runner: ubuntu-24.04, platform: linux-x64 }
-#           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
-#           - { runner: windows-2025, platform: windows-x64 }
-#     runs-on: ${{ matrix.runner }}
-#     steps:
-#       - uses: actions/checkout@v4
-#         with:
-#           persist-credentials: false
-#       - uses: actions/setup-python@v5
-#         with:
-#           python-version: '3.12'
-#       - uses: actions/setup-node@v4
-#         with:
-#           node-version: 24
-#       - uses: pnpm/action-setup@v4
-#         with:
-#           version: 12.28.0
-#       - uses: extractions/setup-just@v3
-#       - run: python scripts/release/run.py native ${{ matrix.platform }}
-#       - uses: actions/upload-artifact@v4
-#         with:
-#           name: native-${{ matrix.platform }}
-#           path: native/*.bin
-#           if-no-files-found: error
-# 
-#   publish:
-#     needs: [plan, verify, native]
-#     environment: release
-#     if: >-
-#       always() && !cancelled() && needs.plan.result == 'success' &&
-#       (inputs.action == 'promote' || (inputs.action == 'rc' &&
-#       needs.verify.result == 'success' && needs.native.result == 'success'))
-#     runs-on: ubuntu-24.04
-#     permissions:
-#       contents: write
-#     env:
-#       RELEASE_LABEL: ${{ needs.plan.outputs.label }}
-#       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
-#     steps:
-#       - uses: actions/checkout@v4
-#         with:
-#           persist-credentials: false
-#       - uses: actions/download-artifact@v4
-#         if: inputs.action == 'rc'
-#         with:
-#           pattern: native-*
-#           path: native
-#           merge-multiple: true
-#       - if: inputs.action == 'promote'
-#         run: python3 scripts/release/publish.py fetch
-#         env:
-#           GH_TOKEN: ${{ github.token }}
-#       - run: cargo build --locked -p tokonomi-cli --bin tokonomi-dist
-#       - run: python3 scripts/release/publish.py prepare
-#         env:
-#           TOKONOMI_SIGNING_KEY: ${{ secrets.TOKONOMI_SIGNING_KEY }}
-#       - run: python3 scripts/release/publish.py publish
-#         env:
-#           GH_TOKEN: ${{ github.token }}
-# 
-#   homebrew:
-#     needs: [plan, publish]
-#     environment: homebrew
-#     if: >-
-#       always() && !cancelled() && needs.plan.result == 'success' &&
-#       (inputs.action == 'homebrew' || (inputs.action == 'promote' && needs.publish.result == 'success'))
-#     runs-on: macos-15
-#     env:
-#       RELEASE_LABEL: ${{ needs.plan.outputs.label }}
-#     steps:
-#       - uses: actions/checkout@v4
-#         with:
-#           persist-credentials: false
-#       - uses: actions/checkout@v4
-#         with:
-#           repository: AryanK1511/homebrew-tap
-#           path: tap
-#           token: ${{ secrets.TOKONOMI_TAP_TOKEN }}
-#       - uses: actions/setup-python@v5
-#         with:
-#           python-version: '3.12'
-#       - run: cargo build --locked -p tokonomi-cli --bin tokonomi-dist
-#       - run: python3 scripts/release/publish.py tap
-#         env:
-#           GH_TOKEN: ${{ github.token }}
-#       - if: failure()
-#         run: echo "::error::Stable published. Retry just release-homebrew ${RELEASE_LABEL%%-*}"
+name: Native release
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Create an RC, promote a tested RC, or retry a stable Homebrew update
+        type: choice
+        options: [rc, promote, homebrew]
+        required: true
+      label:
+        description: For promote, enter the exact RC label. For homebrew, enter the stable version. Omit the v prefix.
+        type: string
+      commit:
+        description: For rc, use the full main commit SHA. The just release-rc command supplies it.
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: native-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_ACTION: ${{ inputs.action }}
+  RELEASE_LABEL: ${{ inputs.label }}
+  REQUESTED_COMMIT: ${{ inputs.commit }}
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  plan:
+    if: github.repository == 'AryanK1511/tokonomi' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      label: ${{ steps.plan.outputs.label }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - id: plan
+        run: python3 scripts/release/publish.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  verify:
+    needs: plan
+    if: inputs.action == 'rc'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.59.0'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python3 scripts/release/run.py gates
+
+  native:
+    needs: plan
+    if: inputs.action == 'rc'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: macos-arm64 }
+          - { runner: macos-15-intel, platform: macos-x64 }
+          - { runner: ubuntu-24.04, platform: linux-x64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { runner: windows-2025, platform: windows-x64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.59.0'
+      - run: python scripts/release/run.py native ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.platform }}
+          path: native/*.bin
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, verify, native]
+    environment: release
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      (inputs.action == 'promote' || (inputs.action == 'rc' &&
+      needs.verify.result == 'success' && needs.native.result == 'success'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_LABEL: ${{ needs.plan.outputs.label }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.action == 'rc'
+        with:
+          pattern: native-*
+          path: native
+          merge-multiple: true
+      - if: inputs.action == 'promote'
+        run: python3 scripts/release/publish.py fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo build --locked -p tokonomi-cli --bin tokonomi-dist
+      - run: python3 scripts/release/publish.py prepare
+        env:
+          TOKONOMI_SIGNING_KEY: ${{ secrets.TOKONOMI_SIGNING_KEY }}
+      - run: python3 scripts/release/publish.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  homebrew:
+    needs: [plan, publish]
+    environment: homebrew
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      (inputs.action == 'homebrew' || (inputs.action == 'promote' && needs.publish.result == 'success'))
+    runs-on: macos-15
+    env:
+      RELEASE_LABEL: ${{ needs.plan.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AryanK1511/homebrew-tap
+          ref: main
+          path: tap
+          token: ${{ secrets.TOKONOMI_TAP_TOKEN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: cargo build --locked -p tokonomi-cli --bin tokonomi-dist
+      - run: python3 scripts/release/publish.py tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: failure()
+        run: echo "::error::Stable published. Retry just release-homebrew ${RELEASE_LABEL%%-*}"
