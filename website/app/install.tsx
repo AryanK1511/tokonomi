@@ -5,20 +5,18 @@ import { Check, Copy } from "lucide-react";
 import { trackInstallCopy } from "./analytics";
 import { repo } from "./brand";
 
-// Pin a stable version only after the Homebrew job publishes its formula.
-const version = "0.1.0-rc.2";
+// Update the release link and pinned installers after the matching formula ships.
+const version = "0.1.0-rc.4";
 const candidate = version.includes("-rc.");
 const base = `${repo.replace("github.com", "raw.githubusercontent.com")}/v${version}`;
 const shell = `curl -fsSL ${base}/install.sh | sh -s -- --version ${version}`;
 const commands = {
-  macOS: candidate ? shell : "brew install aryank1511/tap/tokonomi",
+  macOS: `brew install aryank1511/tap/${candidate ? "tokonomi-rc" : "tokonomi"}`,
   Linux: shell,
   Windows: `& ([scriptblock]::Create((irm ${base}/install.ps1))) -Version ${version}`,
 };
 const requirements = {
-  macOS: candidate
-    ? "Apple Silicon or Intel · Requires curl, Python 3 and OpenSSL"
-    : "Apple Silicon or Intel · Requires Homebrew",
+  macOS: "Apple Silicon or Intel · Requires Homebrew",
   Linux: "x64 or ARM64 · Requires curl, Python 3 and OpenSSL",
   Windows: "Windows x64 · Run in PowerShell",
 };
