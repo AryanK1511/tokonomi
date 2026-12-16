@@ -12,7 +12,9 @@ use tokonomi_hub::{AuditWriter, HubState, SystemClock, TraceDeletion};
 
 use crate::cli::{CliError, next_value};
 use crate::config::{configured_db_path, default_config_path, home_dir, resolve_hub_db_path};
-use crate::pricing_cache::{CurlCatalogFetcher, PricingRefresh, default_pricing_cache_dir};
+use crate::pricing_cache::{
+    CatalogFetcher, CurlCatalogFetcher, FetchOutcome, PricingRefresh, default_pricing_cache_dir,
+};
 
 pub type LocalCollectorFn = Box<dyn FnOnce(ShutdownSignal) -> Result<(), CliError> + Send>;
 
@@ -115,16 +117,39 @@ fn load_config(state: HubState, config: &Path) -> Result<HubState, CliError> {
         .map_err(|e| CliError::Args(format!("invalid config {}: {e}", config.display())))
 }
 
+struct HubCatalogFetcher {
+    shutdown: ShutdownSignal,
+}
+
+impl CatalogFetcher for HubCatalogFetcher {
+    fn fetch(&self, url: &str, etag: Option<&str>, timeout: Duration) -> FetchOutcome {
+        let result = CurlCatalogFetcher.fetch(url, etag, timeout);
+        // A download can finish after SIGTERM. Skip parsing and caching it during shutdown.
+        if self.shutdown.is_triggered() {
+            FetchOutcome::Failed("Hub shutting down".into())
+        } else {
+            result
+        }
+    }
+}
+
 fn serve_with_pricing(hub: HubState, collector: Option<LocalCollectorFn>) -> Result<(), CliError> {
     let mut pricing = PricingRefresh::load(&default_pricing_cache_dir());
     hub.set_price_catalog(pricing.catalog());
     let state = hub.clone();
+    let signal = ShutdownSignal::new();
+    let fetcher = HubCatalogFetcher {
+        shutdown: signal.clone(),
+    };
     let (stop, shutdown) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            loop {
+            while !fetcher.shutdown.is_triggered() {
                 let started = Timestamp::now();
-                let delay = pricing.refresh_due(started, &CurlCatalogFetcher);
+                let delay = pricing.refresh_due(started, &fetcher);
+                if fetcher.shutdown.is_triggered() {
+                    return;
+                }
                 state.set_price_catalog(pricing.catalog());
                 loop {
                     let elapsed = Duration::try_from(Timestamp::now() - started).unwrap_or(delay);
@@ -144,7 +169,7 @@ fn serve_with_pricing(hub: HubState, collector: Option<LocalCollectorFn>) -> Res
         let result = serve_hub_with_collector(
             hub,
             collector,
-            ShutdownSignal::new(),
+            signal,
             Arc::new(Mutex::new(std::io::stderr())),
         );
         drop(stop);

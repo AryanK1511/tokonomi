@@ -226,7 +226,9 @@ fn owner(exe: &Path, home: &Path) -> Owner {
         .unwrap_or_default();
     if platform()
         .and_then(|p| super::installer_bin(p, home, &local))
-        .is_ok_and(|dest| dest == exe)
+        .is_ok_and(|dest| {
+            dest == exe || (!dest.is_symlink() && dest.canonicalize().is_ok_and(|p| p == exe))
+        })
         && exe.with_file_name(".tokonomi-installed").is_file()
     {
         return Owner::Installer;
@@ -283,6 +285,9 @@ fn remove_package(exe: &Path) -> Result<(), String> {
 
 pub(crate) fn maintenance(command: &str, args: &[String]) -> Result<String, String> {
     let exe = env::current_exe().map_err(err)?;
+    // macOS can return Homebrew's PATH symlink instead of the executable in the Cellar.
+    #[cfg(target_os = "macos")]
+    let exe = exe.canonicalize().unwrap_or(exe);
     if command == "--version" && args.is_empty() {
         let label = current_meta(&exe)
             .map(|(m, _)| m.label)

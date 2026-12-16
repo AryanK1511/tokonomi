@@ -14,7 +14,9 @@ Install [Rust via rustup](https://rustup.rs/), Node.js 22 or newer, pnpm 12.28.0
 just dev
 ```
 
-This installs web dependencies, builds the UI and runs `tokonomi hub serve`. Open [http://127.0.0.1:7742](http://127.0.0.1:7742). The Hub watches for new activity on this computer. It needs no separate Agent here. Press Ctrl+C to stop it.
+This installs web dependencies, builds the UI and runs `tokonomi hub serve`. Open [http://127.0.0.1:7742](http://127.0.0.1:7742). On first launch, enter the Setup Code printed in the Hub terminal and create the Hub Owner account. The code expires after 15 minutes. For a replacement or a service installation, run `tokonomi hub setup-code` in a terminal on the Hub host. From a source checkout, use `just hub setup-code`.
+
+The Hub watches for new activity on this computer. It needs no separate Agent here. Press Ctrl+C to stop it. If you forget your password, run `tokonomi hub reset-password` on the Hub host. This signs out all browsers.
 
 ### Investigate a spike
 
@@ -45,7 +47,7 @@ Tokonomi creates [`~/.config/tokonomi/config.json`](spec/config.md) on first use
 
 ### Add a remote machine
 
-1. The dashboard has no built-in login. Keep it on a trusted private network or behind an authenticated reverse proxy. For remote access, set **Settings → General → Hub URL** to a reachable HTTPS origin, restart the Hub and direct that origin to `127.0.0.1:7742` on the Hub host. The Hub listens on loopback for HTTPS deployments. Allow Agent requests to reach `/api/v1/agent/` with their authentication headers intact.
+1. Sign in as the Hub Owner. For remote access, set **Settings → General → Hub URL** to a reachable HTTPS origin, restart the Hub and direct that origin to `127.0.0.1:7742` on the Hub host. The Hub listens on loopback for HTTPS deployments. Allow Agent requests to reach `/api/v1/agent/` with their authentication headers intact.
 2. On the remote machine, build the CLI from this checkout with `cargo build -p tokonomi-cli --no-default-features`. Add `target/debug` to your PATH or use `./target/debug/tokonomi` in place of `tokonomi`.
 3. Choose **Machines → Add machine** on the Hub. Check the destination and run the displayed `tokonomi agent enroll` command on the remote machine. Keep it private. The one-time token expires in 15 minutes.
 4. Run `tokonomi agent run --once`, check `tokonomi agent status` and confirm the machine appears in **Machines**. Use `tokonomi agent run` to keep watching. You can revoke or re-enroll the machine from the same page.

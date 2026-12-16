@@ -79,11 +79,23 @@ impl Managed {
         } else {
             command("systemctl", &["--user", verb, &self.id])?.0
         };
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("{verb} {} failed", self.id))
+        if !ok {
+            return Err(format!("{verb} {} failed", self.id));
         }
+        // bootout can return while launchd still owns the job and its process.
+        if self.launch && verb == "stop" {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while command("launchctl", &["print", &self.id])?.0 {
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "timed out waiting for launchd to remove {}",
+                        self.id
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Ok(())
     }
 
     fn check(&mut self, http: bool, seconds: u32) -> Result<(), String> {
@@ -184,8 +196,10 @@ pub(super) fn discover(home: &Path, exe: &Path) -> Result<Vec<Managed>, String> 
                 format!("tokonomi-{name}.service"),
             )
         };
-        if args.first().is_some_and(|p| Path::new(p) == exe)
-            && args.get(1).is_some_and(|s| s == name)
+        if args.first().is_some_and(|p| {
+            let path = Path::new(p);
+            path == exe || (path.is_absolute() && path.canonicalize().is_ok_and(|p| p == exe))
+        }) && args.get(1).is_some_and(|s| s == name)
         {
             found.push(Managed {
                 name,
