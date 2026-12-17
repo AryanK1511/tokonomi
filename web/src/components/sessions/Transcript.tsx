@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/Loading";
 import { ChevronDown, ChevronUp, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -70,9 +71,7 @@ export function Transcript({
           Couldn’t load this transcript. <Button onClick={() => void refetch()}>Retry</Button>
         </div>
       ) : !data ? (
-        <p role="status" className="py-3 text-sm text-[var(--text-secondary)]">
-          Loading transcript…
-        </p>
+        <LoadingRows label="Loading transcript" kind="transcript" count={3} />
       ) : (
         <>
           {data.skipped_chunks > 0 && (
@@ -147,12 +146,12 @@ export function Transcript({
           </Button>
           <Button
             variant="danger"
-            disabled={remove.isPending}
+            busy={remove.isPending}
             onClick={() =>
               remove.mutate({ machine_id: s.machine_id, session_id: s.session_id, tool: s.tool })
             }
           >
-            {remove.isPending ? "Deleting…" : "Delete transcript"}
+            {remove.isPending ? "Deleting" : "Delete transcript"}
           </Button>
         </div>
       </Modal>
