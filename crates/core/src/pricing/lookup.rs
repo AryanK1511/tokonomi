@@ -382,4 +382,40 @@ mod tests {
             Some("@neon_desktop/gpt-6.2-sol")
         );
     }
+
+    // Covers: R-PR-7 R-PR-8 R-MAN-4
+    #[test]
+    fn preserve_exact_rates_and_reject_unrelated_suffixes() {
+        let mut catalog = PriceCatalog::default();
+        let publisher = RateCard::default();
+        let mut custom = publisher;
+        custom.base.input_micro_per_mtok = 99;
+        catalog
+            .models
+            .insert("@deepseek/deepseek-flash".into(), publisher);
+        catalog.models.insert("@zai/glm-5.3".into(), publisher);
+        catalog.models.insert("glm-5p3".into(), custom);
+        let prices = ConfiguredPrices {
+            catalog,
+            aliases: BTreeMap::from([("alias".into(), "glm-5p3".into())]),
+            overrides: BTreeSet::from(["glm-5p3".into()]),
+            history: Arc::default(),
+        };
+        assert_eq!(prices.rate("alias"), Some(&custom));
+        assert_eq!(prices.rate("glm-5.3"), Some(&publisher));
+        assert_eq!(prices.observations("alias", None)[0].source, "override");
+        for model in [
+            "deepseek-v4p1-flash-abc1",
+            "deepseek-v4p1-flash-101",
+            "deepseek-v4p1-flash-10171",
+            "glm-5p3-preview",
+        ] {
+            assert_eq!(prices.rate(model), None);
+        }
+        let mut catalog = prices.catalog;
+        catalog
+            .models
+            .insert("@deepseek/deepseek-v4.1-flash-1017".into(), custom);
+        assert_eq!(catalog.rate("deepseek-v4p1-flash-1017"), Some(&custom));
+    }
 }
