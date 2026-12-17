@@ -5,13 +5,18 @@ struct Tool: Codable, Identifiable {
     let id: String
     let name: String
     let cost: Double
-    let icon: Data?
 }
 
 struct Usage: Codable {
     let date: Date
     let tools: [Tool]
     let partial: Bool
+    var warning: String?
+
+    var notice: String? {
+        if date != .distantPast && date.timeIntervalSinceNow < -3600 { return "Update overdue" }
+        return warning
+    }
 
     static let empty = Usage(date: .distantPast, tools: [], partial: false)
 }
@@ -27,8 +32,7 @@ struct Provider: TimelineProvider {
         let sample = [("claude_code", "Claude Code", 84.25), ("codex", "Codex", 54.30),
                       ("antigravity", "Antigravity", 16.45)]
         let usage = Usage(date: .now, tools: sample.map { id, name, cost in
-            let image = Bundle.main.url(forResource: id, withExtension: "png")
-            return Tool(id: id, name: name, cost: cost, icon: image.flatMap { try? Data(contentsOf: $0) })
+            Tool(id: id, name: name, cost: cost)
         }, partial: false)
         return SizedUsage(usage: usage, displaySize: context.displaySize)
     }
@@ -74,7 +78,9 @@ private struct ToolLogo: View {
 
     var body: some View {
         Group {
-            if let bytes = tool.icon, let image = NSImage(data: bytes) {
+            if tool.id.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil,
+               let url = Bundle.main.url(forResource: tool.id, withExtension: "png"),
+               let image = NSImage(contentsOf: url) {
                 let logo = Image(nsImage: image).resizable()
                 if #available(macOS 15, *) {
                     logo.widgetAccentedRenderingMode(.desaturated).scaledToFit()
@@ -145,7 +151,7 @@ struct Spending: View {
         guard entry.tools.count > 3 else { return entry.tools }
         let rest = entry.tools.dropFirst(2).reduce(0) { $0 + $1.cost }
         return Array(entry.tools.prefix(2)) + [Tool(id: "other", name: String(localized: "Other"),
-                                                     cost: rest, icon: nil)]
+                                                     cost: rest)]
     }
 
     var body: some View {
@@ -156,7 +162,7 @@ struct Spending: View {
                     Text("Usage unavailable").font(.headline)
                     Text("Open the dashboard to check usage.").font(.caption)
                 } else {
-                    Text("No usage in the last 30 days").font(.headline)
+                    Text(entry.notice ?? "No usage in the last 30 days").font(.headline)
                 }
             }.multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let contentSize {
@@ -175,7 +181,7 @@ struct Spending: View {
         return Group {
             if family == .systemSmall {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(entry.partial ? "30 days · Partial estimate" : "30 days · API estimate")
+                    Text(entry.notice ?? (entry.partial ? "30 days · Partial estimate" : "30 days · API estimate"))
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                     Amount(value: total, size: 25).widgetAccentable()
@@ -202,7 +208,7 @@ struct Spending: View {
                     ZStack {
                         AllocationRing(tools: tools, total: total, diameter: diameter)
                         VStack(spacing: 2) {
-                            Text("Last 30 days").lineLimit(1)
+                            Text(entry.notice ?? "Last 30 days").lineLimit(1).minimumScaleFactor(0.75)
                             Amount(value: total, size: diameter * 0.175).widgetAccentable()
                             Text(entry.partial ? "Partial estimate" : "API estimate")
                                 .lineLimit(1).minimumScaleFactor(0.85)

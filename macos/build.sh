@@ -38,7 +38,7 @@ swiftc -target "$target" Shared.swift Widget.swift Host.swift -o "$app/Contents/
 bash icon.sh "$app/Contents/Resources/Tokonomi.icns"
 cp refresh.py ../website/public/tools/*.png "$app/Contents/Resources/"
 mkdir -p "$ext/Contents/Resources"
-cp ../website/public/tools/{claude_code,codex,antigravity}.png "$ext/Contents/Resources/"
+cp ../website/public/tools/*.png "$ext/Contents/Resources/"
 for bundle in "$ext" "$app"; do
   name=Tokonomi
   id=sh.tokonomi.desktop
@@ -59,7 +59,7 @@ for bundle in "$ext" "$app"; do
 <key>CFBundleExecutable</key><string>$name</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>$type</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleVersion</key><string>12</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 $extra

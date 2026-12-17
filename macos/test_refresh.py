@@ -16,3 +16,60 @@ class WindowTests(unittest.TestCase):
         start, end = map(datetime.fromisoformat, report_args(now)[-3::2])
         self.assertEqual(end - start + timedelta(microseconds=1), timedelta(days=30))
         self.assertEqual(end, now)
+
+
+class RefreshTests(unittest.TestCase):
+    def test_idle_store_wal_and_expiry(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from refresh import needs_report
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = root / "custom.sqlite"
+            db.touch()
+            config = {"db_path": str(db)}
+            now = datetime.now(timezone.utc)
+            old = {"date": db.stat().st_mtime + 1}
+            now += timedelta(seconds=5)
+            self.assertFalse(needs_report(root, config, old, now))
+            self.assertTrue(needs_report(root, config, old, now + timedelta(minutes=30)))
+            wal = root / "custom.sqlite-wal"
+            wal.touch()
+            import os
+            os.utime(wal, (now.timestamp(), now.timestamp()))
+            self.assertTrue(needs_report(root, config, old, now))
+
+    def test_keep_last_good_data_and_skip_redundant_reload(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from refresh import refresh
+        sample = json.dumps({"breakdowns": [{"key": "codex", "cost_nanodollars": 42}],
+                             "unpriced_events": 0})
+        with tempfile.TemporaryDirectory() as tmp, patch("refresh.Path.home", return_value=Path(tmp)), \
+                patch("refresh.collector_warning", return_value=None), \
+                patch("refresh.subprocess.check_output", return_value=sample) as cli, \
+                patch("refresh.subprocess.run") as reload:
+            refresh("tokonomi")
+            target = Path(tmp) / ".local/share/tokonomi-widget/usage.json"
+            before = target.read_bytes()
+            self.assertNotIn(b"icon", before)
+            refresh("tokonomi", scheduled=True)
+            reload.assert_called_once()
+            cli.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                refresh("tokonomi")
+            self.assertEqual(before, target.read_bytes())
+
+    def test_collector_stopped_even_when_report_succeeds(self):
+        from unittest.mock import patch
+        from refresh import collector_warning
+        with patch("refresh.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "-\t1\tsh.tokonomi.hub\n"
+            self.assertEqual(collector_warning({}), "Collector stopped")
+            run.return_value.stdout = "123\t0\tsh.tokonomi.hub\n"
+            self.assertIsNone(collector_warning({}))
+            self.assertEqual(collector_warning({"hub": {"local_collection": False}}),
+                             "Check collection")

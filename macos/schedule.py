@@ -16,7 +16,7 @@ if not cli:
     sys.exit("Install tokonomi first")
 command = [sys.executable, str(helper), cli]
 subprocess.run(command, check=True)
-job = dict(Label=label, ProgramArguments=command, StartInterval=1800, RunAtLoad=True, Umask=63)
+job = dict(Label=label, ProgramArguments=command + ["--scheduled"], StartInterval=300, RunAtLoad=True, Umask=63)
 domain = f"gui/{os.getuid()}"
 service = f"{domain}/{label}"
 loaded = subprocess.run(["launchctl", "print", service], capture_output=True).returncode == 0

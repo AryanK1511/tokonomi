@@ -19,7 +19,7 @@ You need macOS 14 or later, Python 3, the Tokonomi CLI and Apple’s Command Lin
    bash macos/build.sh --install
    ```
 
-   This installs `~/Applications/Tokonomi.app`, refreshes usage, schedules updates every 30 minutes and opens the app. An update saves the previous app in `~/.local/share/tokonomi-widget/previous.zip`. Your CLI installation and usage history stay in place.
+   This installs `~/Applications/Tokonomi.app`, refreshes usage, checks for changes every five minutes and opens the app. An update saves the previous app in `~/.local/share/tokonomi-widget/previous.zip`. Your CLI installation and usage history stay in place.
 
 3. **Add the widget.** Right-click the desktop, choose **Edit Widgets**, search for **Tokonomi** and drag either size onto the desktop. To add it to Notification Centre, click the clock in the menu bar and choose **Edit Widgets** there.
 
@@ -31,7 +31,11 @@ To check the desktop widget, focus a window beside it, then click the wallpaper.
 
 The estimate includes priced activity over the previous 720 hours through the refresh time, matching the dashboard’s rolling 30-day window. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
 
-The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. The snapshot contains tool names, IDs, logos, totals, a timestamp and the partial flag. It contains no transcripts or Hub credentials.
+The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. The snapshot contains tool names, IDs, totals, a timestamp, collection warnings and the partial flag. It contains no transcripts or Hub credentials.
+
+Both targets bundle the tool logos. The scheduled helper checks the database and write-ahead log for changes every five minutes. It skips unchanged snapshots and runs a report at least every 30 minutes while the Mac is awake so old events can expire.
+
+**Collector stopped** means the local collection job is loaded but has no running process. **Check collection** means the helper could not find a managed collector or the CLI reported unresolved repairs. A manually started collector can also trigger this warning. **Update overdue** means the last snapshot is more than an hour old. See Machines in the dashboard for individual scan errors.
 
 ## Troubleshooting
 

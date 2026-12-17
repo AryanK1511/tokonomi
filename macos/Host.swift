@@ -5,7 +5,7 @@ import WidgetKit
 struct Host {
     @MainActor static func main() {
         if CommandLine.arguments.dropFirst().first == "--refresh" {
-            WidgetCenter.shared.reloadAllTimelines()
+            WidgetCenter.shared.reloadTimelines(ofKind: "TokonomiUsage")
         } else {
             TokonomiApp.main()
         }
