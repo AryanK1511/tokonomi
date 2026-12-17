@@ -24,3 +24,11 @@
   - Non-obvious domain terms are defined in `GLOSSARY.md`; use them in code, tests and specs. Do not add ordinary words.
   - Push back on proposed features that don't help developers understand their AI activity or that turn Tokonomi into another place to perform that activity.
   - Run tests with a temporary `HOME`; CLI tests otherwise read the real `~/.config/tokonomi/config.json`.
+
+## Code Review Rules
+
+Report regressions introduced by the PR. Give a concrete scenario and its impact, and cite the relevant requirement ID when applicable. Leave formatting and linting to CI.
+
+- Check rescans, retries and copies across Machines. Flag double-counted tokens or charges, lost Session history, or credit assigned to the wrong Machine.
+- Check Capture Policy and Sync Policy separately. Flag excluded Traces captured locally, queued Traces sent after sync is disabled, or credentials and conversation content exposed in logs.
+- Flag changes that weaken a test while its requirement still applies. Describe the broken behavior that would now pass.
