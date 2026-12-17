@@ -27,8 +27,20 @@
 
 ## Code Review Rules
 
-Report regressions introduced by the PR. Give a concrete scenario and its impact, and cite the relevant requirement ID when applicable. Leave formatting and linting to CI.
+Report only actionable issues introduced by the PR. Explain the impact, cite the relevant requirement ID or ADR when applicable, and group repeated instances into one finding. Leave formatting and linting to CI.
+
+### Specs and tests
+
+- Compare changed behavior with the relevant `spec/` files. Treat contradictions, obsolete requirements and undocumented new behavior as blockers. Explain whether to restore the specified behavior or update the spec through `define-spec`. Refactors and fixes that restore specified behavior need no spec change.
+- Judge coverage gaps case by case. Name a concrete failure that could escape the tests and assess its impact. Missing coverage alone is not a blocker. Flag weakened assertions that let a regression pass.
+
+### Modularity and simplicity
+
+- Check whether an existing module or helper already owns the same logic. When a PR duplicates a rule, point to both implementations and suggest the smallest change that keeps the rule in one place.
+- Flag redundant guards, fallbacks and branches only when you can show which earlier check or invariant makes them unnecessary on every path. Preserve validation at independent trust boundaries.
+- Keep maintainability feedback non-blocking unless it exposes a concrete regression or violates an ADR. Skip file-size comments, speculative abstractions and stylistic rewrites.
+
+### Usage and privacy
 
 - Check rescans, retries and copies across Machines. Flag double-counted tokens or charges, lost Session history, or credit assigned to the wrong Machine.
 - Check Capture Policy and Sync Policy separately. Flag excluded Traces captured locally, queued Traces sent after sync is disabled, or credentials and conversation content exposed in logs.
-- Flag changes that weaken a test while its requirement still applies. Describe the broken behavior that would now pass.
