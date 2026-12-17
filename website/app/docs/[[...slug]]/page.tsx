@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { DocsPage, DocsBody, DocsDescription, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import components from "fumadocs-ui/mdx";
 import { source } from "@/source";
+import { pageMetadata } from "@/lib/metadata";
 import { GuideLinks, IntegrationMark } from "@/components/guides";
 import { Install } from "@/components/install";
 
@@ -14,16 +15,16 @@ export function generateStaticParams() {
 async function getDoc({ params }: Props) {
   const page = source.getPage((await params).slug);
   if (!page) notFound();
-  return page.data;
+  return page;
 }
 
 export async function generateMetadata(props: Props) {
-  const { title, description } = await getDoc(props);
-  return { title, description };
+  const { url, data } = await getDoc(props);
+  return pageMetadata(url, `${data.title} · Tokonomi`, data.description);
 }
 
 export default async function Page(props: Props) {
-  const { title, description, toc, body: Content } = await getDoc(props);
+  const { title, description, toc, body: Content } = (await getDoc(props)).data;
   return (
     <DocsPage toc={toc} tableOfContent={{ single: true }} footer={{ className: "guide-footer" }}>
       <header className="article-intro">

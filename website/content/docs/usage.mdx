@@ -15,6 +15,10 @@ Click a bar to see the sessions behind it. With a keyboard, press Tab to reach t
 
 Open a row for the session timeline. If a trace is available, review the conversation and tool output around the spike. Use Back to return to the same interval.
 
+### How do I tell whether Claude Code or Codex caused a spike?
+
+Select the interval with both tools included. Suppose the chart shows 1.2 million tokens and the top two sessions used 742,000 in Claude Code and 273,000 in Codex. The Claude Code session alone accounts for about 62% of the spike. Open it first. To compare all sessions from each tool, keep the same interval and filter by one tool at a time.
+
 To compare the whole range, open **Analytics** and group by model, provider or day. Expand a row to see its sessions. **Projects** groups the same activity by project and keeps your filters.
 
 ## Understand the numbers
