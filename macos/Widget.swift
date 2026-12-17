@@ -43,7 +43,7 @@ struct Provider: TimelineProvider {
 }
 
 struct Spending: View {
-    @Environment(\.widgetFamily) var family
+    let family: WidgetFamily
     let entry: Usage
     let palette: [Color] = [.orange, .teal, .blue, .purple, .pink, .yellow]
     var body: some View {
@@ -84,7 +84,16 @@ struct Spending: View {
                 }
                 Text(entry.date, style: .relative).font(.caption2).foregroundStyle(.secondary)
             }
-        }.containerBackground(.background, for: .widget)
+        }
+    }
+}
+
+#if WIDGET
+struct WidgetContent: View {
+    @Environment(\.widgetFamily) var family
+    let entry: Usage
+    var body: some View {
+        Spending(family: family, entry: entry).containerBackground(.background, for: .widget)
     }
 }
 
@@ -92,10 +101,11 @@ struct Spending: View {
 struct TokonomiWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "TokonomiUsage", provider: Provider()) { entry in
-            Spending(entry: entry)
+            WidgetContent(entry: entry)
         }
         .configurationDisplayName("Tokonomi")
         .description("Estimated API value by tool over the last 30 days.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
+#endif

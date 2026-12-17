@@ -7,7 +7,7 @@ Build locally on macOS 14 or newer with Swift command line tools, Python 3 and T
     python3 "$app/Contents/Resources/refresh.py" "$(command -v tokonomi)"
     open "$app"
 
-Choose Edit Widgets on the desktop and search for Tokonomi. The small size lists the three highest tool estimates. Medium also shows every tool in a ring. The total includes all tools and excludes unpriced usage. The date range starts 29 calendar days before today and includes today. CLI reporting boundaries can differ from a rolling Hub window.
+Open Tokonomi for a compact window with a dashboard link. Widget gallery discovery is still under investigation. The small size lists the three highest tool estimates. Medium also shows every tool in a ring. The total includes all tools and excludes unpriced usage. The date range starts 29 calendar days before today and includes today. CLI reporting boundaries can differ from a rolling Hub window.
 
 Run the refresh command again to update the snapshot, or schedule it with launchd. The helper runs the local CLI without scanning and shares only aggregate values, names, logos, a timestamp and a partial flag. No dashboard credentials are needed. The CLI can refresh its normal price cache.
 
