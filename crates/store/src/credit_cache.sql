@@ -1,14 +1,45 @@
--- Keep only duplicate identities. Receipt order, tokens and ownership are
--- always read from the live rows, including copies outside the report range.
-CREATE TEMP TABLE IF NOT EXISTS credit_keys(tool TEXT, response_hash TEXT);
-CREATE TEMP TABLE IF NOT EXISTS credit_version(version INTEGER);
+-- Created and seeded once under the store's immediate transaction. Only
+-- identities are materialized. Ownership still depends on live receipts.
+CREATE TABLE credit_keys (
+    tool TEXT NOT NULL,
+    response_hash TEXT NOT NULL,
+    PRIMARY KEY (tool, response_hash)
+) WITHOUT ROWID;
 
--- data_version covers commits from other connections. Writes on this
--- connection need explicit invalidation, but browser activity does not.
--- REPLACE can remove a hashed row even if the new row has no hash.
-CREATE TEMP TRIGGER IF NOT EXISTS credit_insert AFTER INSERT ON main.usage_events
-BEGIN DELETE FROM credit_version; END;
-CREATE TEMP TRIGGER IF NOT EXISTS credit_delete AFTER DELETE ON main.usage_events
-BEGIN DELETE FROM credit_version; END;
-CREATE TEMP TRIGGER IF NOT EXISTS credit_update AFTER UPDATE OF tool,response_hash ON main.usage_events
-BEGIN DELETE FROM credit_version; END;
+INSERT INTO credit_keys
+SELECT tool, response_hash FROM usage_events WHERE response_hash IS NOT NULL
+GROUP BY tool, response_hash HAVING count(*) > 1;
+
+CREATE TRIGGER credit_insert AFTER INSERT ON usage_events
+WHEN NEW.response_hash IS NOT NULL AND EXISTS (
+    SELECT 1 FROM usage_events WHERE tool = NEW.tool AND response_hash = NEW.response_hash
+    LIMIT 1 OFFSET 1
+)
+BEGIN
+    INSERT OR IGNORE INTO credit_keys VALUES (NEW.tool, NEW.response_hash);
+END;
+
+CREATE TRIGGER credit_delete AFTER DELETE ON usage_events
+WHEN OLD.response_hash IS NOT NULL
+BEGIN
+    DELETE FROM credit_keys WHERE tool = OLD.tool AND response_hash = OLD.response_hash
+    AND NOT EXISTS (
+        SELECT 1 FROM usage_events WHERE tool = OLD.tool AND response_hash = OLD.response_hash
+        LIMIT 1 OFFSET 1
+    );
+END;
+
+CREATE TRIGGER credit_update AFTER UPDATE OF tool, response_hash ON usage_events
+WHEN OLD.tool IS NOT NEW.tool OR OLD.response_hash IS NOT NEW.response_hash
+BEGIN
+    DELETE FROM credit_keys WHERE tool = OLD.tool AND response_hash = OLD.response_hash
+    AND NOT EXISTS (
+        SELECT 1 FROM usage_events WHERE tool = OLD.tool AND response_hash = OLD.response_hash
+        LIMIT 1 OFFSET 1
+    );
+    INSERT OR IGNORE INTO credit_keys
+    SELECT NEW.tool, NEW.response_hash WHERE EXISTS (
+        SELECT 1 FROM usage_events WHERE tool = NEW.tool AND response_hash = NEW.response_hash
+        LIMIT 1 OFFSET 1
+    );
+END;

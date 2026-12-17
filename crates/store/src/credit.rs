@@ -3,9 +3,7 @@ use crate::{
     StoreError, TokonomiStore,
     events::{EventRow, row_to_event},
 };
-use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
-use diesel::sql_types::Bool;
 use std::collections::HashMap;
 use tokonomi_core::model::{UsageEvent, merge_events};
 
@@ -35,39 +33,15 @@ impl Credits {
     }
 }
 
-#[derive(QueryableByName)]
-struct CacheState {
-    #[diesel(sql_type = Bool)]
-    valid: bool,
-}
-
 fn duplicate_rows(conn: &mut SqliteConnection) -> Result<Vec<EventRow>, StoreError> {
-    // Pin the key lookup and the matching rows to the same SQLite snapshot.
-    conn.transaction(|db| {
-        db.batch_execute(include_str!("credit_cache.sql"))?;
-        let state = diesel::sql_query(
-            "SELECT EXISTS(SELECT 1 FROM temp.credit_version
-             WHERE version = (SELECT data_version FROM pragma_data_version())) AS valid",
-        )
-        .get_result::<CacheState>(db)?;
-        if !state.valid {
-            db.batch_execute(
-                "DELETE FROM temp.credit_version;
-                 INSERT INTO temp.credit_version SELECT data_version FROM pragma_data_version();
-                 DELETE FROM temp.credit_keys;
-                 INSERT INTO temp.credit_keys
-                 SELECT tool,response_hash FROM usage_events WHERE response_hash IS NOT NULL
-                 GROUP BY tool,response_hash HAVING count(*)>1;",
-            )?;
-        }
-        Ok(diesel::sql_query(
-            "SELECT e.* FROM temp.credit_keys d
-             JOIN usage_events e ON e.tool=d.tool AND e.response_hash=d.response_hash
-             LEFT JOIN usage_receipts r ON r.machine=e.machine_id AND r.event=e.event_id
-             ORDER BY coalesce(r.original,0) DESC,r.receipt,e.machine_id,e.session_id,e.event_id",
-        )
-        .load::<EventRow>(db)?)
-    })
+    // Drive the indexed probes from the sparse duplicate set, even before ANALYZE.
+    Ok(diesel::sql_query(
+        "SELECT e.* FROM credit_keys d
+         CROSS JOIN usage_events e ON e.tool=d.tool AND e.response_hash=d.response_hash
+         LEFT JOIN usage_receipts r ON r.machine=e.machine_id AND r.event=e.event_id
+         ORDER BY coalesce(r.original,0) DESC,r.receipt,e.machine_id,e.session_id,e.event_id",
+    )
+    .load::<EventRow>(conn)?)
 }
 
 impl TokonomiStore {
@@ -108,6 +82,7 @@ impl TokonomiStore {
 mod tests {
     use super::*;
     use crate::hub::HubStore;
+    use diesel::connection::SimpleConnection;
     use jiff::Timestamp;
     use tokonomi_core::model::{TokenCounts, Tool};
 
@@ -178,6 +153,16 @@ mod tests {
         run("DELETE FROM usage_events WHERE machine_id='remote'")?;
         assert!(hub.credits(false)?.copies.is_empty());
         hub.ingest_events("remote", &[copy])?;
+        run("BEGIN; DELETE FROM usage_events; ROLLBACK;")?;
+        assert_eq!(hub.credits(false)?.copies.len(), 1);
+        // Simulate upgrading an existing store.
+        run("DROP TRIGGER credit_insert; DROP TRIGGER credit_update;
+             DROP TRIGGER credit_delete; DROP TABLE credit_keys;")?;
+        let reopened = HubStore::open(&path)?;
+        assert_eq!(reopened.credits(false)?.copies.len(), 1);
+        run("UPDATE usage_events SET response_hash=NULL WHERE machine_id='remote'")?;
+        assert!(reopened.credits(false)?.copies.is_empty());
+        run("UPDATE usage_events SET response_hash='shared' WHERE machine_id='remote'")?;
         assert_eq!(hub.credits(false)?.copies.len(), 1);
         Ok(())
     }

@@ -138,6 +138,14 @@ fn migrate(
             .map_err(|e| StoreError::Migration(e.to_string()))?;
         conn.batch_execute(include_str!("calculations.sql"))?;
         conn.batch_execute(include_str!("identity.sql"))?;
+        if text_column(
+            conn,
+            "SELECT name AS value FROM sqlite_master WHERE type='table' AND name='credit_keys'",
+        )?
+        .is_empty()
+        {
+            conn.batch_execute(include_str!("credit_cache.sql"))?;
+        }
         ensure_local_machine(conn)
     })
 }
@@ -152,7 +160,8 @@ pub fn peek_local_machine_id(path: &Path) -> Result<Option<String>, StoreError> 
 impl TokonomiStore {
     fn init(mut conn: SqliteConnection) -> Result<Self, StoreError> {
         conn.batch_execute(BUSY_TIMEOUT)?;
-        conn.batch_execute("PRAGMA foreign_keys = ON;")?;
+        // SQLite only fires delete triggers for REPLACE with recursive triggers enabled.
+        conn.batch_execute("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;")?;
         let local_machine_id = migrate(&mut conn, MIGRATIONS)?;
         // WAL persists across connection lifetimes. Never set it on a refused database.
         conn.batch_execute("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
