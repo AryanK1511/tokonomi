@@ -47,8 +47,8 @@ export function startAnalytics() {
   });
 }
 
-export function trackInstallCopy(platform: string, version: string) {
-  analytics?.capture("install_command_copied", { platform, version });
+export function trackInstallCopy(platform: string) {
+  analytics?.capture("install_command_copied", { platform, channel: "stable" });
 }
 
 export function trackDemoSession(tool: string) {

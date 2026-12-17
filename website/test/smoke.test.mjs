@@ -40,14 +40,15 @@ test("the production site serves the homepage, guides and search", async (t) => 
       for (const os of ["macOS", "Linux", "Windows"]) {
         assert.ok(html.includes(`>${os}</button>`), `${path} offers ${os}`);
       }
-      const version = html.match(/\/releases\/tag\/v([\d.]+(?:-rc\.\d+)?)"/)?.[1];
-      assert.ok(version, `${path} links to the release`);
+      assert.ok(content.includes('href="https://github.com/AryanK1511/tokonomi/releases/latest"'));
+      const base = "https://raw.githubusercontent.com/AryanK1511/tokonomi/main";
+      assert.ok(content.includes(`<code>curl -fsSL ${base}/install.sh | sh</code>`));
+      assert.ok(content.includes(`<code>irm ${base}/install.ps1 | iex</code>`));
       const command = html.match(
         /<code>([^<]+)<\/code>\s*<button aria-label="Copy install command"/,
       )?.[1];
       assert.ok(command, `${path} shows the macOS command`);
-      const formula = version.includes("-rc.") ? "tokonomi-rc" : "tokonomi";
-      assert.equal(command, `brew install aryank1511/tap/${formula}`);
+      assert.equal(command, "brew install aryank1511/tap/tokonomi");
       assert.ok(html.includes("Apple Silicon or Intel · Requires Homebrew"));
       if (path === "/docs") assert.ok(html.includes('href="https://brew.sh/"'));
     }
