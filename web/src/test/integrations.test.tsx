@@ -34,6 +34,7 @@ describe("Integrations", () => {
       renderAppAt("/settings?section=integrations");
       const tool = within(await screen.findByRole("article", { name: "Claude Code" }));
       expect(await tool.findByText("Scanning…")).toBeVisible();
+      expect(tool.getByRole("img", { name: "Claude Code logo" })).toBeVisible();
     } finally {
       progress.mockRestore();
     }
