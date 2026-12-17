@@ -43,3 +43,6 @@ done
 codesign --verify --deep --strict "$app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
 pluginkit -a "$ext"
+if [[ "${IDENTITY:--}" == "-" ]]; then
+  echo "Standalone window built. Gallery discovery failed in local ad hoc testing. See macos/README.md."
+fi

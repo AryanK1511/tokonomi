@@ -1,5 +1,7 @@
 # Tokonomi for macOS
 
+**The command-line build opens a standalone window.** On macOS 27.2.1 the ad hoc extension registered with PlugInKit but crashed in ExtensionFoundation during gallery discovery. Searching for Tokonomi in Edit Widgets returned no results. The signed Xcode instructions below are an unverified development path.
+
 ## Local window
 
 Use a macOS 26 or newer SDK and Swift command line tools to build for macOS 14 or newer. Install Python 3 and put Tokonomi on PATH. Run from the repository root.
@@ -13,7 +15,7 @@ Open Tokonomi to see usage and press Command-O for the dashboard. Small and medi
 
 Run the refresh command again to update the snapshot, or schedule it with launchd. The helper runs the local CLI without scanning and shares only aggregate values, names, logos, a timestamp and a partial flag. No dashboard credentials are needed. The CLI can refresh its normal price cache.
 
-The default ad hoc signature is for local development. Both sandboxed targets request read-only access to the single snapshot at ~/.local/share/tokonomi-widget/usage.json via a temporary file entitlement. Move the app aside before rebuilding. The local build can register with PlugInKit even when macOS excludes it from Edit Widgets.
+The default ad hoc signature is for local development. Both sandboxed targets request read-only access to the single snapshot at ~/.local/share/tokonomi-widget/usage.json via a temporary file entitlement. Move the app aside before rebuilding. PlugInKit registration alone does not confirm that WidgetKit can load the extension.
 
 For automatic refresh run `python3 macos/schedule.py` once. To stop it, run
 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/sh.tokonomi.widget.refresh.plist`
@@ -30,3 +32,18 @@ Use full Xcode with an Apple development team and XcodeGen to build with provisi
 4. Right-click the desktop, choose Edit Widgets and search for Tokonomi. Verify both sizes with the same snapshot. If absent, run the Usage target in Xcode to inspect WidgetKit startup. Apple documents [debugging widgets](https://developer.apple.com/documentation/widgetkit/debugging-widgets).
 
 The generated project is disposable. Regenerating it discards local signing choices.
+
+
+### Check a missing widget
+
+Run these checks after launching the signed app.
+
+    app="$HOME/Applications/Tokonomi.app"
+    ext="$app/Contents/PlugIns/Usage.appex"
+    codesign --verify --deep --strict "$app"
+    for bundle in "$app" "$ext"; do
+        codesign -dv --verbose=2 "$bundle" 2>&1 | grep -E 'Identifier=|Signature=|Authority='
+    done
+    pluginkit -m -A -D -v -p com.apple.widgetkit-extension | grep -i tokonomi
+
+Confirm that both targets have the same team identifier and the registered path points to the intended copy. If the extension is registered but absent from Edit Widgets, check Console for a recent Usage crash and a failed descriptor query from chronod. Refreshing the usage snapshot only changes the data shown after the extension loads.
