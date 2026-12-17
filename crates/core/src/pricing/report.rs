@@ -426,6 +426,29 @@ mod tests {
         let (report, groups) = price_events_by(&events, &catalog, |e| e.model.as_str());
         assert_eq!(report, price_events(&events, &catalog));
         assert_eq!(report.total_cost_nanodollars, 1);
+        assert_eq!(report.pricing.status, "partial");
+        assert_eq!(groups["codex-auto-review"].status(), "complete");
+        assert_eq!(groups["unknown"].status(), "unavailable");
+
+        let (_, by_tool) = price_events_by(&events, &catalog, |e| e.tool);
+        let mixed = &by_tool[&Tool::Codex];
+        assert_eq!(mixed.status(), "partial");
+        assert!(mixed.is_fallback);
+        assert_eq!(mixed.event_count, 3);
+        assert_eq!(mixed.nanodollars(), 1);
+
+        // Hub allocations must retain the unpriced group and reconcile with the report.
+        let split = [("priced", &events[..2]), ("unknown", &events[2..])];
+        let allocated = grouped_prices(
+            split.iter().map(|(key, rows)| (key, *rows)),
+            &catalog,
+            report.total_cost_nanodollars,
+        );
+        assert_eq!(allocated["priced"].total_nanodollars, 1);
+        assert_eq!(allocated["priced"].by_tool[&Tool::Codex], 1);
+        assert_eq!(allocated["unknown"].total_nanodollars, 0);
+        assert_eq!(allocated["unknown"].unpriced_events, 1);
+
         for (model, group) in groups {
             let expected = price_events(events.iter().filter(|e| e.model == model), &catalog);
             assert_eq!(group.nanodollars(), expected.total_cost_nanodollars);
