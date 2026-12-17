@@ -71,3 +71,4 @@ test-results/
 *.key
 *.pem
 /generated/
+/session-names.json

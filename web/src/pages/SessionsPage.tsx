@@ -12,6 +12,8 @@ export function SessionsPage() {
   const [params, setOptimisticParams] = useOptimistic(urlParams);
   const query = params.get("q") ?? "";
   const [settled, setSettled] = useState(query);
+  const [names, setNames] = useState(new Map<string, string>());
+  const [invalid, setInvalid] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (settled === query) return;
@@ -61,6 +63,38 @@ export function SessionsPage() {
             </Button>
           )}
         </div>
+        <div className="text-xs text-[var(--text-secondary)]">
+          {names.size ? (
+            <Button variant="ghost" onClick={() => setNames(new Map())}>Clear local names</Button>
+          ) : (
+            <details>
+              <summary className="cursor-pointer">Load session names</summary>
+              <p>Choose session-names.json from scripts/session-names.py. Names stay on this page.</p>
+              <input type="file" accept=".json" aria-label="Local session names"
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  try {
+                    if (file.size > 10_000_000) throw new Error();
+                    const data = JSON.parse(await file.text());
+                    const titles = new Map<string, string>();
+                    for (const tool of ["codex", "claude_code"]) {
+                      for (const [id, title] of Object.entries(data[tool] ?? {})) {
+                        if (typeof title === "string" && title.trim())
+                          titles.set(tool + "/" + id, title.trim().slice(0, 200));
+                      }
+                    }
+                    setNames(titles);
+                    setInvalid(!titles.size);
+                  } catch {
+                    setInvalid(true);
+                  }
+                }} />
+              {invalid && <p role="alert">Choose a valid title export under 10 MB.</p>}
+            </details>
+          )}
+        </div>
         {!loading && !error && data && (
           <span role="status" className="font-mono text-xs text-[var(--text-secondary)]">
             {formatInteger(data.total)} {data.total === 1 ? "session" : "sessions"}
@@ -93,7 +127,7 @@ export function SessionsPage() {
               Search results are limited. More matches may exist. Narrow the time range to see them.
             </p>
           )}
-          <SessionRows sessions={data.sessions} query={query.trim()} />
+          <SessionRows names={names} sessions={data.sessions} query={query.trim()} />
         </>
       )}
     </section>
