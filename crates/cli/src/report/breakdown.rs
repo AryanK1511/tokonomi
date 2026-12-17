@@ -66,6 +66,8 @@ pub(crate) struct LocalJsonReport {
     pub(crate) auto_review_estimates: BTreeMap<String, u64>,
     pub(crate) unpriced_models: Vec<String>,
     pub(crate) unpriced_events: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) omitted_groups: Option<usize>,
     pub(crate) breakdowns: Vec<BreakdownRow>,
 }
 

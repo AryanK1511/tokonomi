@@ -105,7 +105,7 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "install-service [--no-scan] [--db <path>] [--config <path>]",
         ],
         "local" if path.is_empty() => &[
-            "[--config <path>] [--no-scan] [--json] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]",
+            "[--config <path>] [--no-scan] [--json [--top <N>]] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]\n  --top N  Return compact JSON with the N largest groups by tokens and full totals.",
         ],
         "pricing" => &["update"],
         _ => return None,
@@ -274,6 +274,10 @@ mod tests {
             }
         }
         assert!(command_help("local", &["--model".into(), "help".into()]).is_none());
+        let local = run_cli(["tokonomi", "local", "--help"])?;
+        assert!(local.contains("--json [--top <N>]"));
+        // The first usage placeholder must not be treated as a subcommand.
+        assert!(command_help("local", &["[--config".into(), "help".into()]).is_none());
         Ok(())
     }
 
