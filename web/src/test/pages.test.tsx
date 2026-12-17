@@ -256,6 +256,8 @@ it("clears stale numbers when a request fails, then keeps the controls available
   const interval = screen.getByRole("combobox", { name: /interval/i });
   await user.selectOptions(interval, "week");
   expect(await screen.findByRole("button", { name: /retry/i })).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("HTTP 503");
+  expect(screen.getByRole("alert")).not.toHaveTextContent("/api/v1/");
   expect(screen.queryByText("$9.87")).toBeNull();
   expect(screen.queryByRole("region", { name: "Usage by tool" })).toBeNull();
   failed = false;
@@ -293,3 +295,38 @@ it.each([
     }
   },
 );
+
+// Covers: R-NAV-3 R-SIGNIN-6
+it("links the signed-in name to Account while preserving the activity scope", async () => {
+  hub.auth.account.name = "Morgan Tan";
+  renderAppAt("/analytics?range=7d&tool=codex&by=model");
+  const rail = within(await screen.findByRole("complementary"));
+  const profile = await rail.findByRole("link", { name: "Account for Morgan Tan" });
+  expect(profile).toHaveTextContent("Morgan Tan");
+  expect(rail.queryByText(hub.auth.account.email)).toBeNull();
+  expect(rail.queryByTestId("sse-indicator")).toBeNull();
+  expect(profile).toHaveAttribute("href", "/settings?range=7d&tool=codex&section=account");
+  await userEvent.click(profile);
+  expect(await screen.findByLabelText("Display name")).toHaveValue("Morgan Tan");
+});
+
+// Covers: R-NAV-1 R-NAV-3
+it("restores focus after keyboard navigation and help without losing the current scope", async () => {
+  const user = userEvent.setup();
+  renderAppAt("/analytics?tool=codex");
+  const menu = await screen.findByRole("button", { name: "Open navigation" });
+  await user.click(menu);
+  expect(screen.getByRole("link", { name: "Overview" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(menu).toHaveFocus();
+  expect(menu).toHaveAttribute("aria-expanded", "false");
+  const help = button("Dashboard help");
+  await user.click(help);
+  expect(await screen.findByRole("dialog", { name: "Dashboard help" })).toBeVisible();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(help).toHaveFocus());
+  expect(screen.getByRole("link", { name: "Sessions" })).toHaveAttribute(
+    "href",
+    "/sessions?tool=codex",
+  );
+});

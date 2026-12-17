@@ -102,7 +102,7 @@ function SessionContent({
   return (
     <>
       <header className="space-y-2 [overflow-wrap:anywhere]">
-        <div className="flex items-center gap-2 text-[13px]">
+        <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <IntegrationIcon id={s.tool} machine={s.machine_id} className="size-5 rounded" />
           {tool.label}
           <span className="font-mono text-xs text-[var(--text-secondary)]">{s.machine_hostname}</span>
@@ -139,14 +139,14 @@ function SessionContent({
         )}
       </header>
       <table
-        className="w-full table-fixed text-right text-[13px] [overflow-wrap:anywhere]"
+        className="w-full table-fixed text-right text-[13px] [overflow-wrap:anywhere] max-sm:text-xs max-sm:[&_:is(th,td)]:px-1"
         aria-label="Usage comparison"
       >
         <thead className="border-y bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
           <tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:font-medium">
-            <th className="w-[42%] text-left">Scope</th>
+            <th className="w-[42%] text-left max-sm:w-[34%]">Scope</th>
             <th>Tokens</th>
-            <th>API-equivalent value</th>
+            <th className="max-sm:w-[37%]">API-equivalent value</th>
           </tr>
         </thead>
         <tbody>

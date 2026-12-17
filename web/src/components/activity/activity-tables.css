@@ -12,9 +12,17 @@
 
 @container (width < 56rem) {
   .activity-machines,
-  .activity-machines > tbody { display: block; }
+  .activity-machines > tbody {
+    display: block;
+  }
 
-  .activity-machines > thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .activity-machines > thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
 
   .activity-machines > tbody > tr {
     display: grid;
@@ -23,33 +31,55 @@
     padding-block: 16px;
     align-items: start;
   }
-  .activity-machines > tbody > tr + tr { border-top: none; }
+  .activity-machines > tbody > tr + tr {
+    border-top: none;
+  }
   .activity-machines > tbody > tr > :is(th, td) {
     padding: 0;
     max-width: none;
   }
-  .activity-machines th[scope="row"] { grid-column: 1 / -1; }
-  .activity-machines td[data-label]::before { content: attr(data-label) / ""; }
-  .activity-machines td:nth-child(3) { text-align: right; }
-  .activity-machines td:nth-child(4) { text-align: left; }
+  .activity-machines th[scope="row"] {
+    grid-column: 1 / -1;
+  }
+  .activity-machines td[data-label]::before {
+    content: attr(data-label) / "";
+  }
+  .activity-machines td:nth-child(3) {
+    text-align: right;
+  }
+  .activity-machines td:nth-child(4) {
+    text-align: left;
+  }
   .activity-machines td:last-child {
     grid-column: 1 / -1;
     display: flex;
     justify-content: space-between;
     align-items: center;
   }
-  .activity-machines td:last-child button { min-height: 44px; }
+  .activity-machines td:last-child button {
+    min-height: 44px;
+  }
 }
 
 @container (width < 44rem) {
   .activity-breakdown,
   .activity-breakdown > tbody,
   .activity-breakdown > tbody > tr,
-  .activity-breakdown > tbody > tr > td { display: block; }
+  .activity-breakdown > tbody > tr > td {
+    display: block;
+  }
 
-  .activity-breakdown > thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .activity-breakdown > thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
 
-  .activity-breakdown > tbody + tbody { border-top: none; }
+  .activity-breakdown > tbody + tbody {
+    border-top: none;
+  }
   .activity-breakdown > tbody > .activity-summary {
     display: grid;
     grid-template-columns: auto 1fr 1.45fr;
@@ -60,10 +90,18 @@
     grid-column: 1 / -1;
     max-width: none;
   }
-  .activity-summary th button { padding-inline: 0; }
-  .activity-summary > td[data-label] { padding: 0; }
-  .activity-summary > td::before { content: attr(data-label) / ""; }
-  .activity-summary > td:first-of-type { text-align: left; }
+  .activity-summary th button {
+    padding-inline: 0;
+  }
+  .activity-summary > td[data-label] {
+    padding: 0;
+  }
+  .activity-summary > td::before {
+    content: attr(data-label) / "";
+  }
+  .activity-summary > td:first-of-type {
+    text-align: left;
+  }
   .activity-summary > td:last-child {
     grid-column: 1 / -1;
     width: auto;
@@ -72,5 +110,50 @@
     gap: 12px;
     align-items: center;
   }
-  .activity-summary > td:last-child::before { margin: 0; }
+  .activity-summary > td:last-child::before {
+    margin: 0;
+  }
+}
+
+.activity-summary {
+  transition: background-color 0.15s;
+}
+.activity-summary:has(button:hover, button:focus-visible, button[aria-expanded="true"]) {
+  background: var(--bg-panel);
+}
+.activity-summary button[aria-expanded="true"] > svg {
+  color: var(--accent);
+}
+.activity-summary button:focus-visible {
+  outline-offset: -2px;
+}
+.activity-machines tbody tr:is(:hover, :focus-within) {
+  background: var(--bg-panel);
+}
+.session-rows button[aria-expanded="true"] {
+  color: var(--accent);
+}
+.session-rows tbody:has(button[aria-expanded="true"]) {
+  background: var(--bg-subtle);
+}
+
+@media (max-width: 640px) {
+  .grouping-tabs {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .grouping-tabs [role="tab"] {
+    grid-column: span 3;
+    padding-inline: 0;
+  }
+  .grouping-tabs [role="tab"]:nth-child(n + 5) {
+    grid-column: span 4;
+  }
+  .session-rows button[aria-expanded] {
+    min-height: 36px;
+  }
+  .session-rows td > div > a {
+    font-size: 13px;
+    line-height: 24px;
+  }
 }

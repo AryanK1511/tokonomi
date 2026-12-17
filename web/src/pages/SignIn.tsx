@@ -55,13 +55,18 @@ export function SignIn({ setup = false, retry }: { setup?: boolean; retry?: () =
     <main className="grid min-h-dvh place-items-center px-6 py-12">
       <div className="w-full max-w-[360px]">
         <div className="mb-10 flex items-center gap-2.5 font-heading text-xl font-semibold tracking-tight">
-          <img width={32} height={32} src="/favicon.svg" alt="" /> Tokonomi
+          <img width={40} height={40} src="/favicon.svg" alt="" /> Tokonomi
         </div>
         <h1 className="mb-6 text-[28px]">
           {retry ? "Hub unavailable" : setup ? "Set up your Hub" : "Sign in to your Hub"}
         </h1>
         {retry ? (
-          <Button onClick={retry}>Retry</Button>
+          <div className="space-y-5">
+            <p role="alert" className="text-[var(--text-secondary)]">
+              Check that the Hub is running and this browser can reach it.
+            </p>
+            <Button variant="default" size="lg" onClick={retry}>Retry</Button>
+          </div>
         ) : (
           <form className="space-y-5" onSubmit={submit} method="post">
             {setup && (
@@ -127,7 +132,7 @@ export function SignIn({ setup = false, retry }: { setup?: boolean; retry?: () =
               Forgot password?
             </button>
             {help && (
-              <p className="mt-3 leading-6">
+              <p className="mt-3 border-l-2 border-[var(--accent)] pl-4 leading-6">
                 On the Hub host, run{" "}
                 <code className="select-all text-[var(--accent)]">tokonomi hub reset-password</code>{" "}
                 in a terminal. This signs out all browsers.

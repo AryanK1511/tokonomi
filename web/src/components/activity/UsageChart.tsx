@@ -122,6 +122,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
   const catalog = useCatalog();
   const [expanded, setExpanded] = useState(false);
   const [hover, setHover] = useState<number>();
+  const [focus, setFocus] = useState<number>();
   const [drag, setDrag] = useState<number>();
   const zoomed = useRef(false);
   const points = report.burn_series;
@@ -143,10 +144,13 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
     measure === "tokens"
       ? format(point.total_tokens)
       : formatApiValue(point.total_nanodollars, point.unpriced_events, point.event_count);
-  const active = hover === undefined ? undefined : points[hover];
-  // Use one movable target for subpixel bars instead of thousands of tab stops.
+  const current = hover ?? focus;
+  const active = current === undefined ? undefined : points[current];
+  // Give the whole chart one tab stop. Subpixel bars share one movable target.
   const dense = points.length > 180;
-  const cursor = active && hover != null ? hover : selected ? points.indexOf(selected) : 0;
+  const entry = selected ? Math.max(0, points.indexOf(selected)) : 0;
+  const cursor = active && current != null ? current : entry;
+  const tabStop = focus != null && points[focus] ? focus : entry;
   const targets = dense ? [cursor] : points.map((_, index) => index);
   const spanStyle = (first: BurnPoint, last = first) => ({
     left: percent(first.start_us) + "%",
@@ -240,31 +244,27 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
                 style={dense ? undefined : spanStyle(point)}
                 aria-label={"Show sessions for " + title(point) + " · " + total(point)}
                 aria-pressed={point.start_us === selected?.start_us}
-                aria-description={
-                  dense ? "Use arrow keys, Home or End to move between bars." : undefined
-                }
+                tabIndex={dense || i === tabStop ? 0 : -1}
+                aria-description="Use arrow keys, Home or End to move between bars."
                 onKeyDown={(event) => {
-                  if (!dense) return;
-                  switch (event.key) {
-                    case "Home":
-                      setHover(0);
-                      break;
-                    case "End":
-                      setHover(points.length - 1);
-                      break;
-                    case "ArrowLeft":
-                      setHover(Math.max(0, i - 1));
-                      break;
-                    case "ArrowRight":
-                      setHover(Math.min(points.length - 1, i + 1));
-                      break;
-                    default:
-                      return;
-                  }
+                  const next = {
+                    Home: 0,
+                    End: points.length - 1,
+                    ArrowLeft: Math.max(0, i - 1),
+                    ArrowRight: Math.min(points.length - 1, i + 1),
+                  }[event.key];
+                  if (next == null || event.altKey || event.metaKey || event.ctrlKey) return;
                   event.preventDefault();
+                  setHover(undefined);
+                  setFocus(next);
+                  if (!dense) {
+                    event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+                  }
                 }}
-                onFocus={() => setHover(i)}
-                onBlur={() => setHover(undefined)}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(":focus-visible")) setFocus(i);
+                }}
+                onBlur={() => setFocus(undefined)}
                 onPointerEnter={(event) => setHover(target(event))}
                 onPointerMove={dense ? (event) => setHover(target(event)) : undefined}
                 onPointerLeave={() => setHover(undefined)}
@@ -294,7 +294,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
               />
             );
           })}
-          {active && hover != null && (
+          {active && current != null && (
             <div
               className="point-details"
               role="tooltip"
@@ -311,11 +311,11 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
               <strong>{title(active)}</strong>
               {series.map(
                 ({ color, name, values }) =>
-                  values[hover] > 0 && (
+                  values[current] > 0 && (
                     <div key={name}>
                       <span className="swatch" style={{ background: color }} />
                       <span>{name}</span>
-                      <b>{format(values[hover])}</b>
+                      <b>{format(values[current])}</b>
                     </div>
                   ),
               )}

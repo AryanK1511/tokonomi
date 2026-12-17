@@ -1,0 +1,202 @@
+#film {
+  .signature {
+    display: grid;
+    justify-items: start;
+    gap: 5px;
+    margin-right: auto;
+  }
+  .signature .brand {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font: 600 21px/1.2 var(--font-heading);
+    color: var(--text-primary);
+  }
+  .signature small {
+    font: 400 12px/1.5 var(--font-mono);
+    color: var(--text-secondary);
+    letter-spacing: -0.025em;
+  }
+  @media (max-width: 410px) {
+    .signature small {
+      max-width: 20ch;
+      text-wrap: balance;
+    }
+  }
+  @media (max-width: 360px) {
+    .signature small {
+      font-size: 11px;
+    }
+    .signature .brand {
+      font-size: 18px;
+    }
+  }
+  #quickInstall {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    width: min(44%, 605px);
+  }
+  .install .command code {
+    text-wrap: balance;
+  }
+  #downloadDialog[open] {
+    max-height: calc(100dvh - 24px);
+  }
+  #quickInstall .install {
+    margin-left: auto;
+  }
+  #quickInstall .command {
+    background: var(--bg-panel);
+  }
+  #quickInstall .command code,
+  #quickInstall .command .prompt {
+    font-size: clamp(12px, 0.92vw, 13px);
+  }
+  @media (min-width: 1090px) and (max-width: 1240px) {
+    #quickInstall {
+      width: 45%;
+    }
+    #quickInstall .command button {
+      min-width: 86px;
+      padding-inline: 8px;
+    }
+  }
+
+  #downloadDialog {
+    background: var(--ink-black);
+    color: var(--text-primary);
+    width: min(565px, calc(100vw - 24px));
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    margin: auto;
+    padding: clamp(16px, 4vw, 26px);
+    font: 400 14px var(--font-sans);
+  }
+  #downloadDialog::backdrop {
+    background: #000c;
+    backdrop-filter: blur(5px);
+  }
+  #downloadDialog header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 21px;
+    font: 500 22px var(--font-heading);
+    letter-spacing: -0.04em;
+  }
+  #downloadDialog header button {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--ink-black) 55%, var(--bg-panel));
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+  #downloadDialog .releaseLink {
+    display: flex;
+    width: fit-content;
+    margin: 20px auto 0;
+  }
+  #setup .releaseLink {
+    margin-top: 18px;
+  }
+  #setup .releaseLink:hover {
+    color: var(--ink-black);
+  }
+  @media (max-width: 450px) {
+    #pitch .actions {
+      gap: 9px;
+    }
+    #pitch .key {
+      font-size: clamp(12px, 3.35vw, 13px);
+      padding-inline: clamp(8px, calc(12vw - 32px), 17px);
+      --key-gap: 7px;
+    }
+  }
+  @media (max-width: 365px) {
+    #downloadDialog .platforms {
+      font-size: 12px;
+    }
+    #downloadDialog .platforms img {
+      width: 14px;
+      height: 14px;
+    }
+    #pitch .key {
+      padding-inline: 7px;
+      --key-gap: 5px;
+    }
+  }
+  #setup {
+    padding: clamp(64px, 9vw, 170px) var(--edge);
+    text-align: center;
+    background:
+      linear-gradient(var(--ink-black), #08090ae6 36%, #08090aa0 90%),
+      url(/shrine.webp) 83% 26% / cover;
+  }
+  #setup .install {
+    margin: 28px auto 6px;
+    color: var(--text-primary);
+  }
+  #setup .command {
+    background: var(--ink-black);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+  }
+  #setup .platforms button[aria-pressed="true"] {
+    border-color: var(--accent);
+  }
+  .rest #setup p {
+    margin: 18px auto;
+    max-width: 540px;
+  }
+  footer {
+    padding: 34px var(--edge);
+    font-size: 14px;
+    color: var(--text-secondary);
+    flex-wrap: wrap;
+    gap: 28px;
+  }
+  .footer-links,
+  .footer-actions {
+    display: flex;
+    align-items: center;
+  }
+  .footer-links {
+    gap: clamp(18px, 2vw, 32px);
+  }
+  .footer-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    white-space: nowrap;
+  }
+  .footer-actions {
+    --action-h: 40px;
+    margin-left: 4px;
+  }
+  @media (max-width: 830px) {
+    footer {
+      padding-block: 26px;
+    }
+    footer .footer-links {
+      order: -1;
+      width: 100%;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: clamp(12px, 3.5vw, 14px);
+      padding-bottom: 15px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+    .footer-actions {
+      --action-h: 42px;
+    }
+  }
+  @media (max-width: 350px) {
+    footer .github-link {
+      padding-inline: 11px;
+    }
+  }
+}

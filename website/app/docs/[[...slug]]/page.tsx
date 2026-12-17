@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { DocsPage, DocsBody, DocsDescription, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import components from "fumadocs-ui/mdx";
 import { source } from "@/source";
+import { GuideLinks, IntegrationMark } from "@/components/guides";
 import { Install } from "@/components/install";
 
 type Props = { params: Promise<{ slug?: string[] }> };
@@ -24,10 +25,14 @@ export async function generateMetadata(props: Props) {
 export default async function Page(props: Props) {
   const { title, description, toc, body: Content } = await getDoc(props);
   return (
-    <DocsPage toc={toc}>
-      <DocsTitle>{title}</DocsTitle>
-      <DocsDescription>{description}</DocsDescription>
-      <DocsBody><Content components={{ ...components, Install }} /></DocsBody>
+    <DocsPage toc={toc} tableOfContent={{ single: true }} footer={{ className: "guide-footer" }}>
+      <header className="article-intro">
+        <DocsTitle>{title}</DocsTitle>
+        <DocsDescription>{description}</DocsDescription>
+      </header>
+      <DocsBody className="article-body">
+        <Content components={{ ...components, Install, GuideLinks, IntegrationMark }} />
+      </DocsBody>
     </DocsPage>
   );
 }

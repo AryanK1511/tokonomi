@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { startTransition, useEffect, useOptimistic, useState } from "react";
+import { startTransition, useEffect, useOptimistic, useRef, useState } from "react";
 import { useSessionsQuery } from "@/api/hub/sessions";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { sessionFilters } from "@/components/sessions/navigation";
@@ -12,6 +12,7 @@ export function SessionsPage() {
   const [params, setOptimisticParams] = useOptimistic(urlParams);
   const query = params.get("q") ?? "";
   const [settled, setSettled] = useState(query);
+  const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (settled === query) return;
     const timer = window.setTimeout(() => setSettled(query), 180);
@@ -37,6 +38,7 @@ export function SessionsPage() {
         <div className="relative w-full max-w-lg">
           <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-[var(--text-secondary)]" />
           <Input
+            ref={input}
             type="search"
             aria-label="Search sessions and transcripts"
             placeholder="Search sessions and transcripts"
@@ -50,7 +52,10 @@ export function SessionsPage() {
               variant="ghost"
               className="absolute top-0.5 right-0.5"
               aria-label="Clear search"
-              onClick={() => search("")}
+              onClick={() => {
+                search("");
+                input.current?.focus();
+              }}
             >
               <X className="size-4" />
             </Button>
