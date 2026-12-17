@@ -455,3 +455,28 @@ it("restores a bookmarked interval at Overview with the original filters and def
     "tokens",
   );
 });
+
+// Covers: R-VIEW-9 R-VIEW-15
+it("shows a saved title and still opens the original session ID", async () => {
+  const session = { ...hubFixture.sessions[0], title: "Review checkout" };
+  vi.spyOn(hubFixture, "getSessions").mockReturnValue([session]);
+  open("/sessions");
+  const link = await screen.findByRole("link", { name: session.title });
+  const row = within(link.closest("tr")!);
+  expect(await row.findAllByRole("img", { name: "Claude Code logo" })).toHaveLength(2);
+  expect(link).toHaveAttribute("title", session.session_id);
+  expect(link.getAttribute("href")).toContain(session.session_id);
+});
+
+// Covers: R-TITLE-9
+it.each(["Fix the query", undefined])("keeps the original ID accessible for title %s", async (title) => {
+  const session = hubFixture.sessions[0];
+  session.title = title;
+  const user = open("/sessions");
+  const link = await screen.findByRole("link", { name: title ?? session.session_id });
+  expect(link.getAttribute("href")).toContain(session.session_id);
+  await user.click(link);
+  const heading = await screen.findByRole("heading", { level: 1 });
+  if (title) expect(heading).toHaveTextContent(title);
+  expect(within(heading.closest("header")!).getByText(session.session_id, { exact: false })).toBeVisible();
+});

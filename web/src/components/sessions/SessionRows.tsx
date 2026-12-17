@@ -115,7 +115,7 @@ function SessionGroup({
               title={s.session_id}
               {...link(s.session_id)}
             >
-              {s.session_id}
+              {s.title ?? s.session_id}
             </Link>
             {s.has_traces && (
               <FileText
