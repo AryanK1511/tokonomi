@@ -85,6 +85,9 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
         _ => return None,
     };
     let usage: &[&str] = match command {
+        "skill" if path.is_empty() || matches!(path, [cmd] if cmd == "install") => {
+            return Some(crate::commands::skill::HELP.into());
+        }
         "agent" => &[
             "enroll <hub_url> <join_token> [--allow-insecure-http] [--force] [--hostname <name>]",
             "run [--once] [--config <path>] [--credentials <path>] [--allow-insecure-http]",
@@ -105,7 +108,21 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "install-service [--no-scan] [--db <path>] [--config <path>]",
         ],
         "local" if path.is_empty() => &[
-            "[--config <path>] [--no-scan] [--json] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]",
+            "[--config <path>] [--no-scan] [--json] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]
+
+Examples:
+  tokonomi local --no-scan --json --by model --month 2026-06
+  tokonomi local --no-scan --json --by day --since 2026-06-01 --until 2026-06-07
+
+Reports cover local activity across projects. Filters apply after scanning all
+configured sources. --no-scan uses stored events, but can still initialize
+config and storage and refresh pricing. Zero matches may mean stale data.
+Date-only bounds include both dates in UTC. --month and day groups use time_zone.
+
+JSON: total_token_count is the overall count. Compare breakdowns by key and
+total_tokens. total_cost_usd is an API estimate. Check pricing_status,
+unpriced_models, missing_tokens and auto_review_estimates for gaps or estimates.
+actual_spend_usd contains separate tool-reported charges (null if unavailable).",
         ],
         "pricing" => &["update"],
         _ => return None,
@@ -138,7 +155,8 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local`, `agent`, `pricing`, or `hub`)".to_owned(),
+            "missing subcommand (expected `local`, `skill`, `agent`, `pricing`, or `hub`)"
+                .to_owned(),
         ));
     };
 
@@ -154,17 +172,18 @@ where
 
     match subcommand {
         "--version" | "upgrade" | "uninstall" => crate::release::maintenance(subcommand, rest).map_err(CliError::Args),
+        "skill" => crate::commands::skill::run_skill(rest),
         "local" => crate::commands::local::run_local(&strings[2..], cache_dir, fetcher, now),
         "agent" => crate::commands::agent::run_agent(&strings[2..]),
         "pricing" => crate::commands::pricing::run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
+            "Usage: tokonomi <local|skill|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  skill install  Install the reporting skill for coding tools (see tokonomi skill --help)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local`, `agent`, `pricing`, or `hub`)"
+            "unknown subcommand `{other}` (expected `local`, `skill`, `agent`, `pricing`, or `hub`)"
         ))),
     }
 }
