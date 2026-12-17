@@ -20,6 +20,27 @@ use crate::report::breakdown::{GroupBy, LocalJsonReport, build_breakdowns};
 use crate::report::text::render_text_report;
 use crate::scanner::{agent_sources, scan_into_store};
 
+pub(crate) const HELP: &str =
+    "Usage: tokonomi local [--config <path>] [--no-scan] [--json [--top <N>]] [--by <tool|model|subagent|day>]
+  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]
+  [--subagents-only | --exclude-subagents]
+  --top N  Return compact JSON with the N largest groups by tokens and full totals.
+
+Examples:
+  tokonomi local --no-scan --json --by model --month 2026-06
+  tokonomi local --no-scan --json --by day --since 2026-06-01 --until 2026-06-07
+
+Reports cover local activity across projects. Filters apply after scanning all
+configured sources. --no-scan uses stored events, but can still initialize
+config and storage and refresh pricing. Zero matches may mean stale data.
+Date-only bounds include both dates in UTC. --month and day groups use time_zone.
+
+JSON: total_token_count is the overall count. Compare breakdowns by key and
+total_tokens. total_cost_usd is an API estimate. Check pricing_status,
+unpriced_models, missing_tokens and auto_review_estimates for gaps or estimates.
+actual_spend_usd contains separate tool-reported charges (null if unavailable).
+";
+
 struct LocalArgs {
     config_path: Option<PathBuf>,
     no_scan: bool,
