@@ -7,16 +7,16 @@ use std::{
 use tokonomi_core::{
     blob::ChunkBlobStore,
     model::{Tool, TraceFormat, sha256_hex},
-    trace::{TraceTitle, decode_chunk},
+    trace::{ClaudeTitles, TraceTitle, decode_chunk},
 };
 use tokonomi_store::{StoreError, TokonomiStore};
 
 #[derive(Default)]
 pub(crate) struct TitlePass {
-    indexes: BTreeMap<PathBuf, BTreeMap<String, TraceTitle>>,
+    indexes: BTreeMap<PathBuf, BTreeMap<String, Option<TraceTitle>>>,
 }
 
-fn codex_index(path: &Path) -> BTreeMap<String, TraceTitle> {
+fn codex_index(path: &Path) -> BTreeMap<String, Option<TraceTitle>> {
     #[derive(Deserialize)]
     struct Entry {
         id: String,
@@ -29,11 +29,25 @@ fn codex_index(path: &Path) -> BTreeMap<String, TraceTitle> {
     let Ok(file) = std::fs::File::open(path) else {
         return titles;
     };
-    for bytes in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-        if let Ok(entry) = serde_json::from_slice::<Entry>(&bytes)
-            && let Some(title) = TraceTitle::new(&entry.thread_name, true)
-        {
-            titles.insert(entry.id, title);
+    let mut reader = BufReader::new(file);
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes).is_err() {
+            return BTreeMap::new();
+        }
+        if bytes.is_empty() {
+            break;
+        }
+        // A truncated final rename could otherwise make an older entry look current.
+        if !bytes.ends_with(b"\n") {
+            return BTreeMap::new();
+        }
+        if let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) {
+            let title = TraceTitle::new(&entry.thread_name, true);
+            if title.is_some() || entry.thread_name.is_empty() {
+                titles.insert(entry.id, title);
+            }
         }
     }
     titles
@@ -61,7 +75,7 @@ impl TitlePass {
             if !allowed(project) {
                 continue;
             }
-            let title = if codex {
+            if codex {
                 let Some(home) = path
                     .ancestors()
                     .find(|p| {
@@ -82,10 +96,15 @@ impl TitlePass {
                 let Some(title) = titles.get(&chunk.session_id) else {
                     continue;
                 };
-                if store.chunk_title(&chunk)?.as_ref() == Some(title) {
-                    continue;
+                if allowed(project) {
+                    store.record_title(
+                        &chunk.machine_id,
+                        tool,
+                        &chunk.source_hash,
+                        chunk.seq,
+                        title.as_ref(),
+                    )?;
                 }
-                Some(title.clone())
             } else {
                 let Some(raw) = blobs.get(&chunk.blob_key)? else {
                     continue;
@@ -93,16 +112,18 @@ impl TitlePass {
                 if sha256_hex(&raw) != chunk.sha256 {
                     continue;
                 }
-                TraceTitle::from_claude(&decode_chunk(&raw)?, &chunk.session_id)
-            };
-            if allowed(project) {
-                store.record_title(
-                    &chunk.machine_id,
-                    tool,
-                    &chunk.source_hash,
-                    chunk.seq,
-                    title.as_ref(),
-                )?;
+                let decoded = decode_chunk(&raw)?;
+                let (manual, generated) = store.previous_title(&chunk)?;
+                let mut state = ClaudeTitles { manual, generated };
+                if !state.apply(&decoded, &chunk.session_id) {
+                    store.mark_title_scanned(&chunk)?;
+                } else if allowed(project) {
+                    store.record_claude_title(
+                        &chunk,
+                        state.current().as_ref(),
+                        state.generated.as_deref(),
+                    )?;
+                }
             }
         }
         Ok(())

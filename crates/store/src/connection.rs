@@ -139,7 +139,17 @@ fn migrate(
         conn.batch_execute(include_str!("titles.sql"))?;
         conn.batch_execute(include_str!("calculations.sql"))?;
         conn.batch_execute(include_str!("identity.sql"))?;
-        ensure_local_machine(conn)
+        let machine = ensure_local_machine(conn)?;
+        if text_column(conn, "SELECT name AS value FROM pragma_table_info('trace_titles') WHERE name='revision'")?.is_empty() {
+            conn.batch_execute("ALTER TABLE trace_titles ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE trace_titles ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE trace_titles ADD COLUMN generated TEXT;")?;
+            // Byte acknowledgements from older Hubs say nothing about title support.
+            diesel::sql_query("UPDATE trace_titles SET revision=1,pending=1 WHERE machine_id=? AND title IS NOT NULL")
+                .bind::<Text,_>(&machine).execute(conn)?;
+        }
+        conn.batch_execute("CREATE INDEX IF NOT EXISTS pending_titles ON trace_titles(machine_id) WHERE pending=1;")?;
+        Ok(machine)
     })
 }
 

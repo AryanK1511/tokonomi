@@ -15,7 +15,11 @@ impl TraceTitle {
             .filter(|c| !c.is_control())
             .take(200)
             .collect();
-        (!text.is_empty()).then_some(Self { text, custom })
+        let text = text.trim();
+        (!text.is_empty()).then(|| Self {
+            text: text.to_owned(),
+            custom,
+        })
     }
 
     pub fn header(&self) -> String {
@@ -33,7 +37,36 @@ impl TraceTitle {
     }
 
     pub fn from_claude(raw: &[u8], session: &str) -> Option<Self> {
-        let mut result: Option<Self> = None;
+        let mut state = ClaudeTitles::default();
+        state.apply(raw, session);
+        state.current()
+    }
+}
+
+#[derive(Default)]
+pub struct ClaudeTitles {
+    pub manual: Option<String>,
+    pub generated: Option<String>,
+}
+impl std::fmt::Debug for ClaudeTitles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeTitles").finish_non_exhaustive()
+    }
+}
+
+impl ClaudeTitles {
+    pub fn current(&self) -> Option<TraceTitle> {
+        self.manual
+            .as_ref()
+            .or(self.generated.as_ref())
+            .map(|text| TraceTitle {
+                text: text.clone(),
+                custom: self.manual.is_some(),
+            })
+    }
+
+    pub fn apply(&mut self, raw: &[u8], session: &str) -> bool {
+        let mut found = false;
         for line in raw.split(|b| *b == b'\n') {
             if !line.windows(7).any(|s| s == b"-title\"") {
                 continue;
@@ -44,18 +77,44 @@ impl TraceTitle {
             if row["sessionId"].as_str() != Some(session) {
                 continue;
             }
-            let (field, custom) = match row["type"].as_str() {
-                Some("custom-title") => ("customTitle", true),
-                Some("ai-title") if !result.as_ref().is_some_and(|t| t.custom) => {
-                    ("aiTitle", false)
-                }
+            let (field, slot) = match row["type"].as_str() {
+                Some("custom-title") => ("customTitle", &mut self.manual),
+                Some("ai-title") => ("aiTitle", &mut self.generated),
                 _ => continue,
             };
-            if let Some(title) = row[field].as_str().and_then(|s| Self::new(s, custom)) {
-                result = Some(title);
+            if let Some(text) = row[field].as_str() {
+                if text.is_empty() {
+                    *slot = None
+                } else if let Some(name) = TraceTitle::new(text, false) {
+                    *slot = Some(name.text)
+                } else {
+                    continue;
+                }
+                found = true;
             }
         }
-        result
+        found
+    }
+}
+
+// Missing title is malformed. Only an explicit JSON null clears a name.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitleUpdate {
+    pub tool: crate::model::Tool,
+    pub session_id: String,
+    pub source_hash: String,
+    pub seq: i64,
+    pub sha256: String,
+    pub revision: i64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub custom: bool,
+}
+impl std::fmt::Debug for TitleUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TitleUpdate").finish_non_exhaustive()
     }
 }
 

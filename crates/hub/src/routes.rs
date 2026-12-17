@@ -58,6 +58,10 @@ pub fn router(state: HubState) -> Router {
             browser::guard,
         ))
         .route("/api/v1/agent/enroll", post(enroll_route))
+        .route(
+            "/api/v1/agent/traces/titles",
+            post(crate::ingest::title_route).layer(DefaultBodyLimit::max(16384)),
+        )
         .route("/api/v1/agent/heartbeat", post(heartbeat_route))
         .route("/api/v1/agent/ingest", post(ingest_route))
         .route(

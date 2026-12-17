@@ -27,3 +27,5 @@ pub use inventory::{KnownTools, peek_known_tools};
 pub use machines::LocalMachineRecord;
 pub use tokonomi_core::model::SubagentFilter;
 pub use traces::{LocalTraceChunkRecord, NewLocalTraceChunk, PurgeReport, ResyncReport};
+
+pub use titles::{PendingTitle, TitleResult};

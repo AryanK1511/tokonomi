@@ -435,6 +435,11 @@ impl TokonomiStore {
             )
             .set(trace_chunks::synced_at_us.eq(None::<i64>))
             .execute(conn)?;
+            diesel::sql_query(
+                "UPDATE trace_titles SET pending=1 WHERE machine_id=? AND revision>0",
+            )
+            .bind::<diesel::sql_types::Text, _>(&self.local_machine_id)
+            .execute(conn)?;
             Ok(ResyncReport {
                 events_reset: u64::try_from(events).unwrap_or(u64::MAX),
                 chunks_reset: u64::try_from(chunks).unwrap_or(u64::MAX),
