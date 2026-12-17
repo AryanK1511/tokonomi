@@ -9,4 +9,6 @@ Start with `tokonomi local --no-scan --json`. Add the requested date range and g
 
 Report the machine-local scope and period. The working directory does not scope reports to a project. If no events matched, say so. Only omit `--no-scan` when the user authorizes refreshing from configured logs.
 
+For the largest groups by token count, add `--top N` to the JSON report. Totals still include omitted groups. Use the full report when ranking by cost.
+
 Parse stdout only on success. Rank rows by the requested metric, using integer nanodollars for estimated cost. Flag missing prices and fallback estimates. Keep tool-reported charges separate from API estimates. Return aggregates and leave logs, traces, credentials and Hub settings alone.

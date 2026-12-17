@@ -119,9 +119,18 @@ pub(super) fn watch(
             syncer.track_progress(uploads.report.clone());
             let mut backfill = true;
             let mut retry = None;
+            let mut title_retry = None;
             loop {
                 if retry.is_some() {
                     if wait_for_sync(&upload_rx, retry).is_none() {
+                        break;
+                    }
+                } else if let Some(delay) = title_retry.take() {
+                    // New trace bytes can interrupt title backoff.
+                    if matches!(
+                        upload_rx.recv_timeout(delay),
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    ) {
                         break;
                     }
                 } else if upload_rx.recv().is_err() {
@@ -150,6 +159,7 @@ pub(super) fn watch(
                             eprintln!("warning: {}", super::AgentAuthError::ReEnrollRequired);
                             break;
                         }
+                        title_retry = out.title_retry_after;
                         retry = out.retry_after.map(|delay| Instant::now() + delay);
                         for warning in out.warnings {
                             eprintln!("warning: {warning}");
@@ -164,8 +174,13 @@ pub(super) fn watch(
                 if !progress_only {
                     ctx.record_local_activity();
                 }
+                let supported = ctx.client.as_ref().is_some_and(HubClient::supports_titles);
                 match ctx.contact(progress_only) {
-                    Ok(true) if !progress_only => {
+                    Ok(true)
+                        if !progress_only
+                            || (!supported
+                                && ctx.client.as_ref().is_some_and(HubClient::supports_titles)) =>
+                    {
                         let _ = upload_tx.try_send(());
                     }
                     Err(err) => {

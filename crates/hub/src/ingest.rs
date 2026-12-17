@@ -85,7 +85,7 @@ pub(super) async fn heartbeat_route(
         format_ts_us(now),
         machine_id.clone(),
     ));
-    policy_response(&state.collection_policy(&machine_id))
+    Json(json!({"collection_policy":state.collection_policy(&machine_id),"capabilities":{"session_titles":true}})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -203,11 +203,6 @@ fn chunk_upload(machine_id: &str, headers: &HeaderMap, body: Bytes) -> Option<Ch
     };
     let sha256 = header("x-tokonomi-sha256")?;
     let source_hash = header("x-tokonomi-source-hash")?;
-    let is_hex64 = |v: &str| {
-        v.len() == 64
-            && v.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
     if !is_hex64(sha256) || !is_hex64(source_hash) {
         return None;
     }
@@ -261,12 +256,82 @@ pub(super) async fn trace_chunks_route(
         return policy_response(&policy);
     }
     match state.store.put_trace_chunk(state.blobs.as_ref(), &upload) {
-        Ok(outcome) if outcome.http_status() == 200 => policy_response(&policy),
+        Ok(outcome) if outcome.http_status() == 200 => {
+            if let Some(title) = headers
+                .get("x-tokonomi-trace-title")
+                .and_then(|h| h.to_str().ok())
+                .and_then(tokonomi_core::trace::TraceTitle::from_header)
+                && let Err(err) = state.store.record_title(
+                    &machine_id,
+                    upload.tool,
+                    &upload.source_hash,
+                    upload.seq,
+                    Some(&title),
+                )
+            {
+                return error_response(&store_err(err));
+            }
+            policy_response(&policy)
+        }
         Ok(outcome) => (
             StatusCode::from_u16(outcome.http_status()).unwrap_or(StatusCode::BAD_REQUEST),
             Json(json!({ "error": format!("{outcome:?}") })),
         )
             .into_response(),
         Err(err) => error_response(&store_err(err)),
+    }
+}
+
+fn is_hex64(v: &str) -> bool {
+    v.len() == 64
+        && v.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+pub(super) async fn title_route(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use tokonomi_core::trace::{TitleUpdate, TraceTitle};
+    use tokonomi_store::TitleResult;
+    let machine = match authenticated(&state, &headers) {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let policy = state.collection_policy(&machine);
+    let Ok(update) = serde_json::from_slice::<TitleUpdate>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !policy.traces || !policy.allows_tool(update.tool) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"collection_policy":policy})),
+        )
+            .into_response();
+    }
+    if update.seq < 0
+        || update.revision <= 0
+        || update.session_id.trim().is_empty()
+        || !is_hex64(&update.source_hash)
+        || !is_hex64(&update.sha256)
+        || tokonomi_integrations::registry::trace_format(update.tool).is_none()
+        || update
+            .title
+            .as_ref()
+            .is_some_and(|t| TraceTitle::new(t, update.custom).as_ref().map(|v| &v.text) != Some(t))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state.store.apply_title(&machine, &update) {
+        Ok(TitleResult::Applied) => {
+            Json(json!({"acknowledged_revision":update.revision,"collection_policy":policy}))
+                .into_response()
+        }
+        Ok(TitleResult::Missing) => {
+            Json(json!({"missing_chunk":true,"collection_policy":policy})).into_response()
+        }
+        Ok(TitleResult::Conflict) => StatusCode::CONFLICT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

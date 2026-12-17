@@ -56,6 +56,16 @@ tokonomi hub serve
 
 If you only use one machine, you're done. Open **Overview** to [explore your usage](https://tokonomi.sh/docs/usage).
 
+### Query local usage
+
+Which three models used the most tokens on this machine in January?
+
+```sh
+tokonomi local --no-scan --month 2026-01 --by model --json --top 3
+```
+
+`--no-scan` uses previously collected local usage. Omit it to scan configured sources first. Group by `tool`, `model`, `subagent` or `day`. With `--top N`, the CLI returns one line of JSON ranked by token count, breaking ties by group key. Only `breakdowns` is limited. Totals, reported charges and pricing warnings cover all matching events. `omitted_groups` counts the remaining groups. Omit `--top` for the full report.
+
 ### Add a remote machine (optional)
 
 **On the Hub**, [set up a reachable HTTPS URL](https://tokonomi.sh/docs/machines) and restart the Hub. Open **Machines → Add machine** and copy the enrollment command. Keep it private. The one-time token expires in 15 minutes.

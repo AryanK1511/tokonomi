@@ -280,6 +280,10 @@ mod tests {
             }
         }
         assert!(command_help("local", &["--model".into(), "help".into()]).is_none());
+        let local = run_cli(["tokonomi", "local", "--help"])?;
+        assert!(local.contains("--json [--top <N>]"));
+        // The first usage placeholder must not be treated as a subcommand.
+        assert!(command_help("local", &["[--config".into(), "help".into()]).is_none());
         Ok(())
     }
 
