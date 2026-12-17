@@ -107,23 +107,7 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "traces delete <--machine <id> | --project <project> | --session <machine_id> <tool> <session_id>> [--db <path>] [--config <path>]",
             "install-service [--no-scan] [--db <path>] [--config <path>]",
         ],
-        "local" if path.is_empty() => &[
-            "[--config <path>] [--no-scan] [--json] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]
-
-Examples:
-  tokonomi local --no-scan --json --by model --month 2026-06
-  tokonomi local --no-scan --json --by day --since 2026-06-01 --until 2026-06-07
-
-Reports cover local activity across projects. Filters apply after scanning all
-configured sources. --no-scan uses stored events, but can still initialize
-config and storage and refresh pricing. Zero matches may mean stale data.
-Date-only bounds include both dates in UTC. --month and day groups use time_zone.
-
-JSON: total_token_count is the overall count. Compare breakdowns by key and
-total_tokens. total_cost_usd is an API estimate. Check pricing_status,
-unpriced_models, missing_tokens and auto_review_estimates for gaps or estimates.
-actual_spend_usd contains separate tool-reported charges (null if unavailable).",
-        ],
+        "local" if path.is_empty() => return Some(crate::commands::local::HELP.into()),
         "pricing" => &["update"],
         _ => return None,
     };
@@ -272,6 +256,9 @@ mod tests {
                 assert!(help.starts_with(&format!("Usage: tokonomi {cmd} ")));
                 assert!(help.contains(example));
             }
+            let skill = run_cli(["tokonomi", "skill", flag])?;
+            assert_eq!(skill, run_cli(["tokonomi", "skill", "install", flag])?);
+            assert!(run_cli(["tokonomi", "skill", "unknown", flag]).is_err());
             let run = run_cli(["tokonomi", "agent", "run", flag])?;
             assert!(run.contains("agent run [--once]") && !run.contains("status"));
             #[cfg(feature = "hub")]
