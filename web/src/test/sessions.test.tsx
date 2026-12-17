@@ -462,6 +462,8 @@ it("shows a saved title and still opens the original session ID", async () => {
   vi.spyOn(hubFixture, "getSessions").mockReturnValue([session]);
   open("/sessions");
   const link = await screen.findByRole("link", { name: session.title });
+  const row = within(link.closest("tr")!);
+  expect(await row.findAllByRole("img", { name: "Claude Code logo" })).toHaveLength(2);
   expect(link).toHaveAttribute("title", session.session_id);
   expect(link.getAttribute("href")).toContain(session.session_id);
 });
