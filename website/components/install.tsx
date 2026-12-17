@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { trackInstallCopy } from "@/lib/analytics";
-import { commands, release, version } from "@/lib/release";
+import { commands, release } from "@/lib/release";
 
 const requirements = {
   macOS: "Apple Silicon or Intel · Requires Homebrew",
@@ -50,7 +50,7 @@ export function Install({ docs = false }: { docs?: boolean }) {
       <Command key={platform} platform={platform} />
       {docs && (
         <div className="requirements">
-          {requirements[platform]} <a href={release}>v{version}</a>
+          {requirements[platform]} <a href={release}>Latest stable release</a>
         </div>
       )}
       <noscript>
@@ -91,7 +91,7 @@ function Command({ platform }: { platform: Platform }) {
       return;
     }
     setMessage("Copied");
-    trackInstallCopy(platform, version);
+    trackInstallCopy(platform);
   }
 
   const copied = message === "Copied";
@@ -104,7 +104,7 @@ function Command({ platform }: { platform: Platform }) {
         <code>
           {platform === "Windows"
             ? command
-                .split(/(irm\b|^&)/)
+                .split(/(irm\b|iex\b)/)
                 .map((part, i) => (i % 2 ? <span key={i}>{part}</span> : part))
             : command}
         </code>
