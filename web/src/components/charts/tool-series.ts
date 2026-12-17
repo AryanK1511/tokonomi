@@ -19,20 +19,18 @@ function distance(left: string, right: string) {
 
 // A pair of custom palettes may supply identical colors, or match the panel itself.
 // Use a contrasting secondary color in the series while keeping the original badge.
-function chartColor(color: string, dark: boolean, used: string[]) {
-  const background = dark ? "#141414" : "#FFFCF6";
+function chartColor(color: string, used: string[]) {
+  const background = "#08090A";
   const score = (c: string) =>
     Math.min(distance(c, background) * 0.6, ...used.map((u) => distance(c, u)));
   if (score(color) > 65) return color;
-  const palette = dark
-    ? ["#FACC15", "#38BDF8", "#F472B6", "#34D399", "#C084FC", "#FB923C", "#C6E8FF", "#A3E635"]
-    : ["#A55005", "#0284C7", "#BE185D", "#047857", "#7C3AED", "#EA580C", "#374151", "#659418"];
+  const palette = ["#FACC15", "#38BDF8", "#F472B6", "#34D399", "#C084FC", "#FB923C", "#C6E8FF", "#A3E635"];
   const choose = (best: string, candidate: string) =>
     score(candidate) > score(best) ? candidate : best;
   const tint = palette.reduce(choose, color);
   if (score(tint) > 45) return tint;
   // Additional shades for large catalogs with repeated custom colors.
-  const levels = dark ? [70, 129, 192, 247] : [20, 73, 128, 180];
+  const levels = [70, 129, 192, 247];
   const shades = levels.flatMap((red) =>
     levels.flatMap((green) =>
       levels.map(
@@ -47,7 +45,6 @@ function chartColor(color: string, dark: boolean, used: string[]) {
 export function toolSeries(
   rows: Row[],
   catalog: ReturnType<typeof useCatalog>,
-  dark: boolean,
   measure: Measure = "cost",
 ) {
   const amounts = rows.map((row) =>
@@ -64,7 +61,7 @@ export function toolSeries(
   const colors: string[] = [];
   return ids.map((id) => {
     const { color, label } = catalog.meta(id);
-    const tint = chartColor(color, dark, colors);
+    const tint = chartColor(color, colors);
     colors.push(tint);
     const values = amounts.map((row) => (Object.hasOwn(row, id) ? row[id] : 0));
     return {
@@ -81,7 +78,6 @@ export type Series = { name: string; color: string; values: (number | bigint)[] 
 
 export function groupSeries(
   items: ReturnType<typeof toolSeries>,
-  dark: boolean,
   expanded: boolean,
 ): Series[] {
   const sorted = items
@@ -100,8 +96,7 @@ export function groupSeries(
     {
       name: "Other (" + rest.length + ")",
       color: chartColor(
-        dark ? "#A8A69C" : "#68645D",
-        dark,
+        "#A8A69C",
         leading.map(({ color }) => color),
       ),
       values: rest[0].values.map((_, i) =>

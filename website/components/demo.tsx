@@ -1,6 +1,6 @@
 "use client";
 
-import { trackDemoSession } from "./analytics";
+import { trackDemoSession } from "@/lib/analytics";
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 

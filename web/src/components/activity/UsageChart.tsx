@@ -5,7 +5,6 @@ import type { Measure } from "@/api/hub/types";
 import { groupSeries, seriesLimit, toolSeries, type Series } from "@/components/charts/tool-series";
 import { useCatalog } from "@/components/integrations/Catalog";
 import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
-import { useTheme } from "@/lib/theme";
 import { axisTickFormatter, formatBucket } from "@/lib/time";
 
 const EChart = lazy(async () => ({ default: (await import("@/components/charts/EChart")).EChart }));
@@ -24,7 +23,6 @@ function chartOptions(
   report: OverviewResponse,
   series: Series[],
   measure: Measure,
-  dark: boolean,
   zone: string,
 ): EChartsOption {
   const points = report.burn_series;
@@ -32,7 +30,7 @@ function chartOptions(
   const span = report.until_us - start;
   const baseline = points.map(() => 0);
   const axis = {
-    color: dark ? "#A6A49B" : "#69655C",
+    color: "#A6A49B",
     fontSize: 11,
     fontFamily: "IBM Plex Mono, monospace",
   };
@@ -74,7 +72,7 @@ function chartOptions(
       min: 0,
       minInterval: 1,
       splitNumber: 4,
-      splitLine: { lineStyle: { color: dark ? "#30302D" : "#E7E2D7" } },
+      splitLine: { lineStyle: { color: "#30302D" } },
       axisLabel: {
         ...axis,
         margin: 10,
@@ -122,7 +120,6 @@ function nearestPoint(points: BurnPoint[], us: number) {
 
 export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }: Props) {
   const catalog = useCatalog();
-  const dark = useTheme().theme === "dark";
   const [expanded, setExpanded] = useState(false);
   const [hover, setHover] = useState<number>();
   const [drag, setDrag] = useState<number>();
@@ -131,14 +128,14 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
   const start = report.since_us ?? points[0].start_us;
   const percent = (us: number) => ((us - start) / (report.until_us - start)) * 100;
   const { series, count, option } = useMemo(() => {
-    const items = toolSeries(report.burn_series, catalog, dark, measure);
-    const series = groupSeries(items, dark, expanded);
+    const items = toolSeries(report.burn_series, catalog, measure);
+    const series = groupSeries(items, expanded);
     return {
       series,
       count: items.length,
-      option: chartOptions(report, series, measure, dark, zone),
+      option: chartOptions(report, series, measure, zone),
     };
-  }, [catalog, report, measure, dark, expanded, zone]);
+  }, [catalog, report, measure, expanded, zone]);
   const format = (value: number | bigint) =>
     measure === "tokens" ? formatInteger(value) + " tokens" : formatUsdFromNanodollars(value);
   const title = (point: BurnPoint) => formatBucket(point.start_us, report.interval, zone);

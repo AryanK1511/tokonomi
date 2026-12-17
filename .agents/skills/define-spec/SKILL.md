@@ -26,7 +26,7 @@ Define behavior and locked test oracles before any production code is written.
 
 2. **Edit the subsystem spec in `spec/`:**
    - Each file in `spec/` covers one subsystem (`collection`, `store`, `config`, `agent`, `hub`, `web`). Put new rules in the file that owns the behavior and edit existing rules in place. Never add a file that amends another file; delete any sentence the change makes untrue.
-   - Add or refine EARS requirements (`R-<AREA>-<N>`) and universal invariants (`INV-<N>`), using `GLOSSARY.md` terms for every domain noun.
+   - Add or refine EARS requirements (`R-<AREA>-<N>`) and universal invariants (`INV-<N>`), using a `GLOSSARY.md` term when the glossary defines one. Do not add an entry for an ordinary word.
    - Use the 5 EARS patterns (`The`, `When`, `While`, `Where`, `If ... then`, always with `shall`) and tag every rule with `[golden|proptest|differential|negative|lint]`. If unsure about EARS syntax, forbidden weasel words, or formatting, read [ears.md](ears.md).
    - Do not duplicate Rust structs in `spec/`; bind rules to public boundaries only.
    - Present the diff to the user and wait for approval before writing tests.

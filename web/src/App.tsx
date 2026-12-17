@@ -6,7 +6,6 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { useHubStream } from "@/api/hub/stream";
 import { CatalogProvider } from "@/components/integrations/Catalog";
 import { AppShell } from "@/components/layout/AppShell";
-import { ThemeProvider } from "@/lib/theme";
 import { AnalyticsPage } from "@/pages/AnalyticsPage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { MachinesPage } from "@/pages/MachinesPage";
@@ -72,13 +71,11 @@ function Dashboard() {
 export function App() {
   const [queryClient] = useState(createAppQueryClient);
   return (
-    <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <HubRoutes />
-        </BrowserRouter>
-      </QueryClientProvider>
-    </ThemeProvider>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <HubRoutes />
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

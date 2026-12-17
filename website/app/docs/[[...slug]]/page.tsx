@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { DocsPage, DocsBody, DocsDescription, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import components from "fumadocs-ui/mdx";
 import { source } from "@/source";
-import { Install } from "@/app/install";
+import { Install } from "@/components/install";
 
 type Props = { params: Promise<{ slug?: string[] }> };
 

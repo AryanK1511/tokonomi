@@ -52,7 +52,7 @@ The dashboard behaviors below apply after sign-in.
 
 ## Overview and analytics
 
-- `R-VIEW-1` [golden, negative]: When rendering **Tools** in charts, filters, **Sessions** and settings, the web UI shall use the **Hub** catalog through generated API types, preserve existing tool colors, render local icons with accessible names and distinguishable chart colors in both themes and fall back to a monogram for missing or unsafe artwork without external requests.
+- `R-VIEW-1` [golden, negative]: When rendering **Tools** in charts, filters, **Sessions** and settings, the web UI shall use the **Hub** catalog through generated API types, preserve existing tool colors, render local icons with accessible names and distinguishable chart colors and fall back to a monogram for missing or unsafe artwork without external requests.
 - `R-VIEW-2` [golden]: When users select a range or multiple **Tools** through searchable filters, overview charts shall show only contributing **Tools**, preserve all totals and allow expansion of any grouped Other series.
 
 - `R-VIEW-8` [golden]: When opening Overview, the dashboard shall show token totals, **API-Equivalent Value** and usage trends for the selected range and filters before session detail. Switching the chart between tokens and **API-Equivalent Value** shall preserve the selected scope.
@@ -89,5 +89,5 @@ Use page components for composition, shared components for filters, charts and s
 The [Doop reference](https://doop-server.aryankhurana.com/c/mDEWoEMNiM) guides typography and colors. Overview prioritizes the time series and the contributing sessions.
 
 - `R-STYLE-1` [golden, lint]: The dashboard shall use Space Grotesk for headings and branding, Geist for body text and IBM Plex Mono for navigation, identifiers and data, with tabular numerals for comparable values.
-- `R-STYLE-2` [golden]: The dashboard shall persist the selected theme, default to a dark canvas (`#141414`, text `#F9F8F4`, accent `#DA7856`) and offer a light canvas (`#F8F6EF`, panels `#FFFCF6`, text `#262521`). Chart labels and status text shall identify series and state independently of color.
+- `R-STYLE-2` [golden]: The dashboard shall use a dark canvas (`#08090A`, text `#F9F8F4`, accent `#DA7856`). Chart labels and status text shall identify series and state independently of color.
 - `R-STYLE-3` [differential]: When rendering money and percentage shares, the dashboard shall preserve the **Hub**’s integer nanodollars and basis points through formatting, including values beyond JavaScript’s safe integer range.

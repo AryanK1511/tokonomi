@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 // Covers: R-NAV-1 R-NAV-2 R-NAV-3 R-STYLE-1 R-STYLE-2
-it("uses the local brand typefaces, saves the selected theme and preserves filters across activity destinations", async () => {
+it("uses the local brand typefaces and preserves filters across activity destinations", async () => {
   const user = userEvent.setup();
   renderAppAt("/?range=7d&tool=codex&tool=claude_code&interval=hour&model=gpt-5");
   const nav = within(await screen.findByRole("navigation", { name: "Primary" }));
@@ -41,25 +41,13 @@ it("uses the local brand typefaces, saves the selected theme and preserves filte
     "Settings",
   ]);
   expect(
-    screen.queryByRole("button", { name: /launch agent|resume session|send prompt/i }),
+    screen.queryByRole("button", { name: /launch agent|resume session|send prompt|switch to light theme/i }),
   ).toBeNull();
-  expect(document.documentElement).toHaveClass("dark");
   for (const name of ["geist", "space-grotesk", "ibm-plex-mono"]) expect(entry).toContain(name);
-  for (const token of [
-    "Space Grotesk",
-    "IBM Plex Mono",
-    "Geist",
-    "tabular-nums",
-    "#DA7856",
-    "#F8F6EF",
-    "#FFFCF6",
-    "#262521",
-    "#141414",
-    "#F9F8F4",
-  ]) {
+  for (const token of ["Space Grotesk", "IBM Plex Mono", "Geist", "tabular-nums", "#DA7856", "#08090A", "#F9F8F4"]) {
     expect(styles).toContain(token);
   }
-  await user.click(button(/switch to light theme/i));
+  expect(styles).not.toContain("#F8F6EF");
   await user.click(nav.getByRole("link", { name: "Sessions" }));
   await waitFor(() => expect(calls("sessions").length).toBeGreaterThan(0));
   const filters = calls("sessions").at(-1)!;
@@ -69,7 +57,6 @@ it("uses the local brand typefaces, saves the selected theme and preserves filte
   expect(filters.get("interval")).toBe("hour");
   cleanup();
   renderAppAt("/projects");
-  expect(document.documentElement).not.toHaveClass("dark");
 });
 
 // Covers: R-NAV-3 R-DRILL-1

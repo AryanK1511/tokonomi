@@ -12,9 +12,9 @@ export const metadata = {
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className="dark" suppressHydrationWarning>
       <body>
-        <RootProvider theme={{ defaultTheme: "dark", enableSystem: false }}>
+        <RootProvider theme={{ forcedTheme: "dark", defaultTheme: "dark", enableSystem: false, hotKey: false }}>
           {children}
         </RootProvider>
       </body>

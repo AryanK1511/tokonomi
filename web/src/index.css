@@ -7,31 +7,9 @@
 }
 
 :root {
-  color-scheme: light;
-  --bg-canvas: #F8F6EF;
-  --bg-panel: #FFFCF6;
-  --bg-elevated: #EEE9DD;
-  --bg-subtle: #F2EEE4;
-  --border-hairline: #E3DFD4;
-  --border-strong: #D3CEC0;
-  --text-primary: #262521;
-  --text-secondary: #55534C;
-  --text-muted: #6C675E;
-  --status-ok: #086744;
-  --status-warn: #8A5307;
-  --status-err: #B12642;
-  --chart-grid: #E7E2D7;
-  --chart-axis: #69655C;
-  --chart-tooltip-bg: #FFFCF6;
-  --chart-tooltip-border: #D3CEC0;
-  --accent: #a84423;
-  --rail: 224px;
-}
-
-:root.dark {
   color-scheme: dark;
-  --bg-canvas: #141414;
-  --bg-panel: #141414;
+  --bg-canvas: #08090A;
+  --bg-panel: #08090A;
   --bg-elevated: #252523;
   --bg-subtle: #191918;
   --border-hairline: #30302D;
@@ -47,6 +25,7 @@
   --chart-tooltip-bg: #20201E;
   --chart-tooltip-border: #42423E;
   --accent: #DA7856;
+  --rail: 224px;
 }
 
 @layer base {

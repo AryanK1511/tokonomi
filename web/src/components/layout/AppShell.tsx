@@ -4,18 +4,15 @@ import {
   BarChart3,
   Cpu,
   FolderGit2,
-  Moon,
   PanelLeft,
   Settings2,
   SquareTerminal,
-  Sun,
 } from "lucide-react";
 import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
 import type { HubStreamState } from "@/api/hub/stream";
 import { dimensions } from "@/api/hub/types";
 import { ActivityHeader } from "@/components/activity/ActivityHeader";
 import { ActivityClock } from "@/lib/activity";
-import { useTheme } from "@/lib/theme";
 import "./layout.css";
 
 const destinations = [
@@ -31,7 +28,6 @@ const statusText = { connected: "Hub connected", connecting: "Connecting", offli
 const sidebarKey = "tokonomi-sidebar-collapsed";
 
 function Navigation({ stream }: { stream: HubStreamState }) {
-  const { theme, toggleTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem(sidebarKey) === "true";
@@ -83,14 +79,6 @@ function Navigation({ stream }: { stream: HubStreamState }) {
           <span className={"dot " + stream.status} aria-hidden />
           <span>{statusText[stream.status]}</span>
         </span>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          title={theme === "dark" ? "Light theme" : "Dark theme"}
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-        >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
       </div>
     </aside>
   );

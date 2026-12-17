@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { trackInstallCopy } from "./analytics";
+import { trackInstallCopy } from "@/lib/analytics";
 import { repo } from "./brand";
 
 // Update the release link and pinned installers after the matching formula ships.

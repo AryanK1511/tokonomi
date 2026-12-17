@@ -1,11 +1,10 @@
 import Link from "next/link";
 import { ArrowDown, ArrowRight, ArrowUpRight } from "lucide-react";
-import { ActivityArt } from "./activity-art";
-import { Brand, repo } from "./brand";
-import { Controls } from "./controls";
-import { Demo } from "./demo";
-import { Install } from "./install";
-import "./home.css";
+import { ActivityArt } from "@/components/activity-art";
+import { Brand, repo } from "@/components/brand";
+import { Controls } from "@/components/controls";
+import { Demo } from "@/components/demo";
+import { Install } from "@/components/install";
 
 export default function Home() {
   return (
