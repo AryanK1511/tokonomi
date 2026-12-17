@@ -75,6 +75,10 @@ Confirm the machine appears under **Machines** on the Hub. To keep syncing, leav
 tokonomi agent run
 ```
 
+## Ask a coding agent about usage
+
+[Add Tokonomi instructions to your project's AGENTS.md](docs/coding-agents.md) so your coding agent can compare local token usage and costs.
+
 ## Contributing
 
 See the [contributing guide](CONTRIBUTING.md) to run Tokonomi from source, report a bug or open a pull request. Please follow our [code of conduct](CODE_OF_CONDUCT.md).

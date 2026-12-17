@@ -1,5 +1,7 @@
 # Coding agent instructions for Tokonomi
 
+For instructions to use the installed CLI in another project, see [Use Tokonomi from a coding agent](docs/coding-agents.md). The rules below apply when contributing to Tokonomi.
+
 - Definition of done
   - Rust: `scripts/hooks/verify.sh` passes.
   - Web: `just web-test` and `pnpm -C web typecheck` pass. CI runs both.
