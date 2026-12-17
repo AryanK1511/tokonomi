@@ -22,6 +22,23 @@ describe("Integrations", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  // Covers: R-VIEW-1
+  it("waits for inventory while the first usage scan is running", async () => {
+    const row = hub.integrations[0].machines[0];
+    Object.assign(row, { status: "missing", last_success_us: null, error: null });
+    const progress = vi.spyOn(hub, "getProgress").mockReturnValue({
+      machines: [{ machine_id: row.machine_id, status: "online", updated_at_us: null,
+        usage: { processed: 1, total: 3 }, capture: { processed: 0, total: 0 }, tools: {} }],
+    });
+    try {
+      renderAppAt("/settings?section=integrations");
+      const tool = within(await screen.findByRole("article", { name: "Claude Code" }));
+      expect(await tool.findByText("Scanning…")).toBeVisible();
+    } finally {
+      progress.mockRestore();
+    }
+  });
+
   // Covers: R-VIEW-1 R-VIEW-3
   it("searches one catalog, renders per-machine evidence and never loads unsafe artwork", async () => {
     const user = userEvent.setup();
