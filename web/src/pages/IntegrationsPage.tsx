@@ -79,14 +79,17 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
   const query = useIntegrationsQuery();
   const { data: machines } = useMachinesQuery();
   const { data: progress } = useProgressQuery();
-  const scanning = new Set(
-    progress?.machines
-      .filter((m) => m.status === "online" && (
-        m.usage.processed < m.usage.total ||
-        Object.values(m.tools).some((tool) => tool.indexing === "running")
-      ))
-      .map((m) => m.machine_id),
+  const stages = new Map(
+    progress?.machines.filter((m) => m.status === "online").map((m) => [m.machine_id, m.tools]),
   );
+  function scanning(machine: string, id: string) {
+    const tool = stages.get(machine)?.[id];
+    return !!tool && (
+      tool.indexing === "running" ||
+      tool.usage.processed < tool.usage.total ||
+      tool.capture.processed < tool.capture.total
+    );
+  }
   const { tools, local } = useCatalog();
   const hosts = new Map(machines?.map((m) => [m.machine_id, m.hostname]));
   const visible = tools.filter(
@@ -171,7 +174,7 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
                 <MachineState
                   key={row.machine_id}
                   row={row}
-                  scanning={scanning.has(row.machine_id)}
+                  scanning={scanning(row.machine_id, item.id)}
                   local={row.machine_id === local}
                   host={
                     row.machine_id === local
