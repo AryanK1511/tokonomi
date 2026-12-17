@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Brand, repo } from "@/components/brand";
+import { pageMetadata, preview, site } from "@/lib/metadata";
 import { Install } from "@/components/install";
 import { Controls } from "@/components/controls";
 import { DownloadActions, ReleaseLink } from "@/components/home/download";
@@ -15,6 +16,30 @@ import "./home/network.css";
 import "./home/trace-search.css";
 import "./home/closing.css";
 import "./home/static.css";
+
+const description =
+  "Track token usage, compare costs and investigate sessions across Claude Code, Codex, Gemini CLI and more with Tokonomi’s open-source, self-hosted dashboard.";
+
+export const metadata = pageMetadata(
+  "/",
+  "Tokonomi — Self-hosted AI coding token and cost tracker",
+  description,
+);
+
+const website = {
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  name: "Tokonomi",
+  url: `${site}/`,
+  about: {
+    "@type": "SoftwareSourceCode",
+    name: "Tokonomi",
+    description,
+    image: preview.url,
+    codeRepository: repo,
+    license: `${repo}/blob/main/LICENSE`,
+  },
+};
 
 function GitHub({ dark = false }: { dark?: boolean }) {
   return (
@@ -147,6 +172,10 @@ function Footer() {
 export default function Home() {
   return (
     <div id="film">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(website).replace(/</g, "\\u003c") }}
+      />
       <a className="skip" href="#investigate">
         Skip walkthrough
       </a>
@@ -159,8 +188,8 @@ export default function Home() {
               Understand your <em>AI spend</em>
             </h1>
             <p>
-              Track tokens, compare costs, and investigate usage spikes across AI coding tools on
-              local and remote machines. All in one self-hosted dashboard.
+              Tokonomi is a self-hosted dashboard for tracking token usage, comparing costs and
+              investigating spikes across AI coding tools and machines.
             </p>
             <DownloadActions />
           </section>

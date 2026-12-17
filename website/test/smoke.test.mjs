@@ -16,7 +16,15 @@ test("the production site serves the homepage, guides and search", async (t) => 
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;
   const documents = new Map();
-  const images = new Set(["/fuji.webp", "/shrine.webp"]);
+  const preview = "/tokonomi-moonlake.jpg";
+  const images = new Set(["/fuji.webp", "/shrine.webp", preview]);
+  const site = "https://tokonomi.sh";
+  const robots = await fetch(base + "/robots.txt");
+  assert.equal(robots.status, 200);
+  assert.ok((await robots.text()).includes(`Sitemap: ${site}/sitemap.xml`));
+  const sitemap = await fetch(base + "/sitemap.xml");
+  assert.equal(sitemap.status, 200);
+  const xml = await sitemap.text();
 
   for (const path of [
     "/",
@@ -29,6 +37,20 @@ test("the production site serves the homepage, guides and search", async (t) => 
     const response = await fetch(base + path, { redirect: "manual" });
     assert.equal(response.status, 200, path);
     const html = await response.text();
+    const head = html.split("</head>")[0];
+    const title = head.match(/<title>([^<]+)<\/title>/)?.[1];
+    assert.ok(title?.includes("Tokonomi"), path);
+    assert.ok(xml.includes(`<loc>${site}${path}</loc>`), path);
+    assert.ok(head.includes(`rel="canonical" href="${site}${path}"`), path);
+    assert.ok(head.includes(`property="og:url" content="${site}${path}"`), path);
+    assert.ok(head.includes(`property="og:title" content="${title}"`), path);
+    assert.ok(head.includes(`property="og:image" content="${site}${preview}"`), path);
+    assert.ok(head.includes('name="twitter:card" content="summary_large_image"'), path);
+    assert.ok(head.includes(`name="twitter:image" content="${site}${preview}"`), path);
+    if (path === "/") {
+      const json = html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)?.[1];
+      assert.equal(JSON.parse(json).about.name, "Tokonomi");
+    }
     const content = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
     documents.set(path, content);
     for (const [, src] of content.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)) {
