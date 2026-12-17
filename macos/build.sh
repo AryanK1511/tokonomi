@@ -59,7 +59,7 @@ for bundle in "$ext" "$app"; do
 <key>CFBundleExecutable</key><string>$name</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>$type</string>
-<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 $extra

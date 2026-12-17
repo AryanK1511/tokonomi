@@ -25,6 +25,8 @@ You need macOS 14 or later, Python 3, the Tokonomi CLI and Apple’s Command Lin
 
 You can quit the standalone window after setup. Press Command-O in the window to open the local dashboard.
 
+To check the desktop widget, focus a window beside it, then click the wallpaper. If macOS dims widgets, the ring uses shades of one color and the amounts stay visible. You can also swipe back from a full-screen app to check the transition between Spaces.
+
 ## What the numbers mean
 
 The estimate includes priced activity from today and the previous 29 calendar days. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.

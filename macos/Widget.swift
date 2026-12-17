@@ -8,7 +8,7 @@ struct Tool: Codable, Identifiable {
     let icon: Data?
 }
 
-struct Usage: TimelineEntry, Codable {
+struct Usage: Codable {
     let date: Date
     let tools: [Tool]
     let partial: Bool
@@ -16,14 +16,21 @@ struct Usage: TimelineEntry, Codable {
     static let empty = Usage(date: .distantPast, tools: [], partial: false)
 }
 
+struct SizedUsage: TimelineEntry {
+    let usage: Usage
+    let displaySize: CGSize
+    var date: Date { usage.date }
+}
+
 struct Provider: TimelineProvider {
-    func placeholder(in context: Context) -> Usage {
+    func placeholder(in context: Context) -> SizedUsage {
         let sample = [("claude_code", "Claude Code", 84.25), ("codex", "Codex", 54.30),
                       ("antigravity", "Antigravity", 16.45)]
-        return Usage(date: .now, tools: sample.map { id, name, cost in
+        let usage = Usage(date: .now, tools: sample.map { id, name, cost in
             let image = Bundle.main.url(forResource: id, withExtension: "png")
             return Tool(id: id, name: name, cost: cost, icon: image.flatMap { try? Data(contentsOf: $0) })
         }, partial: false)
+        return SizedUsage(usage: usage, displaySize: context.displaySize)
     }
 
     func read() -> Usage {
@@ -34,12 +41,15 @@ struct Provider: TimelineProvider {
         return entry
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (Usage) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : read())
+    func getSnapshot(in context: Context, completion: @escaping (SizedUsage) -> Void) {
+        completion(context.isPreview
+            ? placeholder(in: context)
+            : SizedUsage(usage: read(), displaySize: context.displaySize))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<Usage>) -> Void) {
-        completion(Timeline(entries: [read()], policy: .after(Date().addingTimeInterval(1800))))
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SizedUsage>) -> Void) {
+        let entry = SizedUsage(usage: read(), displaySize: context.displaySize)
+        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(1800))))
     }
 }
 
@@ -65,7 +75,12 @@ private struct ToolLogo: View {
     var body: some View {
         Group {
             if let bytes = tool.icon, let image = NSImage(data: bytes) {
-                Image(nsImage: image).resizable().scaledToFit()
+                let logo = Image(nsImage: image).resizable()
+                if #available(macOS 15, *) {
+                    logo.widgetAccentedRenderingMode(.desaturated).scaledToFit()
+                } else {
+                    logo.scaledToFit()
+                }
             } else {
                 Image(systemName: tool.id == "other" ? "ellipsis.circle.fill" : "app.fill")
                     .resizable().scaledToFit().foregroundStyle(tool.color)
@@ -90,27 +105,32 @@ private struct Amount: View {
 private struct AllocationRing: View {
     let tools: [Tool]
     let total: Double
+    let diameter: CGFloat
+    @Environment(\.widgetRenderingMode) private var mode
 
     var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width * 0.09
-            ZStack {
-                if total <= 0 {
-                    Circle().stroke(.quaternary, lineWidth: width)
-                } else {
-                    ForEach(tools.indices, id: \.self) { i in
-                        let start = tools.prefix(i).reduce(0) { $0 + $1.cost } / total
-                        let share = tools[i].cost / total
-                        let gap = share >= 1 ? 0 : min(share / 5, 0.0035)
-                        if share > 0 {
-                            Circle().trim(from: start + gap, to: start + share - gap)
-                                .stroke(tools[i].color.gradient, lineWidth: width)
+        let width = diameter * 0.09
+        ZStack {
+            if total <= 0 {
+                Circle().stroke(.quaternary, lineWidth: width)
+            } else {
+                ForEach(tools.indices, id: \.self) { i in
+                    let start = tools.prefix(i).reduce(0) { $0 + $1.cost } / total
+                    let share = tools[i].cost / total
+                    let gap = share >= 1 ? 0 : min(share / 5, 0.0035)
+                    if share > 0 {
+                        let arc = Circle().trim(from: start + gap, to: start + share - gap)
+                        if mode == .fullColor {
+                            arc.stroke(tools[i].color.gradient, lineWidth: width)
+                        } else {
+                            arc.stroke(.primary, lineWidth: width)
+                                .opacity(1 - 0.27 * Double(i))
                         }
                     }
                 }
             }
-            .padding(width / 2).rotationEffect(.degrees(-90))
         }
+        .padding(width / 2).rotationEffect(.degrees(-90))
         .accessibilityHidden(true)
     }
 }
@@ -118,6 +138,7 @@ private struct AllocationRing: View {
 struct Spending: View {
     let family: WidgetFamily
     let entry: Usage
+    var contentSize: CGSize?
 
     // Keep the visible amounts and the ring in agreement even for larger fleets.
     private var rows: [Tool] {
@@ -138,68 +159,75 @@ struct Spending: View {
                     Text("No usage in the last 30 days").font(.headline)
                 }
             }.multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let contentSize {
+            breakdown(size: contentSize)
         } else {
-            let tools = rows
-            let total = tools.reduce(0) { $0 + $1.cost }
             GeometryReader { proxy in
-                let size = proxy.size
-                if family == .systemSmall {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(entry.partial ? "30 days · Partial estimate" : "30 days · API estimate")
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                        Amount(value: total, size: 25)
-                        Spacer(minLength: 2)
-                        ForEach(tools) { tool in
-                            HStack(spacing: 3) {
-                                ToolLogo(tool: tool, size: min(24, size.height * 0.17))
-                                Text(tool.id == "claude_code" ? "Claude" : tool.name)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .lineLimit(1).minimumScaleFactor(0.8)
-                                Spacer(minLength: 0)
-                                Amount(value: tool.cost, size: 12)
-                                    .frame(maxWidth: tool.cost >= 1000 ? size.width * 0.44 : nil, alignment: .trailing)
-                                    .layoutPriority(1)
-                            }
-                            .frame(maxHeight: (size.height - 44) / 3)
-                            .accessibilityElement(children: .combine)
-                        }
-                        if tools.count < 3 { Spacer(minLength: 0) }
-                    }.frame(width: size.width, height: size.height)
-                } else {
-                    let diameter = min(size.height, size.width * 0.46)
-                    HStack(spacing: size.width * 0.077) {
-                        ZStack {
-                            AllocationRing(tools: tools, total: total)
-                            VStack(spacing: 2) {
-                                Text("Last 30 days").lineLimit(1)
-                                Amount(value: total, size: diameter * 0.175)
-                                Text(entry.partial ? "Partial estimate" : "API estimate")
-                                    .lineLimit(1).minimumScaleFactor(0.85)
-                            }
-                            .font(.system(size: diameter * 0.083, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: diameter * 0.70)
-                            .accessibilityElement(children: .combine)
-                        }.frame(width: diameter, height: diameter)
-                        VStack(spacing: 0) {
-                            ForEach(tools) { tool in
-                                HStack(spacing: 10) {
-                                    ToolLogo(tool: tool, size: diameter * 0.26)
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        Text(tool.name).font(.system(size: 12, weight: .medium))
-                                            .foregroundStyle(.secondary).lineLimit(1)
-                                        Amount(value: tool.cost, size: diameter * 0.123)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: diameter / 3, alignment: .leading)
-                                .accessibilityElement(children: .combine)
-                            }
-                        }
-                    }.frame(width: size.width, height: size.height)
-                }
+                breakdown(size: proxy.size)
             }
             .help(Text("Estimated API value in USD. Updated \(entry.date.formatted())."))
+        }
+    }
+
+    private func breakdown(size: CGSize) -> some View {
+        let tools = rows
+        let total = tools.reduce(0) { $0 + $1.cost }
+        return Group {
+            if family == .systemSmall {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(entry.partial ? "30 days · Partial estimate" : "30 days · API estimate")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Amount(value: total, size: 25).widgetAccentable()
+                    Spacer(minLength: 2)
+                    ForEach(tools) { tool in
+                        HStack(spacing: 3) {
+                            ToolLogo(tool: tool, size: min(24, size.height * 0.17))
+                            Text(tool.id == "claude_code" ? "Claude" : tool.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                            Spacer(minLength: 0)
+                            Amount(value: tool.cost, size: 12)
+                                .frame(maxWidth: tool.cost >= 1000 ? size.width * 0.44 : nil, alignment: .trailing)
+                                .layoutPriority(1)
+                        }
+                        .frame(maxHeight: (size.height - 44) / 3)
+                        .accessibilityElement(children: .combine)
+                    }
+                    if tools.count < 3 { Spacer(minLength: 0) }
+                }.frame(width: size.width, height: size.height)
+            } else {
+                let diameter = min(size.height, size.width * 0.46)
+                HStack(spacing: size.width * 0.077) {
+                    ZStack {
+                        AllocationRing(tools: tools, total: total, diameter: diameter)
+                        VStack(spacing: 2) {
+                            Text("Last 30 days").lineLimit(1)
+                            Amount(value: total, size: diameter * 0.175).widgetAccentable()
+                            Text(entry.partial ? "Partial estimate" : "API estimate")
+                                .lineLimit(1).minimumScaleFactor(0.85)
+                        }
+                        .font(.system(size: diameter * 0.083, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: diameter * 0.70)
+                        .accessibilityElement(children: .combine)
+                    }.frame(width: diameter, height: diameter)
+                    VStack(spacing: 0) {
+                        ForEach(tools) { tool in
+                            HStack(spacing: 10) {
+                                ToolLogo(tool: tool, size: diameter * 0.26)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(tool.name).font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.secondary).lineLimit(1)
+                                    Amount(value: tool.cost, size: diameter * 0.123)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: diameter / 3, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }.frame(width: size.width, height: size.height)
+            }
         }
     }
 }
@@ -207,11 +235,15 @@ struct Spending: View {
 #if WIDGET
 struct WidgetContent: View {
     @Environment(\.widgetFamily) var family
-    let entry: Usage
+    let entry: SizedUsage
+
     var body: some View {
-        Spending(family: family, entry: entry)
-            .padding(family == .systemSmall ? 12 : 14)
-            .containerBackground(.regularMaterial, for: .widget)
+        // Lay out both desktop appearances at the size supplied by WidgetKit.
+        let inset: CGFloat = family == .systemSmall ? 12 : 14
+        let size = CGRect(origin: .zero, size: entry.displaySize).insetBy(dx: inset, dy: inset).size
+        Spending(family: family, entry: entry.usage, contentSize: size)
+            .padding(inset)
+            .containerBackground(.fill.tertiary, for: .widget)
     }
 }
 
