@@ -1,10 +1,10 @@
 # Tokonomi for macOS
 
-See the last 30 days of local usage on your desktop or in Notification Centre. The small widget lists tools and USD estimates. The medium widget adds a ring showing each tool’s share.
+See local usage on your desktop or in Notification Centre. The small widget lists tools and their estimated value or token counts. The medium widget adds a ring showing each tool’s share.
 
 ## Install or update
 
-You need macOS 14 or later, Python 3, the Tokonomi CLI and Apple’s Command Line Tools with the macOS 26 SDK or newer. Full Xcode and an Apple developer account are optional for local builds.
+You need macOS 14 or later, Python 3.9 or later, the Tokonomi CLI and Apple’s Command Line Tools with the macOS 26 SDK or newer. Full Xcode and an Apple developer account are optional for local builds.
 
 1. **Set up the prerequisites.** Skip the commands for tools you already have. Finish Apple’s installer before continuing.
 
@@ -27,11 +27,15 @@ You can quit the standalone window after setup. Press Command-O in the window to
 
 To check the desktop widget, focus a window beside it, then click the wallpaper. If macOS dims widgets, the ring uses shades of one color and the amounts stay visible. You can also swipe back from a full-screen app to check the transition between Spaces.
 
+## Change the display
+
+Open `~/Applications/Tokonomi.app` and click **Tokonomi** at the top of the window. Choose **Today**, **Last 7 days**, **Last 30 days** or **This month**. Pick **API estimate** for USD or **Tokens** for token counts. The app and both widget sizes share these settings. The helper refreshes after a change. macOS decides when to redraw desktop widgets.
+
 ## What the numbers mean
 
-The estimate includes priced activity over the previous 720 hours through the refresh time, matching the dashboard’s rolling 30-day window. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
+The default is a USD estimate for the last 30 days. The 7- and 30-day periods are rolling windows ending at refresh time. Today and This month start at midnight in the configured reporting time zone, or the Mac’s local time zone if none is set. A dash means the tool has no price. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
 
-The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. The snapshot contains tool names, IDs, totals, a timestamp, collection warnings and the partial flag. It contains no transcripts or Hub credentials.
+The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. Only the app can write display settings to the adjacent `preferences/` directory. The snapshot contains tool names, IDs, totals, a timestamp, display settings, collection warnings and pricing status. It contains no transcripts or Hub credentials.
 
 Both targets bundle the tool logos. The scheduled helper checks the database and write-ahead log for changes every five minutes. It skips unchanged snapshots and runs a report at least every 30 minutes while the Mac is awake so old events can expire.
 

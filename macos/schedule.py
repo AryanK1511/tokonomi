@@ -14,9 +14,12 @@ helper = home / "Applications/Tokonomi.app/Contents/Resources/refresh.py"
 cli = shutil.which("tokonomi")
 if not cli:
     sys.exit("Install tokonomi first")
+preferences = home / ".local/share/tokonomi-widget/preferences"
+preferences.mkdir(mode=0o700, parents=True, exist_ok=True)
 command = [sys.executable, str(helper), cli]
 subprocess.run(command, check=True)
-job = dict(Label=label, ProgramArguments=command + ["--scheduled"], StartInterval=300, RunAtLoad=True, Umask=63)
+job = dict(Label=label, ProgramArguments=command + ["--scheduled"], StartInterval=300,
+           WatchPaths=[str(preferences)], RunAtLoad=True, Umask=63)
 domain = f"gui/{os.getuid()}"
 service = f"{domain}/{label}"
 loaded = subprocess.run(["launchctl", "print", service], capture_output=True).returncode == 0

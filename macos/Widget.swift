@@ -5,6 +5,10 @@ struct Tool: Codable, Identifiable {
     let id: String
     let name: String
     let cost: Double
+    var tokens: Double?
+    var unavailable: Bool?
+
+    func value(_ useTokens: Bool) -> Double { useTokens ? tokens ?? 0 : cost }
 }
 
 struct Usage: Codable {
@@ -12,6 +16,24 @@ struct Usage: Codable {
     let tools: [Tool]
     let partial: Bool
     var warning: String?
+    var period: String?
+    var showTokens: Bool?
+
+    var useTokens: Bool { showTokens == true }
+
+    var periodName: String {
+        switch period {
+        case "today": return "Today"
+        case "month": return "This month"
+        case "7d": return "Last 7 days"
+        default: return "Last 30 days"
+        }
+    }
+
+    var measure: String {
+        if useTokens { return "Tokens" }
+        return partial ? "Partial estimate" : "API estimate"
+    }
 
     var notice: String? {
         if date != .distantPast && date.timeIntervalSinceNow < -3600 { return "Update overdue" }
@@ -100,9 +122,20 @@ private struct ToolLogo: View {
 private struct Amount: View {
     let value: Double
     let size: CGFloat
+    let tokens: Bool
+    var unavailable = false
 
     var body: some View {
-        Text(value, format: .currency(code: "USD").presentation(.narrow))
+        Group {
+            if unavailable && !tokens {
+                Text("—").accessibilityLabel("Price unavailable")
+            } else if tokens {
+                Text(value, format: .number.notation(.compactName).precision(.significantDigits(1...4)))
+                    .accessibilityLabel(Text("\(value.formatted(.number)) tokens"))
+            } else {
+                Text(value, format: .currency(code: "USD").presentation(.narrow))
+            }
+        }
             .font(.system(size: size, weight: .semibold, design: .rounded))
             .foregroundStyle(.primary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.62)
     }
@@ -112,6 +145,7 @@ private struct AllocationRing: View {
     let tools: [Tool]
     let total: Double
     let diameter: CGFloat
+    let useTokens: Bool
     @Environment(\.widgetRenderingMode) private var mode
 
     var body: some View {
@@ -121,8 +155,8 @@ private struct AllocationRing: View {
                 Circle().stroke(.quaternary, lineWidth: width)
             } else {
                 ForEach(tools.indices, id: \.self) { i in
-                    let start = tools.prefix(i).reduce(0) { $0 + $1.cost } / total
-                    let share = tools[i].cost / total
+                    let start = tools.prefix(i).reduce(0) { $0 + $1.value(useTokens) } / total
+                    let share = tools[i].value(useTokens) / total
                     let gap = share >= 1 ? 0 : min(share / 5, 0.0035)
                     if share > 0 {
                         let arc = Circle().trim(from: start + gap, to: start + share - gap)
@@ -149,9 +183,11 @@ struct Spending: View {
     // Keep the visible amounts and the ring in agreement even for larger fleets.
     private var rows: [Tool] {
         guard entry.tools.count > 3 else { return entry.tools }
-        let rest = entry.tools.dropFirst(2).reduce(0) { $0 + $1.cost }
+        let rest = entry.tools.dropFirst(2)
         return Array(entry.tools.prefix(2)) + [Tool(id: "other", name: String(localized: "Other"),
-                                                     cost: rest)]
+                                                     cost: rest.reduce(0) { $0 + $1.cost },
+            tokens: rest.reduce(0) { $0 + ($1.tokens ?? 0) },
+            unavailable: rest.allSatisfy { $0.unavailable == true })]
     }
 
     var body: some View {
@@ -162,7 +198,7 @@ struct Spending: View {
                     Text("Usage unavailable").font(.headline)
                     Text("Open the dashboard to check usage.").font(.caption)
                 } else {
-                    Text(entry.notice ?? "No usage in the last 30 days").font(.headline)
+                    Text(entry.notice ?? "No usage · \(entry.periodName)").font(.headline)
                 }
             }.multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let contentSize {
@@ -171,20 +207,22 @@ struct Spending: View {
             GeometryReader { proxy in
                 breakdown(size: proxy.size)
             }
-            .help(Text("Estimated API value in USD. Updated \(entry.date.formatted())."))
+            .help(Text("\(entry.measure). Updated \(entry.date.formatted())."))
         }
     }
 
     private func breakdown(size: CGSize) -> some View {
         let tools = rows
-        let total = tools.reduce(0) { $0 + $1.cost }
+        let tokens = entry.useTokens
+        let total = tools.reduce(0) { $0 + $1.value(tokens) }
+        let unavailable = tools.allSatisfy { $0.unavailable == true }
         return Group {
             if family == .systemSmall {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(entry.notice ?? (entry.partial ? "30 days · Partial estimate" : "30 days · API estimate"))
+                    Text(entry.notice ?? "\(entry.periodName) · \(entry.measure)")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
-                    Amount(value: total, size: 25).widgetAccentable()
+                    Amount(value: total, size: 25, tokens: tokens, unavailable: unavailable).widgetAccentable()
                     Spacer(minLength: 2)
                     ForEach(tools) { tool in
                         HStack(spacing: 3) {
@@ -193,8 +231,8 @@ struct Spending: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1).minimumScaleFactor(0.8)
                             Spacer(minLength: 0)
-                            Amount(value: tool.cost, size: 12)
-                                .frame(maxWidth: tool.cost >= 1000 ? size.width * 0.44 : nil, alignment: .trailing)
+                            Amount(value: tool.value(tokens), size: 12, tokens: tokens, unavailable: tool.unavailable == true)
+                                .frame(maxWidth: !tokens && tool.cost >= 1000 ? size.width * 0.44 : nil, alignment: .trailing)
                                 .layoutPriority(1)
                         }
                         .frame(maxHeight: (size.height - 44) / 3)
@@ -206,11 +244,11 @@ struct Spending: View {
                 let diameter = min(size.height, size.width * 0.46)
                 HStack(spacing: size.width * 0.077) {
                     ZStack {
-                        AllocationRing(tools: tools, total: total, diameter: diameter)
+                        AllocationRing(tools: tools, total: total, diameter: diameter, useTokens: tokens)
                         VStack(spacing: 2) {
-                            Text(entry.notice ?? "Last 30 days").lineLimit(1).minimumScaleFactor(0.75)
-                            Amount(value: total, size: diameter * 0.175).widgetAccentable()
-                            Text(entry.partial ? "Partial estimate" : "API estimate")
+                            Text(entry.notice ?? entry.periodName).lineLimit(1).minimumScaleFactor(0.75)
+                            Amount(value: total, size: diameter * 0.175, tokens: tokens, unavailable: unavailable).widgetAccentable()
+                            Text(entry.measure)
                                 .lineLimit(1).minimumScaleFactor(0.85)
                         }
                         .font(.system(size: diameter * 0.083, weight: .medium))
@@ -225,7 +263,7 @@ struct Spending: View {
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(tool.name).font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(.secondary).lineLimit(1)
-                                    Amount(value: tool.cost, size: diameter * 0.123)
+                                    Amount(value: tool.value(tokens), size: diameter * 0.123, tokens: tokens, unavailable: tool.unavailable == true)
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: diameter / 3, alignment: .leading)
@@ -261,7 +299,7 @@ struct TokonomiWidget: Widget {
         }
         .contentMarginsDisabled()
         .configurationDisplayName("Tokonomi")
-        .description("Estimated API value by tool over the last 30 days.")
+        .description("See tokens or API estimates by tool. Choose a period in Tokonomi.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

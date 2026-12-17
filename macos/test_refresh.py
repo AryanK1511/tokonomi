@@ -45,7 +45,7 @@ class RefreshTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from refresh import refresh
-        sample = json.dumps({"breakdowns": [{"key": "codex", "cost_nanodollars": 42}],
+        sample = json.dumps({"breakdowns": [{"key": "codex", "cost_nanodollars": 42, "total_tokens": 8}],
                              "unpriced_events": 0})
         with tempfile.TemporaryDirectory() as tmp, patch("refresh.Path.home", return_value=Path(tmp)), \
                 patch("refresh.collector_warning", return_value=None), \
@@ -73,3 +73,25 @@ class RefreshTests(unittest.TestCase):
             self.assertIsNone(collector_warning({}))
             self.assertEqual(collector_warning({"hub": {"local_collection": False}}),
                              "Check collection")
+
+
+class DisplayTests(unittest.TestCase):
+    def test_calendar_periods_use_the_offset_at_midnight(self):
+        now = datetime.fromisoformat("2026-11-01T18:00:00+00:00")
+        for period in ("today", "month"):
+            self.assertEqual(report_args(now, period, "America/Toronto")[-3],
+                             "2026-11-01T04:00:00+00:00")
+        self.assertEqual(report_args(now, "7d")[-3], "2026-10-25T18:00:00.000001+00:00")
+
+    def test_sort_by_selected_metric_and_preserve_unknown_prices(self):
+        from refresh import summarize
+        report = {"unpriced_events": 1, "breakdowns": [
+            {"key": "codex", "total_tokens": 500, "cost_nanodollars": 0, "pricing_status": "unavailable"},
+            {"key": "pi", "total_tokens": 10, "cost_nanodollars": 1000000000, "pricing_status": "complete"},
+        ]}
+        now = datetime.now(timezone.utc)
+        by_value = summarize(report, now, None, "today", False)
+        by_tokens = summarize(report, now, None, "7d", True)
+        self.assertEqual(by_value["tools"][0]["cost"], 1)
+        self.assertEqual(by_tokens["tools"][0]["tokens"], 500)
+        self.assertTrue(by_tokens["tools"][0]["unavailable"])

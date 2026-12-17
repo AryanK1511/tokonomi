@@ -1,5 +1,6 @@
 """Publish local aggregates for the Mac widget without Hub credentials."""
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,19 @@ import sys
 import tempfile
 
 
-def report_args(now):
-    # The Hub uses [now + 1us - 30 days, now + 1us). The CLI includes both ends.
-    since = now - timedelta(days=30) + timedelta(microseconds=1)
+def report_args(now, period="30d", zone=None):
+    if period in ("today", "month"):
+        local = now.astimezone(ZoneInfo(zone)) if zone else now.astimezone()
+        midnight = datetime.combine(local.date(), datetime.min.time())
+        if period == "month":
+            midnight = midnight.replace(day=1)
+        # Resolve the offset at midnight, including on clock-change days.
+        if zone:
+            midnight = midnight.replace(tzinfo=ZoneInfo(zone))
+        since = midnight.astimezone(timezone.utc)
+    else:
+        # The Hub uses [now + 1us - duration, now + 1us). The CLI includes both ends.
+        since = now - timedelta(days=7 if period == "7d" else 30) + timedelta(microseconds=1)
     return ["local", "--no-scan", "--json", "--by", "tool",
             "--since", since.isoformat(), "--until", now.isoformat()]
 
@@ -48,7 +59,7 @@ def collector_warning(config):
     if jobs.returncode:
         return None
     services = {"sh.tokonomi.agent"}
-    if config.get("hub", {}).get("local_collection", True):
+    if (config.get("hub") or {}).get("local_collection", True):
         services.add("sh.tokonomi.hub")
     enabled = [line.split() for line in jobs.stdout.splitlines()
                if line.split() and line.split()[-1] in services]
@@ -57,15 +68,16 @@ def collector_warning(config):
     return "Collector stopped" if enabled else "Check collection"
 
 
-def summarize(report, now, warning):
+def summarize(report, now, warning, period, tokens):
     tools = [dict(id=row["key"], name=row["key"].replace("_", " ").title(),
-                  cost=int(row["cost_nanodollars"]) / 1e9)
+                  cost=int(row["cost_nanodollars"]) / 1e9, tokens=int(row["total_tokens"]),
+                  unavailable=row.get("pricing_status") == "unavailable")
              for row in report["breakdowns"]]
-    tools.sort(key=lambda tool: -tool["cost"])
+    tools.sort(key=lambda tool: -tool["tokens" if tokens else "cost"])
     if report.get("unresolved_repairs"):
         warning = "Check collection"
     return dict(date=now.timestamp(), tools=tools, partial=bool(report["unpriced_events"]),
-                warning=warning)
+                warning=warning, period=period, showTokens=tokens)
 
 
 def refresh(cli, scheduled=False):
@@ -75,13 +87,25 @@ def refresh(cli, scheduled=False):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = folder / "usage.json"
     previous = load(target)
+    if not isinstance(previous.get("date"), (float, int)):
+        previous = {}
     now = datetime.now(timezone.utc)
     warning = collector_warning(config)
-    if (scheduled and warning == previous.get("warning")
+    options = load(folder / "preferences/display.json")
+    period = options.get("period", "30d")
+    if period not in ("today", "7d", "30d", "month"):
+        period = "30d"
+    tokens = options.get("showTokens") is True
+    args = report_args(now, period, config.get("reporting_time_zone"))
+    same_period = previous.get("period") == period
+    if period in ("today", "month") and same_period:
+        same_period = previous["date"] >= datetime.fromisoformat(args[-3]).timestamp()
+    if (scheduled and same_period and previous.get("showTokens") == tokens
+            and warning == previous.get("warning")
             and not needs_report(home, config, previous, now)):
         return
-    report = json.loads(subprocess.check_output([cli, *report_args(now)], timeout=120))
-    data = summarize(report, now, warning)
+    report = json.loads(subprocess.check_output([cli, *args], timeout=120))
+    data = summarize(report, now, warning, period, tokens)
     if (scheduled and 0 <= data["date"] - previous.get("date", 0) < 1800
             and data == dict(previous, date=data["date"])):
         return

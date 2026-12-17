@@ -40,11 +40,13 @@ cp refresh.py ../website/public/tools/*.png "$app/Contents/Resources/"
 mkdir -p "$ext/Contents/Resources"
 cp ../website/public/tools/*.png "$ext/Contents/Resources/"
 for bundle in "$ext" "$app"; do
+  entitlements=Host.entitlements
   name=Tokonomi
   id=sh.tokonomi.desktop
   type=APPL
   extra='<key>CFBundleIconFile</key><string>Tokonomi.icns</string>'
   if [[ "$bundle" == "$ext" ]]; then
+    entitlements=Usage.entitlements
     name=Usage
     id=$id.Usage
     type=XPC!
@@ -59,14 +61,14 @@ for bundle in "$ext" "$app"; do
 <key>CFBundleExecutable</key><string>$name</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>$type</string>
-<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 $extra
 </dict></plist>
 PLIST
   printf "%s????" "$type" > "$bundle/Contents/PkgInfo"
-  codesign -f -s "${IDENTITY:--}" --entitlements Usage.entitlements "$bundle"
+  codesign -f -s "${IDENTITY:--}" --entitlements "$entitlements" "$bundle"
 done
 codesign --verify --deep --strict "$app"
 if [[ -d "$dest" ]]; then
