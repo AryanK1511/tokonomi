@@ -1,9 +1,33 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-app="$HOME/Applications/Tokonomi.app"
+dest="$HOME/Applications/Tokonomi.app"
+case "${1:-}" in
+  --install)
+    command -v tokonomi >/dev/null || { echo "Install the Tokonomi CLI first. See macos/README.md." >&2; exit 1; }
+    command -v python3 >/dev/null || { echo "Install Python 3 first." >&2; exit 1; }
+    ;;
+  "") ;;
+  *) echo "Usage: bash macos/build.sh [--install]" >&2; exit 1 ;;
+esac
+if [[ -e "$dest" || -L "$dest" ]]; then
+  if [[ "${1:-}" != --install || -L "$dest" || ! -f "$dest/Contents/Resources/refresh.py" ||
+        "$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")" != sh.tokonomi.desktop ]]; then
+    echo "Move the existing $dest aside first." >&2
+    exit 1
+  fi
+  if ps -x -o comm= | grep -Fxq "$dest/Contents/MacOS/Tokonomi"; then
+    echo "Quit Tokonomi with Command-Q, then run this command again." >&2
+    exit 1
+  fi
+fi
+
+# Build and verify before touching a previous installation.
+mkdir -p "$HOME/Applications"
+stage=$(mktemp -d "$HOME/Applications/.tokonomi.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Tokonomi.app"
 ext="$app/Contents/PlugIns/Usage.appex"
-test ! -e "$app" || { echo "Move the existing Tokonomi.app aside first"; exit 1; }
 mkdir -p "$ext/Contents/MacOS" "$app/Contents/"{MacOS,Resources}
 target="$(uname -m)-apple-macos14"
 # Match Xcode's extension entry point so macOS bootstraps WidgetKit before Swift main.
@@ -11,6 +35,7 @@ swiftc -target "$target" -O -parse-as-library -D WIDGET -application-extension \
   -Xlinker -e -Xlinker _NSExtensionMain -module-name TokonomiUsage \
   Shared.swift Widget.swift -o "$ext/Contents/MacOS/Usage"
 swiftc -target "$target" Shared.swift Widget.swift Host.swift -o "$app/Contents/MacOS/Tokonomi"
+bash icon.sh "$app/Contents/Resources/Tokonomi.icns"
 cp refresh.py ../website/public/tools/*.png "$app/Contents/Resources/"
 mkdir -p "$ext/Contents/Resources"
 cp ../website/public/tools/{claude_code,codex,antigravity}.png "$ext/Contents/Resources/"
@@ -18,7 +43,7 @@ for bundle in "$ext" "$app"; do
   name=Tokonomi
   id=sh.tokonomi.desktop
   type=APPL
-  extra=""
+  extra='<key>CFBundleIconFile</key><string>Tokonomi.icns</string>'
   if [[ "$bundle" == "$ext" ]]; then
     name=Usage
     id=$id.Usage
@@ -34,7 +59,7 @@ for bundle in "$ext" "$app"; do
 <key>CFBundleExecutable</key><string>$name</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>$type</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 $extra
@@ -44,6 +69,23 @@ PLIST
   codesign -f -s "${IDENTITY:--}" --entitlements Usage.entitlements "$bundle"
 done
 codesign --verify --deep --strict "$app"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
-pluginkit -a "$ext"
-echo "Built $app. Refresh the snapshot and open the app before searching Edit Widgets."
+if [[ -d "$dest" ]]; then
+  backup="$HOME/.local/share/tokonomi-widget"
+  mkdir -p -m 700 "$backup"
+  ditto -c -k --keepParent "$dest" "$stage/previous.zip"
+  mv "$stage/previous.zip" "$backup/previous.zip"
+  mv "$dest" "$stage/previous.bundle"
+fi
+if ! mv "$app" "$dest"; then
+  if [[ -d "$stage/previous.bundle" ]]; then mv "$stage/previous.bundle" "$dest"; fi
+  exit 1
+fi
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
+pluginkit -a "$dest/Contents/PlugIns/Usage.appex"
+if [[ "${1:-}" == --install ]]; then
+  python3 schedule.py
+  open "$dest"
+  echo "Right-click the desktop, choose Edit Widgets and search for Tokonomi."
+else
+  echo "Built $dest. Refresh the snapshot and open the app before searching Edit Widgets."
+fi

@@ -1,10 +1,11 @@
-"""Register a per-user half-hourly refresh after verifying the first snapshot."""
-import plistlib
+"""Refresh once, then keep a single per-user launch agent up to date."""
+import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
-import os
+import tempfile
 
 home = Path.home()
 label = "sh.tokonomi.widget.refresh"
@@ -15,8 +16,17 @@ if not cli:
     sys.exit("Install tokonomi first")
 command = [sys.executable, str(helper), cli]
 subprocess.run(command, check=True)
+job = dict(Label=label, ProgramArguments=command, StartInterval=1800, RunAtLoad=True, Umask=63)
+domain = f"gui/{os.getuid()}"
+service = f"{domain}/{label}"
+loaded = subprocess.run(["launchctl", "print", service], capture_output=True).returncode == 0
 plist.parent.mkdir(parents=True, exist_ok=True)
-with plist.open("xb") as stream:
-    plistlib.dump(dict(Label=label, ProgramArguments=command,
-                       StartInterval=1800, RunAtLoad=True, Umask=63), stream)
-subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)], check=True)
+if not plist.exists() or plistlib.loads(plist.read_bytes()) != job:
+    with tempfile.NamedTemporaryFile(dir=plist.parent, delete=False) as stream:
+        plistlib.dump(job, stream)
+    Path(stream.name).replace(plist)
+    if loaded:
+        subprocess.run(["launchctl", "bootout", service], check=True)
+        loaded = False
+if not loaded:
+    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)

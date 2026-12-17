@@ -22,6 +22,8 @@ Run the command for your operating system and follow any PATH instructions from 
 brew install aryank1511/tap/tokonomi
 ```
 
+On a Mac, you can also [install the desktop and Notification Centre widget](macos/README.md).
+
 **Linux** · Requires curl, Python 3 and OpenSSL
 
 ```sh

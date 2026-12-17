@@ -1,40 +1,71 @@
 # Tokonomi for macOS
 
-## Install the app and widget
+See the last 30 days of local usage on your desktop or in Notification Centre. The small widget lists tools and USD estimates. The medium widget adds a ring showing each tool’s share.
 
-Use Swift command line tools with the macOS 26 SDK or newer. The app runs on macOS 14 or newer. Install Python 3 and put Tokonomi on PATH. If you have an older build, quit Tokonomi and move it out of Applications first. Run from the repository root.
+## Install or update
 
-    bash macos/build.sh
-    app="$HOME/Applications/Tokonomi.app"
-    python3 "$app/Contents/Resources/refresh.py" "$(command -v tokonomi)"
-    open "$app"
+You need macOS 14 or later, Python 3, the Tokonomi CLI and Apple’s Command Line Tools with the macOS 26 SDK or newer. Full Xcode and an Apple developer account are optional for local builds.
 
-Right-click the desktop, choose **Edit Widgets**, search for **Tokonomi** and drag the small or medium widget onto the desktop. The standalone window opens separately. Press Command-O there to open the dashboard.
+1. **Set up the prerequisites.** Skip the commands for tools you already have. Finish Apple’s installer before continuing.
 
-Small and medium layouts show up to three tools. With more tools, they show the leading two and combine the rest as Other. The medium layout also shows each share in a ring. The total includes all tools and excludes unpriced usage. The date range starts 29 calendar days before today and includes today. CLI reporting boundaries can differ from a rolling Hub window.
+   ```sh
+   xcode-select --install
+   brew install aryank1511/tap/tokonomi
+   ```
 
-Run the refresh command again to update the snapshot, or schedule it with launchd. The helper runs the local CLI without scanning and shares only aggregate values, names, logos, a timestamp and a partial flag. No dashboard credentials are needed. The CLI can refresh its normal price cache.
+2. **Build and open Tokonomi.** In Terminal, go to the folder containing `macos/`. If the Tokonomi window is open, quit it with Command-Q first. Run the same command for a fresh install or an update.
 
-The default ad hoc signature is for local development. Both sandboxed targets request read-only access to the single snapshot at ~/.local/share/tokonomi-widget/usage.json via a temporary file entitlement. Local testing used ad hoc signing without an Apple development account.
+   ```sh
+   bash macos/build.sh --install
+   ```
 
-For automatic refresh run `python3 macos/schedule.py` once. To stop it, run
-`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/sh.tokonomi.widget.refresh.plist`
-and remove that plist.
+   This installs `~/Applications/Tokonomi.app`, refreshes usage, schedules updates every 30 minutes and opens the app. An update saves the previous app in `~/.local/share/tokonomi-widget/previous.zip`. Your CLI installation and usage history stay in place.
 
-## Check a missing widget
+3. **Add the widget.** Right-click the desktop, choose **Edit Widgets**, search for **Tokonomi** and drag either size onto the desktop. To add it to Notification Centre, click the clock in the menu bar and choose **Edit Widgets** there.
 
-Older command-line builds started the extension at Swift main and crashed during discovery. Rebuild with the current script, which uses the same `_NSExtensionMain` entry point as Xcode. Refreshing the snapshot alone cannot fix a startup crash.
+You can quit the standalone window after setup. Press Command-O in the window to open the local dashboard.
 
-Check the signature and confirm that only the installed copy is registered.
+## What the numbers mean
 
-    app="$HOME/Applications/Tokonomi.app"
-    codesign --verify --deep --strict "$app"
-    pluginkit -m -A -D -v -i sh.tokonomi.desktop.Usage
+The estimate includes priced activity from today and the previous 29 calendar days. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
 
-On macOS 27.2.1 both the command-line and Xcode builds loaded small and medium timelines in WidgetKit Simulator. To repeat the test, open WidgetKit Simulator, choose Tokonomi and check both sizes under Timeline. Check the path under Info if you see duplicate entries. Verify placement separately in Edit Widgets.
+The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. The snapshot contains tool names, IDs, logos, totals, a timestamp and the partial flag. It contains no transcripts or Hub credentials.
 
-## Develop in Xcode
+## Troubleshooting
 
-With full Xcode and XcodeGen installed, run `cd macos && xcodegen generate && open Tokonomi.xcodeproj`. Build the Tokonomi scheme for My Mac. The app embeds Usage.appex. See Apple's [widget debugging guide](https://developer.apple.com/documentation/widgetkit/debugging-widgets).
+- **Missing widget or generic icon.** Quit Tokonomi, rerun the install command and reopen Edit Widgets. The commands below should verify the signature without errors and list one extension inside `~/Applications/Tokonomi.app`.
 
-For a provisioned build, set `TOKONOMI_ID` to an available bundle ID and choose the same development team for both targets. The extension adds `.Usage` automatically. Regenerating the project discards local signing choices.
+  ```sh
+  codesign --verify --deep --strict "$HOME/Applications/Tokonomi.app"
+  pluginkit -m -A -D -v -i sh.tokonomi.desktop.Usage
+  ```
+
+- **Stale numbers.** Run `python3 macos/schedule.py` to refresh immediately and repair the schedule. To check the last exit code, run `launchctl print "gui/$(id -u)/sh.tokonomi.widget.refresh"`.
+- **Build errors.** Run `xcrun --sdk macosx --show-sdk-version`. If the version is below 26, update Apple’s Command Line Tools or use a newer Xcode installation.
+
+## Remove the widget
+
+Remove the widget from the desktop or Notification Centre, quit Tokonomi and stop the refresh job.
+
+```sh
+job="$HOME/Library/LaunchAgents/sh.tokonomi.widget.refresh.plist"
+launchctl bootout "gui/$(id -u)" "$job"
+rm -f "$job"
+```
+
+Move `~/Applications/Tokonomi.app` to the Trash. You can also remove the snapshot and previous app archive in `~/.local/share/tokonomi-widget/`. The CLI and its database are separate.
+
+## Build and share
+
+Run `bash macos/build.sh` without `--install` to build and register a fresh copy without scheduling a job. It refuses to overwrite an existing app. Both build paths use the dashboard’s gate logo and the `_NSExtensionMain` entry point for WidgetKit.
+
+For Xcode development, run `cd macos && xcodegen generate && open Tokonomi.xcodeproj` with XcodeGen installed. Build the Tokonomi scheme for My Mac. Check both sizes under Timeline in [WidgetKit Simulator](https://developer.apple.com/documentation/widgetkit/debugging-widgets). The Info tab shows the active extension path. Regenerating the project discards local signing changes.
+
+From the repository root, package the committed source for another Mac with the following command. Unzip it and follow **Install or update** above.
+
+```sh
+git archive --format=zip --prefix=Tokonomi-widget/ -o Tokonomi-widget.zip HEAD \
+  LICENSE macos web/public/favicon.svg website/public/tools crates/integrations/src/LOGOS.md
+```
+
+The ZIP contains source code. Local builds use ad hoc signing. For a downloadable app, plan for [Developer ID signing and Apple notarization](https://developer.apple.com/macos/distribution/) and package the refresh helper with its dependencies. The current Homebrew formula installs the CLI only.

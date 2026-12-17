@@ -9,7 +9,7 @@ settings:
     ENABLE_APP_SANDBOX: YES
     CODE_SIGN_ENTITLEMENTS: Usage.entitlements
     GENERATE_INFOPLIST_FILE: YES
-    CURRENT_PROJECT_VERSION: 8
+    CURRENT_PROJECT_VERSION: 9
     MARKETING_VERSION: "1.0"
     TOKONOMI_ID: sh.tokonomi.desktop
 targets:
@@ -18,6 +18,15 @@ targets:
     platform: macOS
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(TOKONOMI_ID)
+      INFOPLIST_FILE: Host-Info.plist
+    postBuildScripts:
+      - name: Compile Tokonomi icon
+        inputFiles:
+          - $(SRCROOT)/icon.sh
+          - $(SRCROOT)/../web/public/favicon.svg
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Tokonomi.icns
+        script: bash "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
     dependencies:
       - target: Usage
         embed: true
