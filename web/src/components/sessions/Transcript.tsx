@@ -206,10 +206,12 @@ function Turns({
               ref={active ? current : null}
               tabIndex={active ? -1 : undefined}
               aria-current={active || undefined}
-              className="space-y-2 px-3 py-4 [overflow-wrap:anywhere] aria-[current=true]:bg-[var(--bg-elevated)] aria-[current=true]:shadow-[inset_2px_0_var(--accent,#DA7856)]"
+              className="space-y-2 px-4 py-4 [overflow-wrap:anywhere] aria-[current=true]:bg-[var(--bg-subtle)] aria-[current=true]:shadow-[inset_2px_0_var(--accent)]"
             >
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                <span className="font-mono text-[var(--text-secondary)]">{turn.turn_index + 1}</span>
+                <span className="font-mono text-[var(--text-muted)]">
+                  <span className="sr-only">Turn </span>{turn.turn_index + 1}
+                </span>
                 <span className="font-medium">{roleLabel(turn.role)}</span>
                 {(turn.tool_name || turn.model) && (
                   <span className="font-mono text-[var(--text-secondary)]">
@@ -218,7 +220,7 @@ function Turns({
                 )}
                 {turn.timestamp && (
                   <time
-                    className="font-mono text-[11px] text-[var(--text-secondary)]"
+                    className="font-mono text-[11px] text-[var(--text-muted)] sm:ml-auto"
                     dateTime={turn.timestamp}
                   >
                     {formatTimestamp(turn.timestamp, zone)}

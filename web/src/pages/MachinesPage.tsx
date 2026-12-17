@@ -8,7 +8,7 @@ import {
   type MachineSummary,
 } from "@/api/hub/machines";
 import { useProgressQuery, type MachineProgress } from "@/api/hub/progress";
-import { useCatalog } from "@/components/integrations/Catalog";
+import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { Button, Modal, StatusPill } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatRelativeTime } from "@/lib/format";
@@ -34,13 +34,13 @@ export function MachinesPage() {
         </Button>
       </div>
       {isError ? (
-        <p role="alert">
+        <p role="alert" className="activity-state">
           Couldn’t load machines. <Button onClick={() => refetch()}>Retry</Button>
         </p>
       ) : !data ? (
-        <p role="status">Loading machines…</p>
+        <p role="status" className="activity-state">Loading machines…</p>
       ) : !data.length ? (
-        <p>No machines enrolled.</p>
+        <p role="status" className="activity-state">No machines enrolled.</p>
       ) : (
         <div className="activity-table">
           <table aria-label="Machines" className="activity-machines w-full text-left text-[13px]">
@@ -101,7 +101,14 @@ export function MachinesPage() {
                       {formatApiValue(m.cost_nanodollars, m.unpriced_events, m.event_count)}
                     </span>
                     <div className="text-xs text-[var(--text-secondary)]">
-                      {m.active_tools.map((tool) => meta(tool, m.machine_id).label).join(" · ")}
+                      <ul className="mt-1.5 flex flex-wrap justify-end gap-x-3 gap-y-1">
+                        {m.active_tools.map((tool) => (
+                          <li key={tool} className="flex items-center gap-1.5">
+                            <IntegrationIcon id={tool} machine={m.machine_id} className="size-4" />
+                            {meta(tool, m.machine_id).label}
+                          </li>
+                        ))}
+                      </ul>
                       {m.unresolved_repairs?.map((tool) => (
                         <p key={tool} className="text-[var(--status-warn)]">
                           {meta(tool, m.machine_id).label} history repair pending

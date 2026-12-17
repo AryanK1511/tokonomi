@@ -241,7 +241,7 @@ export function TimePicker({ params, zone, onChange }: Props) {
   }
 
   return (
-    <div className="flex max-w-full items-center gap-2" ref={anchor}>
+    <div className="time-controls flex max-w-full items-center gap-2" ref={anchor}>
       <Dialog.Root
         modal={false}
         open={!!position}

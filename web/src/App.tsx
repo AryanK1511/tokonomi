@@ -32,7 +32,16 @@ export function createAppQueryClient(): QueryClient {
 export function HubRoutes() {
   const auth = useAuthStatusQuery();
   if (auth.isError) return <SignIn retry={() => void auth.refetch()} />;
-  if (!auth.data || auth.isFetching) return <p role="status" className="p-6">Connecting to Hub…</p>;
+  if (!auth.data || auth.isFetching) {
+    return (
+      <main className="grid min-h-dvh place-content-center justify-items-center gap-4">
+        <img width={40} height={40} src="/favicon.svg" alt="Tokonomi" />
+        <p role="status" className="font-mono text-sm text-[var(--text-secondary)]">
+          Connecting to Hub…
+        </p>
+      </main>
+    );
+  }
   if (auth.data.status !== "signed_in") {
     return <SignIn key={auth.data.status} setup={auth.data.status === "setup_required"} />;
   }

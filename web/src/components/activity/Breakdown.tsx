@@ -68,13 +68,13 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
 
   if (query.isError)
     return (
-      <p role="alert">
+      <p role="alert" className="activity-state">
         Couldn’t load activity. <Button onClick={() => query.refetch()}>Retry</Button>
       </p>
     );
-  if (!query.data) return <p role="status">Loading activity…</p>;
+  if (!query.data) return <p role="status" className="activity-state">Loading activity…</p>;
   if (!query.data.rows.length)
-    return <p>No matching activity. Try another time range or clear a filter.</p>;
+    return <p role="status" className="activity-state">No matching activity. Try another time range or clear a filter.</p>;
 
   const measure = query.data.total_cost_nanodollars > 0 ? "cost" : "tokens";
   const shareLabel = measure === "cost" ? "Value share" : "Token share";
@@ -103,7 +103,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
           const unpriced = row.unpriced_events > 0 && row.unpriced_events === row.event_count;
           return (
             <tbody key={row.key} className="border-y">
-              <tr className="activity-summary font-mono tabular-nums hover:bg-[var(--bg-elevated)] [&>td]:px-3">
+              <tr className="activity-summary font-mono tabular-nums [&>td]:px-3">
                 <th scope="row" className="max-w-80 text-left font-medium">
                   <button
                     type="button"
@@ -140,7 +140,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
                     <div className="flex items-center justify-end gap-3">
                       <div aria-hidden className="h-1.5 flex-1 bg-[var(--bg-elevated)]">
                         <div
-                          className="h-full bg-[var(--accent,#da7856)]"
+                          className="h-full bg-[var(--accent)]"
                           style={{ width: row.share_bps / 100 + "%" }}
                         />
                       </div>

@@ -1,0 +1,318 @@
+html:has(#film) {
+  scroll-behavior: smooth;
+}
+body:has(dialog[open]#downloadDialog) {
+  overflow: hidden;
+}
+#film {
+  --edge: clamp(24px, 3vw, 72px);
+  --type-body: 14px;
+  --bg-panel: #141414;
+  --tool-claude: #d97757;
+  --tool-codex: #10b981;
+  --tool-antigravity: #818cf8;
+  --syntax-command: #91c9ff;
+  --syntax-keyword: #c6acff;
+  --syntax-literal: #ffce89;
+  font: 400 14px var(--font-sans);
+  -webkit-font-smoothing: auto;
+  background: var(--ink-black);
+  .skip {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    transform: translateY(-180%);
+    background: var(--bg-panel);
+    padding: 12px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .skip:focus {
+    transform: none;
+  }
+  em {
+    font-style: normal;
+    color: var(--accent);
+  }
+  #setup,
+  #investigate {
+    scroll-margin-top: 78px;
+  }
+  #mast {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    translate: -50%;
+    z-index: 12;
+    width: calc(100% - 2 * var(--edge));
+    --collapsed: 0;
+  }
+  .site-nav {
+    height: 54px;
+    white-space: nowrap;
+    gap: 42px;
+    font: 450 14px var(--font-sans);
+    color: var(--text-secondary);
+    padding-inline: calc(18px * var(--collapsed));
+    background: rgb(8 9 10 / calc(0.96 * var(--collapsed)));
+    box-shadow: 0 0 0 1px rgb(255 255 255 / calc(0.14 * var(--collapsed)));
+  }
+  .site-nav,
+  .site-nav a,
+  .links,
+  .nav-keys,
+  .actions {
+    display: flex;
+    align-items: center;
+  }
+  .brand {
+    color: var(--text-primary);
+    gap: 8px;
+    letter-spacing: -0.04em;
+  }
+  .links {
+    gap: 28px;
+  }
+  .links a:hover,
+  .footer-links a:hover {
+    color: var(--accent);
+  }
+  .nav-keys {
+    gap: 10px;
+    margin-left: auto;
+    --action-h: 36px;
+  }
+  .key {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font: 500 13px var(--font-mono);
+    letter-spacing: -0.035em;
+    gap: var(--key-gap, 8px);
+    min-height: var(--action-h, 43px);
+    padding: 0 18px 2px;
+    border-radius: 5px;
+    background: var(--text-primary);
+    color: var(--ink-black);
+    box-shadow:
+      inset 0 1px #ffffff35,
+      inset 0 -3px #0003;
+    transition:
+      transform 0.12s,
+      filter 0.12s;
+  }
+  .key:not(.github-link) span {
+    color: var(--accent);
+    font-size: 1.3em;
+  }
+  .nav-keys .key,
+  .github-link {
+    padding-inline: 14px;
+  }
+  .key.outline-key {
+    border: 1px solid var(--border-hairline);
+    background: #0e0f10;
+    color: var(--text-primary);
+    box-shadow:
+      inset 0 1px #ffffff0e,
+      inset 0 -2px #0006;
+  }
+  .outline-key img {
+    filter: invert(1);
+  }
+  .key:hover {
+    filter: brightness(1.12);
+    transform: translateY(-1px);
+  }
+  .key.outline-key:hover {
+    border-color: var(--border-strong);
+  }
+  .key:active {
+    transform: translateY(2px);
+    box-shadow: inset 0 1px 3px #0003;
+  }
+  /* Keep the scroll distance stable when the mobile browser toolbar changes height. */
+  #track {
+    position: relative;
+    height: calc(100dvh + 655svh * var(--timeline-end));
+  }
+  #demo {
+    position: absolute;
+    top: calc(655svh * 0.17);
+  }
+  #stage {
+    height: 100dvh;
+    position: sticky;
+    top: 0;
+    isolation: isolate;
+    overflow: clip;
+    background:
+      radial-gradient(#ffffff10 0.8px, transparent 1px) center/24px 24px,
+      var(--ink-black);
+  }
+  #opening {
+    position: absolute;
+    inset: 0;
+    background: var(--ink-black);
+    z-index: 5;
+    overflow: clip;
+  }
+  #pitch {
+    position: absolute;
+    left: var(--edge);
+    top: clamp(115px, 15.3dvh, 185px);
+    width: calc(100% - 2 * var(--edge));
+  }
+  #pitch h1 {
+    font: 500 clamp(44px, 4.28vw, 84px)/1.05 var(--font-heading);
+    letter-spacing: -0.058em;
+  }
+  #pitch p {
+    font-size: clamp(15px, 1.15vw, 19px);
+    line-height: 1.5;
+    max-width: 30em;
+    margin: 18px 0 26px;
+    color: var(--text-secondary);
+    text-wrap: balance;
+  }
+  .actions .key {
+    background: var(--accent);
+    font-size: 14px;
+  }
+  .actions .launch {
+    display: none;
+  }
+  #lake {
+    position: absolute;
+    inset: 46% var(--edge) 0;
+    background: url(/fuji.webp) center top/cover no-repeat;
+  }
+  #walkthrough {
+    position: absolute;
+    inset: 0 2.5%;
+    max-width: 1420px;
+    margin: auto;
+    opacity: 0;
+    visibility: hidden;
+  }
+  #board,
+  #scatter {
+    visibility: hidden;
+  }
+  #rail {
+    position: fixed;
+    bottom: 0;
+    height: 2px;
+    width: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    z-index: 10;
+    transform: scaleX(0);
+  }
+  footer,
+  .footer-links {
+    font-family: var(--font-sans);
+  }
+  @media (max-width: 1089px), (max-height: 689px) {
+    #quickInstall,
+    .actions .downloads {
+      display: none;
+    }
+    .actions .launch {
+      display: flex;
+    }
+  }
+  @media (max-width: 900px) {
+    .site-nav {
+      gap: 18px;
+    }
+    .links {
+      gap: 16px;
+    }
+  }
+  @media (max-width: 700px) {
+    --edge: 19px;
+    #mast {
+      top: 7px;
+    }
+    .site-nav {
+      padding-inline: calc(10px * var(--collapsed));
+      gap: 6px;
+    }
+    .links {
+      display: none;
+    }
+    .nav-keys {
+      gap: 8px;
+    }
+    .nav-keys .key {
+      font-size: 12px;
+      padding-inline: 11px;
+      --key-gap: 6px;
+    }
+    .brand {
+      font-size: 19px;
+      gap: 6px;
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+    }
+    #pitch {
+      top: 102px;
+    }
+    #pitch h1 {
+      font-size: 10.5vw;
+      line-height: 1.04;
+    }
+    #pitch h1 em {
+      display: block;
+    }
+    #pitch p {
+      font-size: 15px;
+      margin: 17px 0 23px;
+      text-wrap: pretty;
+    }
+    #lake {
+      background-position: 30% top;
+    }
+  }
+  @media (max-width: 405px) {
+    .nav-keys .github-link {
+      padding-inline: 0;
+      width: var(--action-h);
+    }
+    .nav-keys .github-link span {
+      display: none;
+    }
+  }
+  @media (max-width: 350px) {
+    .site-nav .brand {
+      font-size: 16px;
+    }
+    .nav-keys {
+      gap: 6px;
+    }
+    .nav-keys .key {
+      padding-inline: 8px;
+    }
+  }
+  @media (max-height: 710px) {
+    #pitch {
+      top: 82px;
+    }
+    #pitch p {
+      margin: 12px 0 16px;
+    }
+    #pitch h1 {
+      font-size: clamp(32px, 5.5dvh, 42px);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:has(#film) {
+    scroll-behavior: auto;
+  }
+}

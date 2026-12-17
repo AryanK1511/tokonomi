@@ -6,10 +6,8 @@ import { Search } from "lucide-react";
 export function Controls() {
   const { setOpenSearch } = useSearchContext();
   return (
-    <div className="controls">
-      <button aria-label="Search docs" onClick={() => setOpenSearch(true)}>
-        <Search size={17} />
-      </button>
-    </div>
+    <button className="skip" type="button" onClick={() => setOpenSearch(true)}>
+      <Search size={17} aria-hidden /> Search docs
+    </button>
   );
 }

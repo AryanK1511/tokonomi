@@ -255,7 +255,7 @@ export function OverviewPage() {
         {error ? (
           <HubUnavailableBanner error={error} onRetry={() => void refetch()} />
         ) : !data ? (
-          <p role="status">Loading activity…</p>
+          <p role="status" className="activity-state mt-4">Loading activity…</p>
         ) : data.burn_series.length > 0 ? (
           <UsageChart
             report={data}

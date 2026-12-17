@@ -1,0 +1,211 @@
+@keyframes relayFlow {
+  0% {
+    stroke-dashoffset: 10;
+  }
+  67% {
+    stroke-dashoffset: -101.67;
+  }
+  100% {
+    stroke-dashoffset: -101.67;
+  }
+}
+@keyframes relayHead {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  67% {
+    stroke-dashoffset: -110.67;
+  }
+  100% {
+    stroke-dashoffset: -110.67;
+  }
+}
+@keyframes registerCell {
+  0%,
+  100% {
+    opacity: 0.54;
+    fill: var(--accent);
+  }
+  2% {
+    opacity: 1;
+    fill: var(--text-primary);
+  }
+  7% {
+    opacity: 1;
+    fill: var(--accent);
+  }
+  33% {
+    opacity: 0.82;
+    fill: var(--accent);
+  }
+}
+#film {
+  .cell-band {
+    fill: var(--accent);
+    animation: registerCell 3.6s linear infinite;
+    animation-delay: var(--phase);
+  }
+  .relay {
+    position: relative;
+    width: 100%;
+    margin: 0;
+    container-type: inline-size;
+    background: var(--ink-black);
+    color: var(--text-primary);
+    font: 500 13px/1.35 var(--font-mono);
+    isolation: isolate;
+  }
+  .topology {
+    position: relative;
+    aspect-ratio: 760/462;
+    width: 100%;
+  }
+  .topology::before {
+    position: absolute;
+    inset: 0;
+    content: "";
+    background: radial-gradient(circle, #ffffff20 0.75px, transparent 1px) center/2.5cqw 2.5cqw;
+    mask-image: radial-gradient(ellipse at 55% 50%, black 22%, transparent 76%);
+  }
+  .wires {
+    display: block;
+    position: relative;
+    width: 100%;
+    overflow: visible;
+  }
+  .bus {
+    color: var(--accent);
+  }
+  .packet {
+    stroke-dasharray: 10 115;
+    animation: relayFlow 3.6s linear infinite;
+    animation-delay: var(--delay);
+  }
+  .tip {
+    stroke-dasharray: 1 124;
+    animation-name: relayHead;
+  }
+  .host,
+  .node-caption {
+    position: absolute;
+    display: grid;
+    gap: 5px;
+    transform: translateY(-50%);
+    white-space: nowrap;
+    font-size: clamp(12px, 1.8cqw, 16px);
+    letter-spacing: -0.025em;
+  }
+  .host {
+    right: 76%;
+    justify-items: end;
+  }
+  .node-caption strong {
+    font-weight: 500;
+    font-size: clamp(15px, 2.3cqw, 22px);
+    letter-spacing: -0.04em;
+  }
+  .node-caption span {
+    display: flex;
+    align-items: center;
+    gap: 0.45em;
+    color: var(--text-secondary);
+    font-weight: 400;
+  }
+  .node-caption {
+    top: 83%;
+    left: 73.42%;
+    transform: translate(-50%, -50%);
+    justify-items: center;
+  }
+  .node-caption strong {
+    color: var(--accent);
+  }
+  @container (max-width:490px) {
+    .topology {
+      margin: 16px 0;
+    }
+    .host {
+      right: 72%;
+    }
+    .agent-stack {
+      translate: 25px 0;
+    }
+    .host,
+    .node-caption {
+      font-size: 11px;
+    }
+    .node-caption strong {
+      font-size: 14px;
+    }
+    .node-caption {
+      top: 84%;
+    }
+  }
+  @container (max-width:374px) {
+    .host {
+      right: 71%;
+    }
+    .agent-stack {
+      translate: 32px 0;
+    }
+    .node-caption strong {
+      font-size: 13px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .packet {
+      display: none;
+      animation: none;
+    }
+    .cell-band {
+      animation: none;
+    }
+  }
+  .agent-label {
+    display: grid;
+    gap: clamp(4px, 1cqw, 9px);
+    justify-items: end;
+    color: var(--text-primary);
+    font: 500 clamp(12px, 1.8cqw, 16px)/1.35 var(--font-mono);
+    letter-spacing: -0.025em;
+    white-space: nowrap;
+  }
+  .agent-label strong {
+    font-weight: 500;
+    font-size: clamp(15px, 2.3cqw, 22px);
+    letter-spacing: -0.04em;
+  }
+  .agent-label > span {
+    display: flex;
+    align-items: center;
+    gap: clamp(5px, 1.45cqw, 12px);
+  }
+  .agent-label img {
+    display: block;
+    width: clamp(14px, 3.9cqw, 26px);
+    aspect-ratio: 1;
+    object-fit: contain;
+  }
+
+  @container (max-width:490px) {
+    .agent-label strong {
+      font-size: 14px;
+    }
+  }
+  .rest #network {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0;
+    min-height: 0;
+    align-content: center;
+    background: var(--ink-black);
+    border-right: 1px solid var(--border-hairline);
+  }
+  @media (max-width: 830px) {
+    .rest #network {
+      border-right: 0;
+    }
+    .rest .split.flip > div + div {
+      padding-bottom: 24px;
+    }
+  }
+}

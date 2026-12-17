@@ -1,0 +1,136 @@
+/* Keep the story in reading order when motion is unsuitable or scripting is off. */
+@media (scripting: none), (prefers-reduced-motion: reduce), (max-height: 360px) {
+  #film {
+    #track,
+    #stage {
+      height: auto;
+    }
+    #stage,
+    #opening,
+    #walkthrough,
+    .tour,
+    .desk,
+    #scatter,
+    #board {
+      position: relative;
+      inset: auto;
+    }
+    #mast {
+      top: 0;
+      width: 100%;
+      padding-inline: var(--edge);
+      background: var(--ink-black);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+    #demo {
+      top: min(32svh, 280px);
+    }
+    #opening {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #pitch {
+      position: relative;
+      inset: auto;
+      width: auto;
+      margin: clamp(85px, 12svh, 150px) var(--edge) 40px;
+    }
+    #lake {
+      grid-area: 2/1;
+      inset: 0;
+      background-size: cover;
+    }
+    #walkthrough,
+    #scatter,
+    #board {
+      opacity: 1;
+      visibility: visible;
+    }
+    #walkthrough {
+      grid-area: 2/1;
+      width: 95%;
+      padding: clamp(36px, 8svh, 115px) 0;
+    }
+    .tour {
+      container-type: inline-size;
+    }
+    .desk {
+      gap: 36px;
+    }
+    .terminal-stack,
+    .browser-win {
+      grid-area: auto;
+    }
+    .terminal-stack {
+      grid-template-rows: auto auto;
+    }
+    .browser-win {
+      height: clamp(460px, 68svh, 700px);
+    }
+    #scatter {
+      height: clamp(350px, 65vw, 85svh);
+    }
+    .piece {
+      left: var(--left);
+      top: var(--top);
+      transform: translate(-50%, -50%);
+      will-change: auto;
+    }
+    #board {
+      grid-template-rows: auto;
+      pointer-events: auto;
+      padding-block: 70px;
+    }
+    #rail {
+      display: none;
+    }
+    #preview .ridge {
+      --draw: 1;
+    }
+    @media (max-aspect-ratio: 1/1) {
+      #scatter {
+        height: min(145vw, 85svh);
+      }
+      .piece {
+        left: var(--phone-left);
+        top: var(--phone-top);
+      }
+    }
+    @media (max-width: 600px) {
+      .spend-by-tool {
+        display: grid;
+        font-size: 13px;
+      }
+      .browser-win,
+      .terminal-stack {
+        width: 96%;
+      }
+    }
+  }
+}
+@media (scripting: none) {
+  #film {
+    .actions .launch,
+    .trace-copy .samples,
+    .find-line,
+    .switcher,
+    .machine-tabs,
+    .days,
+    .marker,
+    .terrain {
+      display: none;
+    }
+    .actions .downloads {
+      display: flex;
+    }
+    #quickInstall {
+      display: none;
+    }
+    .summary-totals {
+      margin-top: 20px;
+    }
+    .tower {
+      pointer-events: none;
+    }
+  }
+}
