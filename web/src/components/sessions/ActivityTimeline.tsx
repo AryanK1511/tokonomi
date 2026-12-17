@@ -98,7 +98,7 @@ export function ActivityTimeline({ steps, zone }: { steps: SessionStep[]; zone: 
                       </span>
                       <span aria-hidden className="mt-2 block h-1 bg-[var(--bg-subtle)]">
                         <span
-                          className="block h-full bg-[var(--accent,#DA7856)]"
+                          className="block h-full bg-[var(--accent)]"
                           style={{ width: width + "%" }}
                         />
                       </span>

@@ -1,3 +1,4 @@
+import { InlineLoading, LoadingRows } from "@/components/ui/Loading";
 import { Copy, Plus } from "lucide-react";
 import { useState } from "react";
 import {
@@ -38,7 +39,7 @@ export function MachinesPage() {
           Couldn’t load machines. <Button onClick={() => refetch()}>Retry</Button>
         </p>
       ) : !data ? (
-        <p role="status" className="activity-state">Loading machines…</p>
+        <LoadingRows label="Loading machines" kind="sessions" />
       ) : !data.length ? (
         <p role="status" className="activity-state">No machines enrolled.</p>
       ) : (
@@ -153,7 +154,7 @@ export function MachinesPage() {
         ) : join.data ? (
           <JoinCommand token={join.data} zone={zone} done={join.reset} />
         ) : (
-          <p role="status">Creating command…</p>
+          <InlineLoading label="Creating command" />
         )}
       </Modal>
       {target && <RevokeDialog machine={target} close={() => setTarget(undefined)} />}
@@ -322,10 +323,10 @@ function RevokeDialog({ machine, close }: { machine: MachineSummary; close: () =
           </Button>
           <Button
             variant="danger"
-            disabled={revoke.isPending}
+            busy={revoke.isPending}
             onClick={() => revoke.mutate(machine.machine_id)}
           >
-            {revoke.isPending ? "Revoking…" : "Confirm revoke"}
+            {revoke.isPending ? "Revoking" : "Confirm revoke"}
           </Button>
         </div>
       </div>
