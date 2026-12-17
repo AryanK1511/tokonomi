@@ -7,7 +7,7 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use tokonomi_core::billing::{ReportingMonth, reported_charges, reporting_time_zone};
 use tokonomi_core::model::{TokenCounts, Tool};
-use tokonomi_core::pricing::{format_usd_from_nanodollars, price_events};
+use tokonomi_core::pricing::format_usd_from_nanodollars;
 use tokonomi_integrations::registry::tool_filter;
 use tokonomi_store::StoreError;
 use tokonomi_store::TokonomiStore;
@@ -243,8 +243,8 @@ pub(crate) fn run_local(
     }
     let total_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
 
-    let pricing_report = price_events(&events, &catalog);
-    let mut breakdowns = build_breakdowns(events, parsed.group_by, &catalog, &zone);
+    let (pricing_report, mut breakdowns) =
+        build_breakdowns(&events, parsed.group_by, &catalog, &zone);
     let omitted_groups = parsed.top.map(|limit| {
         breakdowns
             .sort_unstable_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then(a.key.cmp(&b.key)));
