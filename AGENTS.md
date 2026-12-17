@@ -26,3 +26,24 @@ For instructions to use the installed CLI in another project, see [Use Tokonomi 
   - Non-obvious domain terms are defined in `GLOSSARY.md`; use them in code, tests and specs. Do not add ordinary words.
   - Push back on proposed features that don't help developers understand their AI activity or that turn Tokonomi into another place to perform that activity.
   - Run tests with a temporary `HOME`; CLI tests otherwise read the real `~/.config/tokonomi/config.json`.
+
+## Code Review Rules
+
+Report only actionable issues introduced by the PR. Explain the impact, cite the relevant requirement ID or ADR when applicable, and group repeated instances into one finding. Leave formatting and linting to CI.
+
+### Specs and tests
+
+- Compare changed behavior with the relevant `spec/` files. Treat contradictions, obsolete requirements and undocumented new behavior as blockers. Explain whether to restore the specified behavior or update the spec through `define-spec`. Refactors and fixes that restore specified behavior need no spec change.
+- Judge coverage gaps case by case. Name a concrete failure that could escape the tests and assess its impact. Missing coverage alone is not a blocker. Flag weakened assertions that let a regression pass.
+
+### Modularity and simplicity
+
+- Check whether an existing module or helper already owns the same logic. When a PR duplicates a rule, point to both implementations and suggest the smallest change that keeps the rule in one place.
+- Flag redundant guards, fallbacks and branches only when you can show which earlier check or invariant makes them unnecessary on every path. Preserve validation at independent trust boundaries.
+- Keep maintainability feedback non-blocking unless it exposes a concrete regression or violates an ADR. Skip file-size comments, speculative abstractions and stylistic rewrites.
+
+### Usage, security and privacy
+
+- Check rescans, retries and copies across Machines. Flag double-counted tokens or charges, lost Session history, or credit assigned to the wrong Machine.
+- Treat unintended data exposure, authentication or authorization bypasses, Capture Policy or Sync Policy violations, and accidental deletion or data loss as blockers. Show a realistic sequence of actions, the affected data or access, and the consequence. Skip speculative risks.
+- Check capture and sync separately. For example, verify that excluded Traces stay out of local storage and queued Traces cannot upload after Trace sync is disabled. Check logs for leaked credentials or conversation content.
