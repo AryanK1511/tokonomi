@@ -10,8 +10,11 @@ import tempfile
 home = Path.home()
 label = "sh.tokonomi.widget.refresh"
 plist = home / "Library/LaunchAgents" / (label + ".plist")
-helper = home / "Applications/Tokonomi.app/Contents/Resources/refresh.py"
-cli = shutil.which("tokonomi")
+resources = Path(__file__).resolve().parent
+if resources.name != "Resources":
+    resources = home / "Applications/Tokonomi.app/Contents/Resources"
+helper = resources / "refresh.py"
+cli = shutil.which(sys.argv[1] if len(sys.argv) > 1 else "tokonomi")
 if not cli:
     sys.exit("Install tokonomi first")
 preferences = home / ".local/share/tokonomi-widget/preferences"

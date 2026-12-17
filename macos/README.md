@@ -86,4 +86,4 @@ git archive --format=zip --prefix=Tokonomi-widget/ -o Tokonomi-widget.zip HEAD \
   LICENSE macos web/public/favicon.svg website/public/tools crates/integrations/src/LOGOS.md
 ```
 
-The ZIP contains source code. Local builds use ad hoc signing. For a downloadable app, plan for [Developer ID signing and Apple notarization](https://developer.apple.com/macos/distribution/) and package the refresh helper with its dependencies. The current Homebrew formula installs the CLI only.
+The ZIP contains source code. Local builds use ad hoc signing. See the [maintainer release checklist](DISTRIBUTION.md) for packaging, signing, notarization and the proposed Homebrew cask. The current Homebrew formula installs the CLI only.

@@ -1,15 +1,23 @@
 #!/bin/bash
 set -eu
-cd "$(dirname "$0")"
 dest="$HOME/Applications/Tokonomi.app"
+version=1.0
+build=13
 case "${1:-}" in
   --install)
     command -v tokonomi >/dev/null || { echo "Install the Tokonomi CLI first. See macos/README.md." >&2; exit 1; }
     command -v python3 >/dev/null || { echo "Install Python 3 first." >&2; exit 1; }
     ;;
+  --package)
+    [[ $# == 4 && "$3" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$4" =~ ^[1-9][0-9]*$ ]] || exit 2
+    dest="$(cd "$2" && pwd)/Tokonomi.app"
+    version=$3
+    build=$4
+    ;;
   "") ;;
-  *) echo "Usage: bash macos/build.sh [--install]" >&2; exit 1 ;;
+  *) echo "Usage: bash macos/build.sh [--install | --package DIR VERSION BUILD]" >&2; exit 1 ;;
 esac
+cd "$(dirname "$0")"
 if [[ -e "$dest" || -L "$dest" ]]; then
   if [[ "${1:-}" != --install || -L "$dest" || ! -f "$dest/Contents/Resources/refresh.py" ||
         "$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")" != sh.tokonomi.desktop ]]; then
@@ -23,8 +31,8 @@ if [[ -e "$dest" || -L "$dest" ]]; then
 fi
 
 # Build and verify before touching a previous installation.
-mkdir -p "$HOME/Applications"
-stage=$(mktemp -d "$HOME/Applications/.tokonomi.XXXXXXXX")
+mkdir -p "$(dirname "$dest")"
+stage=$(mktemp -d "$(dirname "$dest")/.tokonomi.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Tokonomi.app"
 ext="$app/Contents/PlugIns/Usage.appex"
@@ -36,7 +44,7 @@ swiftc -target "$target" -O -parse-as-library -D WIDGET -application-extension \
   Shared.swift Widget.swift -o "$ext/Contents/MacOS/Usage"
 swiftc -target "$target" Shared.swift Widget.swift Host.swift -o "$app/Contents/MacOS/Tokonomi"
 bash icon.sh "$app/Contents/Resources/Tokonomi.icns"
-cp refresh.py ../website/public/tools/*.png "$app/Contents/Resources/"
+cp refresh.py schedule.py ../website/public/tools/*.png "$app/Contents/Resources/"
 mkdir -p "$ext/Contents/Resources"
 cp ../website/public/tools/*.png "$ext/Contents/Resources/"
 for bundle in "$ext" "$app"; do
@@ -61,14 +69,18 @@ for bundle in "$ext" "$app"; do
 <key>CFBundleExecutable</key><string>$name</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>$type</string>
-<key>CFBundleVersion</key><string>13</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>$build</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 $extra
 </dict></plist>
 PLIST
   printf "%s????" "$type" > "$bundle/Contents/PkgInfo"
-  codesign -f -s "${IDENTITY:--}" --entitlements "$entitlements" "$bundle"
+  if [[ "${IDENTITY:-}" == "Developer ID Application: "* ]]; then
+    codesign -f --options runtime --timestamp -s "$IDENTITY" --entitlements "$entitlements" "$bundle"
+  else
+    codesign -f -s "${IDENTITY:--}" --entitlements "$entitlements" "$bundle"
+  fi
 done
 codesign --verify --deep --strict "$app"
 if [[ -d "$dest" ]]; then
@@ -82,6 +94,7 @@ if ! mv "$app" "$dest"; then
   if [[ -d "$stage/previous.bundle" ]]; then mv "$stage/previous.bundle" "$dest"; fi
   exit 1
 fi
+if [[ "${1:-}" == --package ]]; then exit 0; fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
 pluginkit -a "$dest/Contents/PlugIns/Usage.appex"
 if [[ "${1:-}" == --install ]]; then
