@@ -2,7 +2,7 @@
 
 ## Use an integration
 
-Run `tokonomi local` to scan usage on demand or `tokonomi hub serve` to watch for changes and serve the dashboard. In **Settings → Integrations**, check scan results by machine, configure local directories or disable a source. Changes apply on the next scan and preserve history. Only Claude Code, Codex and Antigravity support traces. [Review capture and sync defaults](../../../README.md#control-local-data-and-sync) before starting collection or enrolling another machine.
+Run `tokonomi local` to scan usage on demand or `tokonomi hub serve` to watch for changes and serve the dashboard. In **Settings → Integrations**, check scan results by machine, configure local directories or disable a source. Changes apply on the next scan and preserve history. Only Claude Code, Codex and Antigravity support traces. [Review capture and sync defaults](https://tokonomi.sh/docs/privacy) before starting collection or enrolling another machine.
 
 ### Add a JSONL tool
 

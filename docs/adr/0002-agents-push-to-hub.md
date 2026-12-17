@@ -2,7 +2,7 @@
 
 An enrolled standalone **Agent** opens outbound connections to the **Hub** and pushes eligible **Unsynced Events** and **Unsynced Chunks**. Only the Hub needs a reachable address. A laptop can collect offline and send pending history when it reconnects.
 
-The Agent exchanges a one-time **Join Token** for a revocable **Machine Secret**. The Hub stores usage counters and recorded charges, then prices the usage on read. See [enrollment and sync settings](../../README.md#add-a-remote-machine).
+The Agent exchanges a one-time **Join Token** for a revocable **Machine Secret**. The Hub stores usage counters and recorded charges, then prices the usage on read. See [enrollment and sync settings](https://tokonomi.sh/docs/machines).
 
 ## Considered Options
 
