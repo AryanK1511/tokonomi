@@ -75,8 +75,8 @@ The **Hub** serves one personal account. Setup, login and recovery work offline 
 
 ## Machine Secret Authentication (`AUTH`)
 
-- `R-AUTH-10` [golden, negative]: If a request to `/api/v1/agent/ingest`, `/api/v1/agent/traces/chunks`, or `/api/v1/agent/heartbeat` omits `Authorization: Bearer <Machine Secret>`, presents a **Machine Secret** whose SHA-256 digest matches no **Machine**, or matches a **Machine** with non-null `revoked_at_us`, then the **Hub** shall respond `401` without processing the request body.
-- `R-AUTH-11` [golden]: When a request to `/api/v1/agent/heartbeat` presents the **Machine Secret** of a non-revoked **Machine**, the **Hub** shall respond `200` with a JSON body containing `collection_policy` for that **Machine**.
+- `R-AUTH-10` [golden, negative]: If a request to `/api/v1/agent/traces/titles`, `/api/v1/agent/ingest`, `/api/v1/agent/traces/chunks`, or `/api/v1/agent/heartbeat` omits `Authorization: Bearer <Machine Secret>`, presents a **Machine Secret** whose SHA-256 digest matches no **Machine**, or matches a **Machine** with non-null `revoked_at_us`, then the **Hub** shall respond `401` without processing the request body.
+- `R-AUTH-11` [golden]: When a request to `/api/v1/agent/heartbeat` presents the **Machine Secret** of a non-revoked **Machine**, the **Hub** shall respond `200` with a JSON body containing `collection_policy` for that **Machine** and `capabilities.session_titles = true`. Agents omitting titles shall continue to sync.
 - `R-AUTH-13` [golden, negative]: The **Hub** shall serve **Join Token** creation and **Machine** revocation only outside the `/api/v1/agent/` prefix, and shall respond `401` to every `/api/v1/agent/` route that receives no **Join Token** or **Machine Secret**.
 
 ## Revocation (`AUTH`)
@@ -96,7 +96,7 @@ The **Hub** serves one personal account. Setup, login and recovery work offline 
 - `R-AUTH-20` [negative]: If `tokonomi agent enroll` receives a non-`201` response or a transport failure, then the **Agent** shall return an error and leave `credentials.json` absent or byte-for-byte unchanged.
 - `R-AUTH-21` [negative]: If `credentials.json` already exists and `--force` is not passed, then `tokonomi agent enroll` shall return an error without sending any request.
 - `R-AUTH-22` [negative]: If `credentials.json` grants any group or other permission bits, then the **Agent** shall refuse to load it and return an error instructing the user to run `chmod 600` on that path.
-- `R-AUTH-23` [golden]: When the **Agent** sends an ingest, trace chunk, or heartbeat request, the **Agent** shall send `Authorization: Bearer <machine_secret>` from the loaded credentials.
+- `R-AUTH-23` [golden]: When the **Agent** sends an ingest, trace chunk, session title, or heartbeat request, the **Agent** shall send `Authorization: Bearer <machine_secret>` from the loaded credentials.
 - `R-AUTH-24` [golden]: When the **Hub** responds `401` to a **Machine Secret** request, the **Agent** shall issue no further Hub requests for the rest of the process and shall return an error instructing the user to re-run `tokonomi agent enroll`.
 
 ## Trace Chunk Route (`HUB`)
@@ -104,6 +104,9 @@ The **Hub** serves one personal account. Setup, login and recovery work offline 
 - `R-HUB-1` [golden, negative]: If an authenticated `/api/v1/agent/traces/chunks` request names a Tool absent from the **Machine**'s **Collection Policy** `tools`, then the **Hub** shall respond `200` with the current `collection_policy` and store no blob and no `trace_chunks` row.
 - `R-HUB-2` [negative]: If an authenticated trace chunk request with traces enabled lacks any of `X-Tokonomi-Tool`, `X-Tokonomi-Session-Id`, `X-Tokonomi-Source-Hash`, `X-Tokonomi-Seq`, or `X-Tokonomi-Sha256`, or carries an unknown Tool, a non-decimal `seq`, or a `sha256` or **Source Hash** that is not 64 lowercase hexadecimal characters, then the **Hub** shall respond `400` and store nothing.
 - `R-HUB-3` [golden, negative]: When an authenticated trace chunk request passes `R-HUB-1` and `R-HUB-2`, the **Hub** shall pass it to `TokonomiStore::put_trace_chunk` with the authenticated **Machine** ID and `parser_version = 1`, and respond `200` with the current `collection_policy` for `Stored` or `AlreadyStored`, `409` for `Conflict`, and `400` for `ChecksumMismatch`.
+
+- `R-TITLE-6` [golden, negative]: When handling a title update, the **Hub** shall enforce its current trace collection permissions and match the authenticated **Machine**, **Tool**, **Session**, **Source Hash**, sequence and digest against a retained chunk. It shall reject malformed, disallowed or conflicting updates without mutation and report a missing chunk explicitly without creating a trace or title.
+- `R-TITLE-7` [golden, negative]: When applying an eligible title change, the **Hub** shall acknowledge the revision only after durable storage, accept identical retries without side effects, prevent older revisions from overwriting newer ones and omit title content from diagnostics.
 
 ## Trace Indexer & Live Updates (`HUB`, `LFT`)
 
@@ -163,10 +166,10 @@ The catalog returns `integrations`, each with display metadata, capabilities and
 
 ## Sessions, Traces & Machines API (`API`)
 
-- `R-API-14` [golden, negative]: When serving `GET /api/v1/sessions`, the **Hub** shall return filtered **Session** summaries with tokens, `cost_nanodollars`, unpriced counts, `subagent_count` and `has_traces`. A detail request to `GET /api/v1/sessions/{machine_id}/{session_id}?tool=...` shall return the session summary, descendant tree and ordered steps or `404` for a missing **Session**.
+- `R-API-14` [golden, negative]: When serving `GET /api/v1/sessions`, the **Hub** shall return filtered **Session** summaries with tokens, `cost_nanodollars`, unpriced counts, `subagent_count` and `has_traces`. List and detail summaries shall include the current title only when available. A detail request to `GET /api/v1/sessions/{machine_id}/{session_id}?tool=...` shall return the session summary, descendant tree and ordered steps or `404` for a missing **Session**.
 - `R-DRILL-2` [golden, differential]: When listing contributing **Sessions**, the **Hub** shall group each matching event under its highest available ancestor on the same **Machine** and **Tool**, even if only descendants matched. A missing parent leaves its child visible as a root. Cycles shall terminate without dropping or duplicating usage.
 - `R-DRILL-3` [golden, differential]: When a chart interval is selected, the **Hub** shall rank groups by descending selected measure (`tokens` or `cost`), breaking ties by machine, tool and session ID. Only matching events within the interval contribute. Root totals shall sum to the selected point for both measures, with rounding residuals assigned by largest fractional remainder and the same tie order. The chart and list shall use the same frozen bounds and allocation for the selected bucket.
-- `R-DRILL-4` [golden, negative]: Where a nonblank `q` accompanies a session list request, the **Hub** shall return one group per matching root for case-insensitive session ID, project or model substrings or indexed transcript hits, including child hits. A metadata match shall remain discoverable without a transcript.
+- `R-DRILL-4` [golden, negative]: Where a nonblank `q` accompanies a session list request, the **Hub** shall return one group per matching root for case-insensitive session ID, title, project or model substrings or indexed transcript hits, including child hits. A metadata match shall remain discoverable without a transcript.
 - `R-DRILL-5` [golden, negative]: When returning transcript matches, the **Hub** shall include the matching **Session**, snippet and a locator resolving to its exact turn within that session. It shall limit results to the selected scope and label truncated matches. Multiple hits shall not multiply usage. A search with no hits returns an empty list.
 
 For example, a parent uses 100 tokens before the selected hour. During the hour its child uses 60 tokens and an unrelated session uses 40. The point is 100 tokens, with rows of 60 and 40 in that order. Expanding the first row shows the 60-token child. The 100 earlier tokens appear only in the full session history.
