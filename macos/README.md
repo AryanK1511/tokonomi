@@ -42,6 +42,14 @@ The helper runs `tokonomi local --no-scan`. It reads existing local usage, so se
   pluginkit -m -A -D -v -i sh.tokonomi.desktop.Usage
   ```
 
+- **Widget appears late during a full-screen swipe.** If Tokonomi pops in after the other widgets when you swipe back to the desktop, restart Notification Centre once in Terminal. Your widgets may briefly disappear while macOS reloads them.
+
+  ```sh
+  pkill -TERM -x -u "$(id -u)" NotificationCenter
+  ```
+
+  Swipe back again to check that the widgets slide in together. This worked on macOS 27.2.1.
+
 - **Stale numbers.** Run `python3 macos/schedule.py` to refresh immediately and repair the schedule. To check the last exit code, run `launchctl print "gui/$(id -u)/sh.tokonomi.widget.refresh"`.
 - **Build errors.** Run `xcrun --sdk macosx --show-sdk-version`. If the version is below 26, update Apple’s Command Line Tools or use a newer Xcode installation.
 
