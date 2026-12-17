@@ -4,7 +4,7 @@ import type { BurnPoint, OverviewResponse } from "@/api/hub/overview";
 import type { Measure } from "@/api/hub/types";
 import { groupSeries, seriesLimit, toolSeries, type Series } from "@/components/charts/tool-series";
 import { useCatalog } from "@/components/integrations/Catalog";
-import { ActivityClock } from "@/lib/activity";
+import { ActivityClock, clearBucket, useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
 import { axisTickFormatter, currentDay, formatBucket } from "@/lib/time";
 
@@ -354,4 +354,31 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
       </div>
     </>
   );
+}
+
+type Window = Pick<BurnPoint, "start_us" | "end_us">;
+const rangeKeys = ["range", "since_us", "until_us"];
+
+export function useChartZoom() {
+  const { params, setParams } = useActivity();
+  const [previous, setPrevious] = useState<URLSearchParams>();
+
+  function zoom(window?: Window) {
+    const query = clearBucket(new URLSearchParams(params));
+    for (const key of rangeKeys) query.delete(key);
+    if (window) {
+      setPrevious(params);
+      query.set("since_us", String(window.start_us));
+      query.set("until_us", String(window.end_us));
+    } else {
+      for (const key of rangeKeys) {
+        const value = previous?.get(key);
+        if (value) query.set(key, value);
+      }
+      setPrevious(undefined);
+    }
+    setParams(query);
+  }
+
+  return { previous, zoom };
 }

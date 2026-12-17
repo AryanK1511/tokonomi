@@ -136,8 +136,13 @@ describe("Explore usage", () => {
       { ...response.rows[0], key: "2026-11-01", label: "2026-11-01", start_us, end_us },
     ];
     vi.spyOn(hub, "getAttribution").mockReturnValue(response);
+    const overview = hub.getOverview();
+    overview.burn_series = [{
+      ...overview.burn_series[0], start_us, end_us, total_nanodollars: 0, by_tool_nanodollars: {},
+    }];
+    vi.spyOn(hub, "getOverview").mockReturnValue({ ...overview, since_us: start_us, until_us: end_us });
     const user = mount("analytics", "by=day&range=30d&interval=hour&tool=codex&machine_id=box");
-    await user.click(await screen.findByRole("button", { name: /^2026-11-01 ·/ }));
+    await user.click(await screen.findByRole("button", { name: /^Show sessions for / }));
     await waitFor(() => expect(lastQuery("sessions")?.get("since_us")).toBe(String(start_us)));
     const query = lastQuery("sessions")!;
     expect(query.has("range")).toBe(false);

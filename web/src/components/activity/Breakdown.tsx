@@ -12,6 +12,9 @@ import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatPercentFromBps, groupLabel } from "@/lib/format";
+import { useOverviewQuery } from "@/api/hub/overview";
+import { UsageChart, useChartZoom } from "./UsageChart";
+import "./overview.css";
 import "./activity-tables.css";
 
 export const groupNames = {
@@ -81,7 +84,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
   return (
     <div className="activity-table">
       {group === "day" && (
-        <DayChart rows={query.data.rows} cost={measure === "cost"} open={open}
+        <DayChart rows={query.data.rows} measure={measure} open={open}
           select={(key) => setOpen(open === key ? undefined : key)} />
       )}
       <table
@@ -172,55 +175,36 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
   );
 }
 
-function DayChart({ rows, cost, open, select }: {
+function DayChart({ rows, measure, open, select }: {
   rows: AttributionRow[];
-  cost: boolean;
+  measure: Measure;
   open?: string;
   select: (key: string) => void;
 }) {
-  const days = [...rows].sort((a, b) => a.key.localeCompare(b.key));
-  const amount = (day: AttributionRow) => Number(cost ? day.cost_nanodollars : day.total_tokens);
-  const peak = days.reduce((a, b) => amount(a) >= amount(b) ? a : b);
-  const value = (day: AttributionRow) => cost
-    ? formatApiValue(day.cost_nanodollars, day.unpriced_events, day.event_count)
-    : formatInteger(day.total_tokens) + " tokens";
-  const [hover, setHover] = useState<string>();
-  const active = days.find((day) => day.key === (hover ?? open));
-  const focus = active ?? peak;
+  const { filters, zone, params } = useActivity();
+  const { data } = useOverviewQuery({ ...filters, interval: "day" });
+  const { previous, zoom } = useChartZoom();
+  if (!data?.burn_series.length) return null;
+
+  const byStart = new Map(rows.map((row) => [row.start_us, row.key]));
   return (
-    <section aria-label="Daily activity chart" className="mb-4 rounded-xl border p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-        <h3>{cost ? "API-equivalent value" : "Tokens"} by active day</h3>
-        <span className="font-mono text-xs">
-          {!active && "Peak · "}{focus.key} · {value(focus)}
-        </span>
-      </div>
-      <div className="mt-4 flex gap-1 overflow-x-auto pb-1">
-        {days.map((day, i) => (
-          <button key={day.key} type="button"
-            aria-label={day.key + " · " + value(day)}
-            aria-pressed={day.key === open}
-            className="flex h-32 min-w-6 flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded focus-visible:outline-offset-[-2px]"
-            onMouseEnter={() => setHover(day.key)} onMouseLeave={() => setHover(undefined)}
-            onFocus={() => setHover(day.key)} onBlur={() => setHover(undefined)}
-            onClick={() => {
-              select(day.key);
-              document.getElementById("day-" + day.key)?.scrollIntoView?.({ block: "nearest" });
-            }}>
-            <span className="flex h-24 w-full max-w-10 items-end">
-              <span className="w-full rounded-t-sm bg-current"
-                style={{
-                  height: Math.max(2, 100 * amount(day) / Math.max(1, amount(peak))) + "%",
-                  color: day === focus ? "#df805c" : "var(--text-secondary)",
-                  opacity: day === focus ? 1 : 0.55,
-                }} />
-            </span>
-            <span className="font-mono text-[10px] text-[var(--text-secondary)]">
-              {i % 4 === 0 ? day.key.slice(5) : " "}
-            </span>
-          </button>
-        ))}
-      </div>
+    <section aria-label="Daily usage" className="mb-5">
+      {previous && params.has("since_us") && (
+        <Button size="sm" onClick={() => zoom()}>Undo zoom</Button>
+      )}
+      <UsageChart
+        report={data}
+        zone={zone}
+        measure={measure}
+        selected={data.burn_series.find((point) => open && byStart.get(point.start_us) === open)}
+        onZoom={zoom}
+        onSelect={(point) => {
+          const key = byStart.get(point.start_us);
+          if (!key) return;
+          select(key);
+          document.getElementById("day-" + key)?.scrollIntoView?.({ block: "nearest" });
+        }}
+      />
     </section>
   );
 }
