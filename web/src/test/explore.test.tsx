@@ -155,6 +155,42 @@ describe("Explore usage", () => {
   });
 
   // Covers: R-VIEW-12 R-DRILL-1 R-STYLE-3
+  it("keeps matching Windows paths on separate machines and preserves exact keys", async () => {
+    const result = hub.getAttribution("project");
+    const keys = ["local:a:C:\\dev\\app", "local:b:C:\\dev\\app", "unattributed"];
+    result.rows = keys.map((key) => ({ ...result.rows[0], key, label: key }));
+    vi.spyOn(hub, "getAttribution").mockReturnValue(result);
+    const user = mount("projects", "view=tree");
+    const apps = await screen.findAllByRole("button", { name: "app" });
+    expect(apps).toHaveLength(2);
+    await user.click(apps[1]);
+    await waitFor(() => expect(lastQuery("sessions")?.get("project")).toBe(keys[1]));
+    expect(screen.getByText("Unattributed")).toBeVisible();
+  });
+
+  // Covers: R-VIEW-12 R-DRILL-1
+  it("separates direct activity from descendants and keeps filters when drilling in", async () => {
+    const result = hub.getAttribution("project");
+    const keys = ["local:mac:~/Pipeline", "local:mac:~/Pipeline/Studio", "git.test/org/Studio"];
+    result.rows = keys.map((key) => ({ ...result.rows[0], key, total_tokens: 100, label: key }));
+    vi.spyOn(hub, "getAttribution").mockReturnValue(result);
+    const user = mount("projects", "tool=codex");
+    await user.click(screen.getByRole("tab", { name: "Folder tree" }));
+    const folder = await screen.findByRole("button", { name: "Pipeline 200 tokens" });
+    await user.click(folder);
+    expect(screen.queryByText("This folder")).toBeNull();
+    expect(screen.getByText("Git repositories")).toBeVisible();
+    await user.click(folder);
+    await user.click(screen.getByText("This folder"));
+    await waitFor(() => expect(lastQuery("sessions")?.get("project")).toBe(keys[0]));
+    await user.click(screen.getByText("Studio"));
+    await waitFor(() => expect(lastQuery("sessions")?.get("project")).toBe(keys[1]));
+    expect(lastQuery("sessions")?.get("tool")).toBe("codex");
+    await user.click(screen.getByRole("tab", { name: "List" }));
+    expect(screen.queryByText("This folder")).toBeNull();
+  });
+
+  // Covers: R-VIEW-12 R-DRILL-1 R-STYLE-3
   it("keeps equal project labels distinct and drills into their full keys across machines", async () => {
     const result = hub.getAttribution("project");
     const keys = ["git.test/org/repo", "local:dev:~/org/repo"];

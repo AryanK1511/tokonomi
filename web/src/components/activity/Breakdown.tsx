@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, FolderOpen, GitBranch } from "lucide-react";
 import {
   useAttributionQuery,
   type AttributionGroupBy,
@@ -12,6 +12,7 @@ import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button } from "@/components/ui/primitives";
 import { useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatPercentFromBps, groupLabel } from "@/lib/format";
+import { projectRows } from "./projectRows";
 import "./activity-tables.css";
 
 export const groupNames = {
@@ -59,10 +60,11 @@ function Matches({ filters, measure }: { filters: ActivityFilters; measure: Meas
   return <SessionRows sessions={query.data.sessions} measure={measure} showShares />;
 }
 
-export function Breakdown({ group }: { group: AttributionGroupBy }) {
+export function Breakdown({ group, tree = false }: { group: AttributionGroupBy; tree?: boolean }) {
   const { filters } = useActivity();
   const query = useAttributionQuery(group, filters);
   const [open, setOpen] = useState<string>();
+  const [collapsed, setCollapsed] = useState(new Set<string>());
   const id = useId();
   const catalog = useCatalog();
 
@@ -77,6 +79,9 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
     return <p role="status" className="activity-state">No matching activity. Try another time range or clear a filter.</p>;
 
   const measure = query.data.total_cost_nanodollars > 0 ? "cost" : "tokens";
+  const entries = tree
+    ? projectRows(query.data.rows, collapsed)
+    : query.data.rows.map((row) => ({ kind: "project" as const, row, depth: 0, label: undefined }));
   const shareLabel = measure === "cost" ? "Value share" : "Token share";
   return (
     <div className="activity-table">
@@ -93,7 +98,51 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
             <th>{shareLabel}</th>
           </tr>
         </thead>
-        {query.data.rows.map((row) => {
+        {entries.map((entry) => {
+          if (entry.kind === "section") {
+            return (
+              <tbody key={entry.key}>
+                <tr>
+                  <th colSpan={5} scope="rowgroup" className="px-3 py-3 text-left text-xs font-medium text-[var(--text-secondary)]">
+                    {entry.label}
+                  </th>
+                </tr>
+              </tbody>
+            );
+          }
+          const indent = { paddingInlineStart: Math.min(entry.depth, 5) * 18 };
+          if (entry.kind === "folder") {
+            const closed = collapsed.has(entry.key);
+            const Icon = closed ? Folder : FolderOpen;
+            const Arrow = closed ? ChevronRight : ChevronDown;
+            return (
+              <tbody key={entry.key} className="border-y bg-[var(--bg-panel)]">
+                <tr>
+                  <th colSpan={5} style={indent} className="text-left font-medium">
+                    <button
+                      type="button"
+                      className="flex min-h-12 w-full cursor-pointer items-center gap-2 px-3 text-left"
+                      aria-expanded={!closed}
+                      onClick={() => {
+                        const next = new Set(collapsed);
+                        if (closed) next.delete(entry.key);
+                        else next.add(entry.key);
+                        setCollapsed(next);
+                      }}
+                    >
+                      <Arrow aria-hidden className="size-4 shrink-0" />
+                      <Icon aria-hidden className="size-4 shrink-0 text-[var(--accent)]" />
+                      <span className="flex-1">{entry.label}</span>
+                      <span className="font-mono text-xs tabular-nums">
+                        {formatInteger(entry.tokens)} tokens
+                      </span>
+                    </button>
+                  </th>
+                </tr>
+              </tbody>
+            );
+          }
+          const { row } = entry;
           const expanded = open === row.key;
           const label =
             group === "tool" ? catalog.meta(row.key).label : groupLabel(group, row.key, row.label);
@@ -104,7 +153,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
           return (
             <tbody key={row.key} className="border-y">
               <tr className="activity-summary font-mono tabular-nums [&>td]:px-3">
-                <th scope="row" className="max-w-80 text-left font-medium">
+                <th scope="row" style={tree ? indent : undefined} className="max-w-80 text-left font-medium">
                   <button
                     type="button"
                     onClick={() => setOpen(expanded ? undefined : row.key)}
@@ -113,14 +162,17 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
                     className="flex min-h-12 w-full cursor-pointer items-center gap-2 px-3 py-2 text-left"
                   >
                     <Chevron aria-hidden className="size-4 shrink-0 text-[var(--text-secondary)]" />
+                    {tree && !entry.label && row.key.includes("/") && (
+                      <GitBranch aria-hidden className="size-4 shrink-0 text-[var(--accent)]" />
+                    )}
                     {group === "tool" && (
                       <IntegrationIcon id={row.key} className="size-5 rounded" />
                     )}
                     <span className="min-w-0">
-                      <span className="block [overflow-wrap:anywhere]" title={label}>
-                        {label}
+                      <span className="block [overflow-wrap:anywhere]" title={tree ? row.key : label}>
+                        {entry.label ?? label}
                       </span>
-                      {showKey && (
+                      {showKey && !entry.label && (
                         <span className="block break-all text-xs font-normal text-[var(--text-secondary)]">
                           {row.key}
                         </span>

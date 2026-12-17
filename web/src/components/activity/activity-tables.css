@@ -65,6 +65,7 @@
   .activity-breakdown,
   .activity-breakdown > tbody,
   .activity-breakdown > tbody > tr,
+  .activity-breakdown > tbody > tr > th[colspan],
   .activity-breakdown > tbody > tr > td {
     display: block;
   }
