@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/Loading";
 import { Plus, Search, Settings2 } from "lucide-react";
 import { useState } from "react";
 import {
@@ -96,7 +97,7 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
         <Button onClick={() => void query.refetch()}>Retry</Button>
       </div>
     );
-  if (!query.data) return <p role="status">Loading integrations…</p>;
+  if (!query.data) return <LoadingRows label="Loading integrations" kind="sessions" />;
   return (
     <section aria-label="Integration catalog" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">

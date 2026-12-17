@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -23,6 +24,7 @@ struct LocalArgs {
     config_path: Option<PathBuf>,
     no_scan: bool,
     json: bool,
+    top: Option<NonZeroUsize>,
     group_by: GroupBy,
     since: Option<Timestamp>,
     until: Option<Timestamp>,
@@ -54,6 +56,7 @@ fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
         config_path: None,
         no_scan: false,
         json: false,
+        top: None,
         group_by: GroupBy::Tool,
         since: None,
         until: None,
@@ -84,6 +87,16 @@ fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
             }
             "--no-scan" => parsed.no_scan = true,
             "--json" => parsed.json = true,
+            "--top" => {
+                let val = match inline_val {
+                    Some(v) => v,
+                    None => take_value(args, &mut i, "--top")?,
+                };
+                parsed.top =
+                    Some(val.parse().map_err(|_| {
+                        CliError::Args("--top requires a positive integer".to_owned())
+                    })?);
+            }
             "--by" => {
                 let val = match inline_val {
                     Some(v) => v,
@@ -140,6 +153,9 @@ fn parse_local_args(args: &[String]) -> Result<LocalArgs, CliError> {
         i += 1;
     }
 
+    if parsed.top.is_some() && !parsed.json {
+        return Err(CliError::Args("--top requires --json".to_owned()));
+    }
     if subagents_only && exclude_subagents {
         return Err(CliError::Args(
             "--subagents-only and --exclude-subagents cannot be combined".to_owned(),
@@ -227,7 +243,15 @@ pub(crate) fn run_local(
     }
     let total_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
 
-    let (pricing_report, breakdowns) = build_breakdowns(&events, parsed.group_by, &catalog, &zone);
+    let (pricing_report, mut breakdowns) =
+        build_breakdowns(&events, parsed.group_by, &catalog, &zone);
+    let omitted_groups = parsed.top.map(|limit| {
+        breakdowns
+            .sort_unstable_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then(a.key.cmp(&b.key)));
+        let omitted = breakdowns.len().saturating_sub(limit.get());
+        breakdowns.truncate(limit.get());
+        omitted
+    });
 
     let report = LocalJsonReport {
         unresolved_repairs: store
@@ -252,10 +276,13 @@ pub(crate) fn run_local(
         auto_review_estimates: pricing_report.auto_review_estimates,
         unpriced_models: pricing_report.unpriced_models.into_iter().collect(),
         unpriced_events: pricing_report.unpriced_events,
+        omitted_groups,
         breakdowns,
     };
 
-    if parsed.json {
+    if parsed.top.is_some() {
+        serde_json::to_string(&report).map_err(|e| CliError::Store(StoreError::Json(e)))
+    } else if parsed.json {
         serde_json::to_string_pretty(&report).map_err(|e| CliError::Store(StoreError::Json(e)))
     } else {
         Ok(render_text_report(&report))
