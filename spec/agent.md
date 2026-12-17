@@ -11,11 +11,12 @@
 
 ## Requests
 
-- **Heartbeat** uses `POST /api/v1/agent/heartbeat` with `os`, `arch`, `agent_version`, `progress` and optional `integrations`. The response carries `collection_policy`.
+- **Heartbeat** uses `POST /api/v1/agent/heartbeat` with `os`, `arch`, `agent_version`, `progress` and optional `integrations`. The response carries `collection_policy` and may advertise `capabilities.session_titles`.
 - **Event Ingest**: `POST /api/v1/agent/ingest` with JSON `{"events":[<UsageEvent>...], "corrections":[...]?}`.
 - **Trace Chunk Upload**: `POST /api/v1/agent/traces/chunks` with `Content-Type: application/zstd`, the compressed **Trace Chunk** bytes, and headers `X-Tokonomi-Tool` (Tool ID), `X-Tokonomi-Session-Id`, `X-Tokonomi-Source-Hash`, `X-Tokonomi-Seq` (decimal), and `X-Tokonomi-Sha256` (lowercase hex of the body).
+- **Session title update** uses `POST /api/v1/agent/traces/titles` with a JSON body identifying the **Tool**, **Session**, **Source Hash**, chunk sequence, chunk SHA-256, title revision and title text or an explicit removal.
 
-All three carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R-AUTH-23`).
+All four carry `Authorization: Bearer <machine_secret>` through `HubClient` (`R-AUTH-23`).
 
 ---
 
@@ -91,6 +92,14 @@ The authenticated heartbeat accepts an optional `integrations` array. Each entry
 
 - `R-LFT-16` [golden]: When `TraceSyncer` drains **Unsynced Chunks** to a remote **Hub**, `TraceSyncer` shall select only `trace_chunks` where `machine_id` equals the **Local Machine** ID and `synced_at_us IS NULL` allowed by `R-LFT-9` ordered by `(captured_at_us ASC, source_hash ASC, seq ASC)`, send each chunk's exact archived `.zst` bytes and stored SHA-256 from the **Trace Archive** without re-reading raw logs or recompressing, apply backfill throttling (`throttle_delay_us`), upload to `POST /api/v1/agent/traces/chunks`, and set `synced_at_us` only after HTTP `200`.
 - `R-LFT-18` [golden, negative]: If a local **Unsynced Chunk**'s `.zst` blob is missing from the **Trace Archive** or fails its stored SHA-256 check during sync, then `TraceSyncer` shall record a warning and skip that chunk without failing or stalling subsequent **Unsynced Chunks**.
+
+## Session titles
+
+- `R-TITLE-1` [golden, negative]: When scanning eligible Claude Code or Codex sources under the **Capture Policy**, the **Agent** shall backfill explicit titles for all discoverable retained **Traces** regardless of age and pick up renames without requiring new usage. It shall prefer a custom title over a generated title, strip control characters, limit titles to 200 characters and never derive a title from a prompt.
+- `R-TITLE-2` [golden, negative]: When the source confirms removal of a title, the **Agent** shall use the remaining generated title if present or clear the title. Missing, partial, malformed or unreadable source data alone shall leave the saved title unchanged.
+- `R-TITLE-3` [golden, negative]: While the current **Hub** has not advertised `capabilities.session_titles = true` on heartbeat, the **Agent** shall retain pending titles across restarts and continue ordinary usage and **Trace** sync without sending titles. A heartbeat advertising support shall enable automatic catch-up without new activity or a manual resync.
+- `R-TITLE-4` [golden, negative]: When sending a pending title change, the **Agent** shall require a previously acknowledged local **Trace Chunk**, recheck the **Capture Policy** and `R-LFT-9` before each send, and send only the title update. It shall keep titles out of request headers and diagnostics and never requeue trace bytes for a title change.
+- `R-TITLE-5` [golden, negative]: If delivery fails or the response lacks an explicit acknowledgement for the sent revision, then the **Agent** shall retry eligible pending changes with backoff without blocking other sync. A confirmed missing chunk shall retire that update without restoring the chunk. An older acknowledgement shall never clear a newer change.
 
 ## Lifecycle CLI (`AGNT`, `POL`)
 

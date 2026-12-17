@@ -71,6 +71,7 @@ pub struct EnrollOptions<'a> {
 pub enum AgentEndpoint {
     Ingest,
     TraceChunks,
+    TraceTitles,
     Heartbeat,
 }
 
@@ -78,6 +79,7 @@ impl AgentEndpoint {
     fn path(self) -> &'static str {
         match self {
             Self::Ingest => "/api/v1/agent/ingest",
+            Self::TraceTitles => "/api/v1/agent/traces/titles",
             Self::TraceChunks => "/api/v1/agent/traces/chunks",
             Self::Heartbeat => "/api/v1/agent/heartbeat",
         }
@@ -267,6 +269,7 @@ pub struct HubClient {
     credentials: Credentials,
     transport: Box<dyn HubTransport>,
     stopped: Arc<AtomicBool>,
+    title_support: Arc<AtomicBool>,
     policy: Arc<Mutex<Option<CollectionPolicy>>>,
 }
 
@@ -291,6 +294,7 @@ impl HubClient {
             transport,
             live_filter: None,
             stopped: Default::default(),
+            title_support: Default::default(),
             policy: Default::default(),
         })
     }
@@ -302,6 +306,7 @@ impl HubClient {
             transport,
             live_filter: self.live_filter.clone(),
             stopped: self.stopped.clone(),
+            title_support: self.title_support.clone(),
             policy: self.policy.clone(),
         }
     }
@@ -334,6 +339,10 @@ impl HubClient {
         }
     }
 
+    pub fn supports_titles(&self) -> bool {
+        self.title_support.load(Ordering::Acquire)
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
@@ -345,7 +354,10 @@ impl HubClient {
         match (endpoint, self.policy()) {
             (AgentEndpoint::Heartbeat, _) => Ok(()),
             (_, None) => Err(AgentAuthError::PolicyMissing),
-            (AgentEndpoint::TraceChunks, Some(p)) if !p.traces => {
+            (AgentEndpoint::TraceTitles, _) if !self.supports_titles() => {
+                Err(AgentAuthError::TracesDisabled)
+            }
+            (AgentEndpoint::TraceChunks | AgentEndpoint::TraceTitles, Some(p)) if !p.traces => {
                 Err(AgentAuthError::TracesDisabled)
             }
             _ => Ok(()),
@@ -398,6 +410,7 @@ impl HubClient {
         }
         if let Ok(PolicyEnvelope {
             collection_policy: Some(policy),
+            capabilities,
         }) = serde_json::from_str(&response.body)
             && let Ok(mut current) = self.policy.lock()
         {
@@ -407,6 +420,12 @@ impl HubClient {
             };
             if policy.get("tools").is_none() {
                 decoded.tools = tokonomi_integrations::registry::Registry::builtin().tools();
+            }
+            if endpoint == AgentEndpoint::Heartbeat {
+                self.title_support.store(
+                    response.status == 200 && capabilities["session_titles"] == true,
+                    Ordering::Release,
+                );
             }
             // An in-flight upload must not restore a policy invalidated by a failed heartbeat.
             if endpoint == AgentEndpoint::Heartbeat || current.is_some() {
@@ -421,6 +440,8 @@ impl HubClient {
 
 #[derive(Deserialize)]
 struct PolicyEnvelope {
+    #[serde(default)]
+    capabilities: serde_json::Value,
     collection_policy: Option<serde_json::Value>,
 }
 

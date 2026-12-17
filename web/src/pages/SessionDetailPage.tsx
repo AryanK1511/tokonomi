@@ -109,7 +109,7 @@ function SessionContent({
         </div>
         <h1 className="text-2xl font-semibold" title={s.project ?? undefined}>
           {s.project ? shortProjectName(s.project) : "Unattributed"} ·{" "}
-          {s.parent_session_id ? "Subagent session" : "Session"}
+          {s.title ?? (s.parent_session_id ? "Subagent session" : "Session")}
         </h1>
         <p className="font-mono text-xs">
           {s.session_id} · {s.model}

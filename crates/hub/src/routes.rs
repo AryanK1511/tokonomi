@@ -58,6 +58,10 @@ pub fn router(state: HubState) -> Router {
             browser::guard,
         ))
         .route("/api/v1/agent/enroll", post(enroll_route))
+        .route(
+            "/api/v1/agent/traces/titles",
+            post(crate::ingest::title_route).layer(DefaultBodyLimit::max(16384)),
+        )
         .route("/api/v1/agent/heartbeat", post(heartbeat_route))
         .route("/api/v1/agent/ingest", post(ingest_route))
         .route(
@@ -217,6 +221,12 @@ pub(crate) mod tests {
                 .header("x-tokonomi-session-id", "session")
                 .header("x-tokonomi-source-hash", "a".repeat(64))
                 .header("x-tokonomi-seq", "0")
+                .header(
+                    "x-tokonomi-trace-title",
+                    tokonomi_core::trace::TraceTitle::new("Test upload", true)
+                        .unwrap()
+                        .header(),
+                )
                 .header("x-tokonomi-sha256", &encoded.sha256)
                 .body(Body::from(body))
         };
@@ -236,11 +246,24 @@ pub(crate) mod tests {
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         }
         assert!(state.store().list_trace_chunks(None)?.is_empty());
+        assert!(state.store().trace_titles()?.is_empty());
         let response = app.oneshot(request(path, encoded.compressed)?).await?;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             state.store().list_trace_chunks(None)?[0].sha256,
             encoded.sha256
+        );
+        let titles = state.store().trace_titles()?;
+        let machine = credentials["machine_id"]
+            .as_str()
+            .ok_or("missing machine")?;
+        assert_eq!(
+            titles[&(
+                machine.to_owned(),
+                tokonomi_core::model::Tool::ClaudeCode,
+                "session".into()
+            )],
+            "Test upload"
         );
         Ok(())
     }

@@ -631,6 +631,12 @@ LIMIT 50;`,
 
 const LOCAL_ID = "mach-mbp-01";
 
+const builtinIcons = import.meta.glob<string>("../../../crates/integrations/src/*/logo.png", {
+  eager: true,
+  query: "?inline",
+  import: "default",
+});
+
 function makeIntegrations(): Integration[] {
   function item(
     id: string,
@@ -644,7 +650,7 @@ function makeIntegrations(): Integration[] {
       id,
       name,
       color,
-      icon: null,
+      icon: built_in ? builtinIcons[`../../../crates/integrations/src/${id}/logo.png`] ?? null : null,
       capabilities: traces ? ["usage", "traces"] : ["usage"],
       built_in,
       editable: built_in,
@@ -1234,7 +1240,7 @@ class HubFixture {
         }));
       });
       const metadata = members.some((s) =>
-        [s.session_id, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
+        [s.session_id, s.title, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
       );
       return metadata || matches.length ? [{ ...root, matches }] : [];
     });
