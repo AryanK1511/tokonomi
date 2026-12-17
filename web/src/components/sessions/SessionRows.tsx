@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, GitBranch } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import type { Measure } from "@/api/hub/types";
@@ -39,7 +39,7 @@ export function SessionRows({ sessions, measure, showShares = false, query = "" 
     <table
       ref={table}
       aria-label="Sessions"
-      className="w-full table-fixed text-left text-[13px] max-sm:block"
+      className="session-rows w-full table-fixed text-left text-[13px] max-sm:block"
     >
       <thead className="border-y bg-[var(--bg-elevated)] text-[var(--text-secondary)] max-sm:sr-only">
         <tr className="[&>th]:px-2 [&>th]:py-2.5 [&>th]:font-medium">
@@ -95,6 +95,7 @@ function SessionGroup({
   returnTo: { pathname: string; search: string };
 }) {
   const [expanded, setExpanded] = useState(false);
+  const matchesId = useId();
   const tool = useCatalog().meta(s.tool, s.machine_id);
   const label = formatTimestamp(s.last_event_at, zone);
   const hits = s.matches.length;
@@ -108,7 +109,7 @@ function SessionGroup({
       <tr className="align-top transition-colors max-sm:grid max-sm:grid-cols-3 max-sm:py-3 max-sm:[&>td]:py-1 hover:bg-[var(--bg-elevated)] focus-within:bg-[var(--bg-elevated)] [&>td]:px-2 [&>td]:py-3">
         <td className="pl-3! max-sm:col-span-3">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="lg:hidden">{icon}</span>
+            <span className="shrink-0 lg:hidden">{icon}</span>
             <Link
               className="truncate font-mono text-xs font-medium underline-offset-4 hover:underline"
               title={s.session_id}
@@ -123,7 +124,8 @@ function SessionGroup({
               />
             )}
           </div>
-          <div className={muted} title={s.project ?? undefined}>
+          <div className={muted + " max-lg:mt-1"} title={s.project ?? undefined}>
+            <span className="lg:hidden">{tool.label} · </span>
             {s.project ? shortProjectName(s.project) : "Unattributed"}
           </div>
           <div className={`${muted} font-mono md:hidden`} title={s.model + " · " + s.machine_hostname}>
@@ -144,6 +146,7 @@ function SessionGroup({
             <button
               type="button"
               aria-expanded={expanded}
+              aria-controls={expanded ? matchesId : undefined}
               onClick={() => setExpanded(!expanded)}
               className="mt-1 flex min-h-6 cursor-pointer items-center gap-1 text-left text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
@@ -208,14 +211,15 @@ function SessionGroup({
       {expanded && (
         <tr className="max-sm:block">
           <td
+            id={matchesId}
             colSpan={showShares ? 7 : 6}
-            className="bg-[var(--bg-elevated)] px-3 py-2 max-sm:block sm:px-6"
+            className="bg-[var(--bg-subtle)] px-2 py-2 max-sm:block sm:px-6"
           >
             {s.matches.map((hit, i) => (
               <Link
                 key={i}
                 {...link(hit.session_id, hit.turn_index)}
-                className="block space-y-1 rounded px-2 py-2 hover:bg-[var(--bg-subtle)]"
+                className="block space-y-1 rounded px-2 py-2 hover:bg-[var(--bg-elevated)] focus-visible:bg-[var(--bg-elevated)]"
               >
                 <span className="block font-mono text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                   {roleLabel(hit.role)} · {hit.session_id} · Turn {hit.turn_index + 1}

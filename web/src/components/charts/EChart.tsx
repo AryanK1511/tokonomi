@@ -4,7 +4,6 @@ import { CustomChart } from "echarts/charts";
 import { GridComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsOption } from "echarts";
-import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 echarts.use([CustomChart, GridComponent, CanvasRenderer]);
@@ -18,7 +17,6 @@ interface EChartProps {
 export function EChart({ option, className, height = 260 }: EChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
-  const { theme } = useTheme();
 
   useEffect(() => {
     const el = containerRef.current;
@@ -48,7 +46,7 @@ export function EChart({ option, className, height = 260 }: EChartProps) {
     const chart = instanceRef.current;
     if (!chart) return;
     chart.setOption(option, { notMerge: true });
-  }, [option, theme]);
+  }, [option]);
 
   return (
     <div

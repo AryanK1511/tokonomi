@@ -3,7 +3,7 @@
 Sharpen the domain model while grilling, and write it down the moment it settles.
 
 ## During the session
-- **Challenge against the glossary.** If the user uses a term that conflicts with `GLOSSARY.md`, say so immediately: "The glossary defines *session* as X, but you seem to mean Y. Which is it?"
+- **Challenge against the glossary.** If the user uses a term that conflicts with `GLOSSARY.md`, say so immediately: "The glossary defines *reported charges* as X, but you seem to mean Y. Which is it?"
 - **Sharpen fuzzy language.** For a vague or overloaded noun, propose one precise canonical term.
 - **Stress-test with scenarios.** Invent concrete edge cases that force a precise boundary between concepts.
 - **Cross-reference the code.** When the user says how something works, check the code. Surface any contradiction instead of silently picking one.
@@ -14,7 +14,7 @@ Create it when the first term is resolved. Update it inline as each term settles
 ```md
 # Tokonomi
 
-{One or two sentences on what the domain is.}
+Names here have a Tokonomi-specific meaning. Ordinary words are not listed.
 
 ## Language
 
@@ -26,6 +26,7 @@ _Avoid_: Log line, request
 - **Be opinionated.** Pick one word per concept; list the rejected ones under `_Avoid_`.
 - **One or two sentences.** Define what it *is*, not what it does.
 - **Bold other glossary terms** inside a definition.
+- **Skip obvious words.** Add a term only when Tokonomi uses it differently from the ordinary meaning, or when it must stay distinct from a similar term. Do not define a model, a machine, a user id, or any other word a reader already understands.
 - **Project-specific only.** No general programming concepts, implementation details, or spec rules. It is a glossary and nothing else.
 - Group terms under subheadings only when natural clusters emerge.
 - Remove terms that are no longer used; the file should shrink as often as it grows.

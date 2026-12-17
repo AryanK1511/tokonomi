@@ -83,7 +83,8 @@ export function IntegrationIcon({
   src?: string | null;
   color?: string;
 }) {
-  const meta = useCatalog().meta(id, machine);
+  const catalog = useCatalog();
+  const meta = catalog.meta(id, machine);
   const [broken, setBroken] = useState<string | null>(null);
   const icon = src !== undefined ? safeIcon(src) : meta.icon;
   const label = name ?? meta.label;
@@ -95,8 +96,8 @@ export function IntegrationIcon({
         alt={label + " logo"}
         src={icon}
         onError={() => setBroken(icon)}
-        className={cn(classes, "bg-white object-contain")}
-        style={{ padding: "0.12em" }}
+        className={cn(classes, "integration-icon object-contain")}
+        data-builtin={src === undefined && catalog.byId.get(id)?.built_in ? id : undefined}
       />
     );
   }

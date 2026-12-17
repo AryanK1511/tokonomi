@@ -1,21 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   BarChart3,
+  CircleHelp,
+  CircleUserRound,
   Cpu,
   FolderGit2,
-  Moon,
+  Menu,
   PanelLeft,
+  X,
   Settings2,
   SquareTerminal,
-  Sun,
 } from "lucide-react";
 import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
+import { useAccountQuery } from "@/api/hub/auth";
 import type { HubStreamState } from "@/api/hub/stream";
 import { dimensions } from "@/api/hub/types";
 import { ActivityHeader } from "@/components/activity/ActivityHeader";
 import { ActivityClock } from "@/lib/activity";
-import { useTheme } from "@/lib/theme";
+import { Modal } from "@/components/ui/primitives";
 import "./layout.css";
 
 const destinations = [
@@ -31,7 +34,8 @@ const statusText = { connected: "Hub connected", connecting: "Connecting", offli
 const sidebarKey = "tokonomi-sidebar-collapsed";
 
 function Navigation({ stream }: { stream: HubStreamState }) {
-  const { theme, toggleTheme } = useTheme();
+  const account = useAccountQuery();
+  const name = account.data?.name || "Account";
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem(sidebarKey) === "true";
@@ -47,22 +51,44 @@ function Navigation({ stream }: { stream: HubStreamState }) {
       // Private browsing can make storage unavailable.
     }
   }, [collapsed]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const menu = useRef<HTMLButtonElement>(null);
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (menuOpen) nav.current?.querySelector("a")?.focus();
+  }, [menuOpen]);
   const [params] = useSearchParams();
   const next = new URLSearchParams();
   for (const key of ["range", "interval", "since_us", "until_us", "month", ...dimensions]) {
     for (const value of params.getAll(key)) next.append(key, value);
   }
   const search = next.toString();
+  next.set("section", "account");
   return (
-    <aside className="rail">
+    <aside
+      className="rail"
+      onKeyDown={(event) => {
+        if (menuOpen && event.key === "Escape") {
+          setMenuOpen(false);
+          menu.current?.focus();
+        }
+      }}
+    >
       <div className="brand-row">
-        <Link to={{ pathname: "/", search }} aria-label="Tokonomi home" className="brand">
+        <Link
+          to={{ pathname: "/", search }}
+          aria-label="Tokonomi home"
+          className="brand"
+          onClick={() => setMenuOpen(false)}
+        >
           <img width="40" height="40" src="/favicon.svg" alt="" />
           <span>Tokonomi</span>
         </Link>
         <button
           type="button"
           className="rail-toggle"
+          aria-controls="primary-nav"
           aria-label="Toggle sidebar"
           aria-expanded={!collapsed}
           onClick={() => setCollapsed(!collapsed)}
@@ -70,28 +96,89 @@ function Navigation({ stream }: { stream: HubStreamState }) {
           <PanelLeft size={15} />
         </button>
       </div>
-      <nav aria-label="Primary">
+      <nav ref={nav} id="primary-nav" aria-label="Primary" data-open={menuOpen}>
         {destinations.map(([pathname, label, Icon]) => (
-          <NavLink key={label} to={{ pathname, search }} aria-label={label} title={label}>
+          <NavLink
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              if (menuOpen) {
+                setMenuOpen(false);
+                document.getElementById("main")?.focus({ preventScroll: true });
+              }
+            }}
+            key={label}
+            to={{ pathname, search }}
+            aria-label={label}
+            title={label}
+          >
             <Icon size={16} strokeWidth={1.6} aria-hidden />
             <span>{label}</span>
           </NavLink>
         ))}
       </nav>
+      <button
+        type="button"
+        className="rail-help"
+        aria-label="Dashboard help"
+        title="Dashboard help"
+        onClick={() => setHelpOpen(true)}
+      >
+        <CircleHelp size={16} strokeWidth={1.6} aria-hidden />
+        <span>Help</span>
+      </button>
       <div className="rail-footer">
-        <span className="status" title={statusText[stream.status]} data-testid="sse-indicator">
-          <span className={"dot " + stream.status} aria-hidden />
-          <span>{statusText[stream.status]}</span>
-        </span>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          title={theme === "dark" ? "Light theme" : "Dark theme"}
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+        <Link
+          to={{ pathname: "/settings", search: next.toString() }}
+          aria-label={account.data ? `Account for ${name}` : "Account settings"}
+          title={name}
+          onClick={() => setMenuOpen(false)}
         >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
+          <CircleUserRound size={19} strokeWidth={1.6} aria-hidden />
+          <span dir="auto">{name}</span>
+        </Link>
       </div>
+      <button
+        ref={menu}
+        className="menu-toggle"
+        type="button"
+        aria-controls="primary-nav"
+        aria-expanded={menuOpen}
+        aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+        onClick={() => setMenuOpen(!menuOpen)}
+      >
+        {menuOpen ? <X size={20} /> : <Menu size={20} />}
+      </button>
+      <Modal
+        open={helpOpen}
+        onOpenChange={setHelpOpen}
+        title="Dashboard help"
+        description="Follow usage from a chart interval to the sessions behind it."
+      >
+        <div className="help-topics">
+          <p>{statusText[stream.status]}</p>
+          <section>
+            <h3>Investigate a spike</h3>
+            <p>
+              Choose a time range and filters in Overview. Use the arrow keys to move between bars.
+              Click a bar or press Enter to see contributing sessions. Drag across bars to zoom.
+            </p>
+          </section>
+          <section>
+            <h3>Compare costs</h3>
+            <p>
+              API-equivalent value estimates token usage at model rates. A partial estimate leaves
+              out usage with missing rates. Reported charges include only amounts recorded by tools.
+            </p>
+          </section>
+          <section>
+            <h3>Find a conversation</h3>
+            <p>
+              Search Sessions for a term, expand the matches and open a turn. If a transcript is
+              missing, check capture in Privacy &amp; Storage and scan status in Machines.
+            </p>
+          </section>
+        </div>
+      </Modal>
     </aside>
   );
 }
@@ -115,8 +202,15 @@ export function AppShell({ stream, children }: { stream: HubStreamState; childre
         Skip to content
       </a>
       <Navigation stream={stream} />
-      <main id="main">
+      <main id="main" tabIndex={-1}>
         <div className="workspace">
+          <div
+            role="status"
+            data-testid="sse-indicator"
+            className={stream.status === "offline" ? "connection-warning" : "sr-only"}
+          >
+            {statusText[stream.status]}
+          </div>
           {page && page !== "Settings" && <ActivityHeader title={page} />}
           {children}
         </div>

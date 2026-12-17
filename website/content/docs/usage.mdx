@@ -5,7 +5,9 @@ description: Follow a jump in token usage from Overview to the sessions behind i
 
 ## Pick an interval
 
-Open **Overview** and choose **Tokens**. Filter by project or tool if you already know where to look. Drag across the chart to zoom. Select a bar with a click or focus it and press Enter.
+Open **Overview** and choose **Tokens**. Filter by project, machine or tool if you already know where to look. Drag across the chart to zoom. Use **Undo zoom** to restore the previous range.
+
+Click a bar to see the sessions behind it. With a keyboard, press Tab to reach the chart, then use the left and right arrow keys to move between bars. Home and End jump to the first and last bars. Press Enter to select one.
 
 ## Find the contributing sessions
 
@@ -13,12 +15,18 @@ Open **Overview** and choose **Tokens**. Filter by project or tool if you alread
 
 Open a row for the session timeline. If a trace is available, review the conversation and tool output around the spike. Use Back to return to the same interval.
 
+To compare the whole range, open **Analytics** and group by model, provider or day. Expand a row to see its sessions. **Projects** groups the same activity by project and keeps your filters.
+
 ## Understand the numbers
 
 - **Tokens** counts recorded usage even when pricing is missing.
 - **API-equivalent value** estimates the price at model rates. Missing rates can leave a partial estimate. Check aliases and overrides under **Settings → Pricing**.
-- **Reported charges** includes only amounts recorded by tools. A missing amount is unknown. A recorded zero counts as a charge.
+- **Reported charges** include only amounts recorded by tools. A missing amount is unknown. A recorded zero counts as a charge.
+
+In **Overview**, open **Details** under Tokens to separate input, output, thinking, cache reads and cache writes. Under API-equivalent value, **Details** shows the rates used for each model and identifies missing prices.
 
 ## Find a previous conversation
 
-Open **Sessions** and search for a function name or error message. Expand a match to see the relevant turn. If you only have totals, check [trace support](/docs/integrations) and your [capture settings](/docs/privacy).
+Open **Sessions** and search for a function name or error message. Expand the match count, then choose a snippet to open that turn in context. Use the previous and next match buttons to move through the conversation. **Back to Sessions** restores the search.
+
+If you only have totals, check [trace support](/docs/integrations) and your [capture settings](/docs/privacy).

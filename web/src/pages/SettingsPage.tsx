@@ -97,8 +97,8 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="sticky top-0 z-10 -mt-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)] py-3">
+    <div className="settings mx-auto max-w-5xl space-y-6">
+      <div className="settings-actions sticky top-0 z-10 -mt-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-canvas)] py-3">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         {section !== "account" && <div className="flex flex-wrap items-center gap-2">
           {mutation.isSuccess && !dirty && (
@@ -140,7 +140,7 @@ export function SettingsPage() {
       {raw == null && (
         <nav
           aria-label="Settings sections"
-          className="flex flex-wrap gap-x-5 border-b border-[var(--border-hairline)]"
+          className="settings-nav flex flex-wrap gap-x-5 border-b border-[var(--border-hairline)]"
         >
           {sections.map(([key, label]) => {
             const next = new URLSearchParams(params);
@@ -155,7 +155,7 @@ export function SettingsPage() {
                 className={cn(
                   "flex items-center gap-2 border-b-2 py-3 font-mono text-xs font-medium transition-colors hover:text-[var(--text-primary)]",
                   key === section
-                    ? "border-[var(--primary,#DA7856)] text-[var(--text-primary)]"
+                    ? "border-[var(--accent)] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-secondary)]",
                 )}
               >

@@ -165,6 +165,7 @@ it("saves a display name without a password and verifies email and password edit
   edit(/^(display )?name/i, "Updated");
   fireEvent.click(button(/save (profile|name|account)/i));
   await waitFor(() => expect(hub.auth.account.name).toBe("Updated"));
+  expect(await screen.findByRole("link", { name: "Account for Updated" })).toHaveTextContent("Updated");
   edit(/^email/i, "new@example.test");
   edit(/^current password/i, "Incorrect1");
   fireEvent.click(button(/save (profile|email|account)|change email/i));
@@ -177,6 +178,7 @@ it("saves a display name without a password and verifies email and password edit
   edit(/^new password/i, "Changed42");
   fireEvent.click(button(/change password|save password/i));
   await login();
+  expect(screen.queryByRole("link", { name: "Account for Updated" })).toBeNull();
 });
 
 // Covers: R-SIGNIN-5 R-SIGNIN-7

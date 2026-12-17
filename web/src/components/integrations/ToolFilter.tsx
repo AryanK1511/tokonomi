@@ -19,11 +19,15 @@ export function ToolFilter({
 
   useEffect(() => {
     if (!open) return;
-    const clickAway = (event: MouseEvent) => {
+    function closeOutside(event: Event) {
       if (!container.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
     };
-    document.addEventListener("mousedown", clickAway);
-    return () => document.removeEventListener("mousedown", clickAway);
   }, [open]);
 
   function choose(id: string) {
@@ -45,7 +49,13 @@ export function ToolFilter({
   return (
     <div
       ref={container}
-      className="relative flex max-w-full flex-wrap items-center gap-1 text-xs"
+      className="tool-filter relative flex max-w-full flex-wrap items-center gap-1 text-xs"
+      onMouseDown={(event) => {
+        // WebKit focuses the containing main on button press, closing the menu before click.
+        if (open && event.target instanceof Element && event.target.closest("button")) {
+          event.preventDefault();
+        }
+      }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           setOpen(false);
@@ -64,7 +74,11 @@ export function ToolFilter({
         aria-label={"Filter tools · " + summary}
         className="inline-flex h-[34px] max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 text-[13px] font-normal"
       >
-        <ListFilter size={14} />
+        {selected.length === 1 ? (
+          <IntegrationIcon id={selected[0]} className="size-4 rounded-sm" />
+        ) : (
+          <ListFilter size={14} />
+        )}
         <span className="max-w-40 truncate">{summary}</span>
         <ChevronDown size={12} />
       </button>

@@ -28,7 +28,12 @@ export function UsageBreakdown({ data, showRates }: { data: OverviewResponse; sh
           </p>
         )}
       </div>
-      <div className="relative overflow-x-auto">
+      <div
+        className="relative overflow-x-auto"
+        role="group"
+        aria-label={pricing ? "Model rates by token category" : "Tokens by category"}
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>

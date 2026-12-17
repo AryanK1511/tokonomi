@@ -101,7 +101,7 @@ describe("Catalog charts and money", () => {
         },
       },
     ];
-    const other = groupSeries(toolSeries(rows, catalogFrom(), false), false, false).at(-1)!;
+    const other = groupSeries(toolSeries(rows, catalogFrom()), false).at(-1)!;
     expect(other.name).toBe("Other (2)");
     expect(other.values[0]).toBe(10_000_000_004_999_999n);
     expect(formatUsdFromNanodollars(other.values[0])).toBe("$10,000,000.00");
@@ -119,9 +119,9 @@ describe("Catalog charts and money", () => {
         tail: i === 17 ? 1 : 0,
       },
     }));
-    const tools = toolSeries(rows, catalogFrom(), true);
-    const bars = groupSeries(tools, true, false);
-    const expanded = groupSeries(tools, true, true);
+    const tools = toolSeries(rows, catalogFrom());
+    const bars = groupSeries(tools, false);
+    const expanded = groupSeries(tools, true);
     expect(bars).toHaveLength(6);
     expect(expanded).toHaveLength(7);
     expect(bars.slice(0, 5)).toEqual(expanded.slice(0, 5));
@@ -134,45 +134,39 @@ describe("Catalog charts and money", () => {
     }
     expect(formatUsdFromNanodollars(1n)).toBe("<$0.01");
   });
-  it.each([true, false])(
-    "retains every contributing tool, disambiguates colors and preserves sub-cent amounts · dark %s",
-    (dark) => {
-      const data = structuredClone(hub.getIntegrations());
-      const tool = data.integrations[0];
-      data.integrations.push({ ...tool, id: "custom", color: tool.color });
-      const rows = [
-        { by_tool_nanodollars: { custom: 1, claude_code: 7, studio: 0, uninstalled: 300 } },
-        { by_tool_nanodollars: { custom: 2, claude_code: 0, studio: 0, uninstalled: 4 } },
-      ];
-      const series = toolSeries(rows, catalogFrom(data), dark);
-      expect(series.map((s) => s.id).sort()).toEqual(["claude_code", "custom", "uninstalled"]);
-      expect(series[0].color).toBe("#D97757");
-      expect(new Set(series.map((s) => s.color)).size).toBe(3);
-      expect(new Set(series.map((s) => s.name)).size).toBe(3);
-      expect(rows.map((_, i) => series.reduce((n, s) => n + Number(s.values[i]), 0))).toEqual([
-        308, 6,
-      ]);
-    },
-  );
-  it.each([true, false])(
-    "keeps the full series navigable when many colors and labels collide · dark %s",
-    (dark) => {
-      const data = structuredClone(hub.getIntegrations());
-      data.integrations = Array.from({ length: 25 }, (_, i) => ({
-        ...data.integrations[0],
-        color: dark ? "#111318" : "#FFFFFF",
-        id: "tool_" + i,
-      }));
-      const by_tool_nanodollars = Object.fromEntries(
-        data.integrations.map((item, i) => [item.id, i + 1]),
-      );
-      const series = toolSeries([{ by_tool_nanodollars }], catalogFrom(data), dark);
-      expect(series).toHaveLength(25);
-      expect(new Set(series.map((s) => s.color)).size).toBe(25);
-      expect(new Set(series.map((s) => s.name)).size).toBe(25);
-      expect(series.reduce((sum, s) => sum + Number(s.values[0]), 0)).toBe(325);
-    },
-  );
+  it("retains every contributing tool, disambiguates colors and preserves sub-cent amounts", () => {
+    const data = structuredClone(hub.getIntegrations());
+    const tool = data.integrations[0];
+    data.integrations.push({ ...tool, id: "custom", color: tool.color });
+    const rows = [
+      { by_tool_nanodollars: { custom: 1, claude_code: 7, studio: 0, uninstalled: 300 } },
+      { by_tool_nanodollars: { custom: 2, claude_code: 0, studio: 0, uninstalled: 4 } },
+    ];
+    const series = toolSeries(rows, catalogFrom(data));
+    expect(series.map((s) => s.id).sort()).toEqual(["claude_code", "custom", "uninstalled"]);
+    expect(series[0].color).toBe("#D97757");
+    expect(new Set(series.map((s) => s.color)).size).toBe(3);
+    expect(new Set(series.map((s) => s.name)).size).toBe(3);
+    expect(rows.map((_, i) => series.reduce((n, s) => n + Number(s.values[i]), 0))).toEqual([
+      308, 6,
+    ]);
+  });
+  it("keeps the full series navigable when many colors and labels collide", () => {
+    const data = structuredClone(hub.getIntegrations());
+    data.integrations = Array.from({ length: 25 }, (_, i) => ({
+      ...data.integrations[0],
+      color: "#111318",
+      id: "tool_" + i,
+    }));
+    const by_tool_nanodollars = Object.fromEntries(
+      data.integrations.map((item, i) => [item.id, i + 1]),
+    );
+    const series = toolSeries([{ by_tool_nanodollars }], catalogFrom(data));
+    expect(series).toHaveLength(25);
+    expect(new Set(series.map((s) => s.color)).size).toBe(25);
+    expect(new Set(series.map((s) => s.name)).size).toBe(25);
+    expect(series.reduce((sum, s) => sum + Number(s.values[0]), 0)).toBe(325);
+  });
 
   it("distinguishes an absent payment, a free plan and the smallest exact payment", () => {
     expect(formatMoney(null)).toBe("Unavailable");

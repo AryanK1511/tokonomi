@@ -122,3 +122,22 @@ it("navigates dense timelines by keyboard and selects the exact minute", async (
     .find((url) => url.pathname === "/api/v1/sessions");
   expect(request?.searchParams.get("bucket_start_us")).toBe(String(burn_series[998].start_us));
 });
+
+// Covers: R-VIEW-9
+it("keeps ordinary ranges to one tab stop and drills into the focused bar", async () => {
+  const user = userEvent.setup();
+  renderAppAt("/");
+  const bars = await screen.findAllByRole("button", { name: /Show sessions for/ });
+  expect(bars.length).toBeGreaterThan(2);
+  expect(bars.filter((bar) => bar.tabIndex === 0)).toEqual([bars[0]]);
+  act(() => bars[0].focus());
+  await user.keyboard("{End}");
+  expect(bars.at(-1)).toHaveFocus();
+  await user.keyboard("{Home}{ArrowRight}{ArrowRight}{ArrowLeft}");
+  expect(bars[1]).toHaveFocus();
+  await user.keyboard("{Enter}");
+  await screen.findByRole("table", { name: "Sessions" });
+  const points = screen.getAllByRole("button", { name: /Show sessions for/ });
+  expect(points[1]).toHaveAttribute("aria-pressed", "true");
+  expect(points.filter((bar) => bar.tabIndex === 0)).toEqual([points[1]]);
+});

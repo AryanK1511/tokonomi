@@ -5,7 +5,6 @@ import type { Measure } from "@/api/hub/types";
 import { groupSeries, seriesLimit, toolSeries, type Series } from "@/components/charts/tool-series";
 import { useCatalog } from "@/components/integrations/Catalog";
 import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
-import { useTheme } from "@/lib/theme";
 import { axisTickFormatter, formatBucket } from "@/lib/time";
 
 const EChart = lazy(async () => ({ default: (await import("@/components/charts/EChart")).EChart }));
@@ -24,7 +23,6 @@ function chartOptions(
   report: OverviewResponse,
   series: Series[],
   measure: Measure,
-  dark: boolean,
   zone: string,
 ): EChartsOption {
   const points = report.burn_series;
@@ -32,7 +30,7 @@ function chartOptions(
   const span = report.until_us - start;
   const baseline = points.map(() => 0);
   const axis = {
-    color: dark ? "#A6A49B" : "#69655C",
+    color: "#A6A49B",
     fontSize: 11,
     fontFamily: "IBM Plex Mono, monospace",
   };
@@ -74,7 +72,7 @@ function chartOptions(
       min: 0,
       minInterval: 1,
       splitNumber: 4,
-      splitLine: { lineStyle: { color: dark ? "#30302D" : "#E7E2D7" } },
+      splitLine: { lineStyle: { color: "#30302D" } },
       axisLabel: {
         ...axis,
         margin: 10,
@@ -122,23 +120,23 @@ function nearestPoint(points: BurnPoint[], us: number) {
 
 export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }: Props) {
   const catalog = useCatalog();
-  const dark = useTheme().theme === "dark";
   const [expanded, setExpanded] = useState(false);
   const [hover, setHover] = useState<number>();
+  const [focus, setFocus] = useState<number>();
   const [drag, setDrag] = useState<number>();
   const zoomed = useRef(false);
   const points = report.burn_series;
   const start = report.since_us ?? points[0].start_us;
   const percent = (us: number) => ((us - start) / (report.until_us - start)) * 100;
   const { series, count, option } = useMemo(() => {
-    const items = toolSeries(report.burn_series, catalog, dark, measure);
-    const series = groupSeries(items, dark, expanded);
+    const items = toolSeries(report.burn_series, catalog, measure);
+    const series = groupSeries(items, expanded);
     return {
       series,
       count: items.length,
-      option: chartOptions(report, series, measure, dark, zone),
+      option: chartOptions(report, series, measure, zone),
     };
-  }, [catalog, report, measure, dark, expanded, zone]);
+  }, [catalog, report, measure, expanded, zone]);
   const format = (value: number | bigint) =>
     measure === "tokens" ? formatInteger(value) + " tokens" : formatUsdFromNanodollars(value);
   const title = (point: BurnPoint) => formatBucket(point.start_us, report.interval, zone);
@@ -146,10 +144,13 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
     measure === "tokens"
       ? format(point.total_tokens)
       : formatApiValue(point.total_nanodollars, point.unpriced_events, point.event_count);
-  const active = hover === undefined ? undefined : points[hover];
-  // Use one movable target for subpixel bars instead of thousands of tab stops.
+  const current = hover ?? focus;
+  const active = current === undefined ? undefined : points[current];
+  // Give the whole chart one tab stop. Subpixel bars share one movable target.
   const dense = points.length > 180;
-  const cursor = active && hover != null ? hover : selected ? points.indexOf(selected) : 0;
+  const entry = selected ? Math.max(0, points.indexOf(selected)) : 0;
+  const cursor = active && current != null ? current : entry;
+  const tabStop = focus != null && points[focus] ? focus : entry;
   const targets = dense ? [cursor] : points.map((_, index) => index);
   const spanStyle = (first: BurnPoint, last = first) => ({
     left: percent(first.start_us) + "%",
@@ -243,31 +244,27 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
                 style={dense ? undefined : spanStyle(point)}
                 aria-label={"Show sessions for " + title(point) + " · " + total(point)}
                 aria-pressed={point.start_us === selected?.start_us}
-                aria-description={
-                  dense ? "Use arrow keys, Home or End to move between bars." : undefined
-                }
+                tabIndex={dense || i === tabStop ? 0 : -1}
+                aria-description="Use arrow keys, Home or End to move between bars."
                 onKeyDown={(event) => {
-                  if (!dense) return;
-                  switch (event.key) {
-                    case "Home":
-                      setHover(0);
-                      break;
-                    case "End":
-                      setHover(points.length - 1);
-                      break;
-                    case "ArrowLeft":
-                      setHover(Math.max(0, i - 1));
-                      break;
-                    case "ArrowRight":
-                      setHover(Math.min(points.length - 1, i + 1));
-                      break;
-                    default:
-                      return;
-                  }
+                  const next = {
+                    Home: 0,
+                    End: points.length - 1,
+                    ArrowLeft: Math.max(0, i - 1),
+                    ArrowRight: Math.min(points.length - 1, i + 1),
+                  }[event.key];
+                  if (next == null || event.altKey || event.metaKey || event.ctrlKey) return;
                   event.preventDefault();
+                  setHover(undefined);
+                  setFocus(next);
+                  if (!dense) {
+                    event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+                  }
                 }}
-                onFocus={() => setHover(i)}
-                onBlur={() => setHover(undefined)}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(":focus-visible")) setFocus(i);
+                }}
+                onBlur={() => setFocus(undefined)}
                 onPointerEnter={(event) => setHover(target(event))}
                 onPointerMove={dense ? (event) => setHover(target(event)) : undefined}
                 onPointerLeave={() => setHover(undefined)}
@@ -297,7 +294,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
               />
             );
           })}
-          {active && hover != null && (
+          {active && current != null && (
             <div
               className="point-details"
               role="tooltip"
@@ -314,11 +311,11 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
               <strong>{title(active)}</strong>
               {series.map(
                 ({ color, name, values }) =>
-                  values[hover] > 0 && (
+                  values[current] > 0 && (
                     <div key={name}>
                       <span className="swatch" style={{ background: color }} />
                       <span>{name}</span>
-                      <b>{format(values[hover])}</b>
+                      <b>{format(values[current])}</b>
                     </div>
                   ),
               )}
