@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Tool, UsageEvent};
+use crate::model::{TokenCounts, Tool, UsageEvent};
 
 use super::{
     cost::{BUCKETS, counts, round_picodollars_to_nanodollars, tiers},
@@ -86,7 +86,7 @@ pub fn price_events<'a>(
     events: impl IntoIterator<Item = &'a UsageEvent>,
     catalog: &impl RateLookup,
 ) -> PricingReport {
-    price_components(events, catalog).0
+    price_components(events, catalog, |_, _| {}).0
 }
 
 type ModelKey<'a> = (&'a str, Option<&'a str>);
@@ -124,9 +124,65 @@ impl<'m, C: RateLookup> EventPrices<'_, 'm, C> {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct BreakdownCost {
+    pub tokens: TokenCounts,
+    pub event_count: u64,
+    pub is_fallback: bool,
+    picos: u128,
+    known: bool,
+    missing: bool,
+}
+
+impl BreakdownCost {
+    pub fn nanodollars(&self) -> u64 {
+        round_picodollars_to_nanodollars(self.picos)
+    }
+
+    pub fn status(&self) -> &'static str {
+        pricing_status(self.known, self.missing)
+    }
+}
+
+fn pricing_status(known: bool, missing: bool) -> &'static str {
+    match (known, missing) {
+        (_, false) => "complete",
+        (true, true) => "partial",
+        (false, true) => "unavailable",
+    }
+}
+
+#[derive(Default)]
+struct ResponseCost {
+    picos: u128,
+    known: bool,
+    missing: bool,
+    fallback: bool,
+}
+
+/// Price each response once and round each group's exact sum independently.
+pub fn price_events_by<'a, K: Ord>(
+    events: impl IntoIterator<Item = &'a UsageEvent>,
+    catalog: &impl RateLookup,
+    key: impl Fn(&'a UsageEvent) -> K,
+) -> (PricingReport, BTreeMap<K, BreakdownCost>) {
+    let mut groups = BTreeMap::<K, BreakdownCost>::new();
+    let (report, _) = price_components(events, catalog, |event, cost| {
+        let group = groups.entry(key(event)).or_default();
+        group.tokens = group.tokens.saturating_add(&event.tokens);
+        group.event_count = group.event_count.saturating_add(1);
+        group.is_fallback |= cost.fallback;
+        group.known |= cost.known;
+        group.missing |= cost.missing;
+        group.picos = group.picos.saturating_add(cost.picos);
+    });
+    (report, groups)
+}
+
 fn price_components<'a>(
     events: impl IntoIterator<Item = &'a UsageEvent>,
     catalog: &impl RateLookup,
+    mut record: impl FnMut(&'a UsageEvent, ResponseCost),
 ) -> (PricingReport, BTreeMap<Tool, u128>) {
     let mut report = PricingReport::default();
     let mut tool_picos = BTreeMap::<Tool, u128>::new();
@@ -147,6 +203,13 @@ fn price_components<'a>(
             for (counter, n) in entry.iter_mut().zip(counts(&event.tokens)) {
                 *counter = counter.saturating_add(n);
             }
+            record(
+                event,
+                ResponseCost {
+                    missing: counts(&event.tokens) != [0; 6],
+                    ..ResponseCost::default()
+                },
+            );
             continue;
         };
         if let Some(target) = fallback {
@@ -159,8 +222,10 @@ fn price_components<'a>(
         let estimated =
             fallback.is_some() || rate.observed_at_us > event.timestamp.as_microsecond();
         let model = fallback.map_or(event.model.as_str(), |v| v);
-        let mut value = 0u128;
-        let mut incomplete = false;
+        let mut cost = ResponseCost {
+            fallback: fallback.is_some(),
+            ..ResponseCost::default()
+        };
         for (tier, amounts, rates) in tiers(&event.tokens, &rate.card) {
             if amounts == [0; 6] {
                 continue;
@@ -192,21 +257,23 @@ fn price_components<'a>(
                 if price == MISSING {
                     let counter = &mut missing.entry(&event.model).or_default()[i];
                     *counter = counter.saturating_add(n);
-                    incomplete = true;
+                    cost.missing = true;
                 } else {
                     let amount = u128::from(n) * u128::from(price);
                     priced[i] = true;
                     parts[i] = parts[i].saturating_add(amount);
-                    value = value.saturating_add(amount);
+                    cost.known = true;
+                    cost.picos = cost.picos.saturating_add(amount);
                 }
             }
         }
-        if incomplete {
+        if cost.missing {
             report.missing_price(event.tool, event.model.clone(), 1);
         }
-        *by_tool = by_tool.saturating_add(value);
+        *by_tool = by_tool.saturating_add(cost.picos);
         let by_model = model_picos.entry(event.model.clone()).or_default();
-        *by_model = by_model.saturating_add(value);
+        *by_model = by_model.saturating_add(cost.picos);
+        record(event, cost);
     }
     report.total_cost_nanodollars =
         round_picodollars_to_nanodollars(parts.into_iter().fold(0, u128::saturating_add));
@@ -227,14 +294,8 @@ fn price_components<'a>(
                 .insert(name.into(), n);
         }
     }
-    details.status = if !priced.contains(&true) && !details.missing_tokens.is_empty() {
-        "unavailable"
-    } else if !details.missing_tokens.is_empty() {
-        "partial"
-    } else {
-        "complete"
-    }
-    .into();
+    details.status =
+        pricing_status(priced.contains(&true), !details.missing_tokens.is_empty()).into();
     let split = allocate(
         &BTreeMap::from_iter(BUCKETS.into_iter().zip(parts)),
         report.total_cost_nanodollars,
@@ -287,7 +348,7 @@ pub fn grouped_prices<'a, K: Ord + Clone + 'a, E: IntoIterator<Item = &'a UsageE
     let mut components = BTreeMap::new();
     let mut totals = BTreeMap::new();
     for (key, events) in groups {
-        let (report, tools) = price_components(events, catalog);
+        let (report, tools) = price_components(events, catalog, |_, _| {});
         totals.insert(
             key.clone(),
             tools.values().copied().fold(0, u128::saturating_add),
@@ -309,4 +370,72 @@ pub fn grouped_prices<'a, K: Ord + Clone + 'a, E: IntoIterator<Item = &'a UsageE
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pricing::{ModelRates, PriceCatalog, RateCard};
+
+    // Covers: R-CLI-2 R-PR-5 R-PR-10 R-PR-12
+    #[test]
+    fn single_pass_matches_independent_group_totals() -> Result<(), Box<dyn std::error::Error>> {
+        let mut catalog = PriceCatalog::default();
+        catalog.models.insert(
+            "gpt-5".into(),
+            RateCard {
+                base: ModelRates {
+                    input_micro_per_mtok: 499,
+                    ..ModelRates::default()
+                },
+                ..RateCard::default()
+            },
+        );
+        let event = UsageEvent {
+            timestamp: "2025-08-02T00:00:00Z".parse()?,
+            tool: Tool::Codex,
+            model: "codex-auto-review".into(),
+            tokens: TokenCounts {
+                input_tokens: 1,
+                ..TokenCounts::default()
+            },
+            event_id: "a".into(),
+            session_id: "s".into(),
+            is_subagent: false,
+            subagent_id: None,
+            project: None,
+            parent_session_id: None,
+            provider: None,
+            response_hash: None,
+            actual_spend_nanodollars: None,
+            billing_observed_us: None,
+        };
+        let unknown = UsageEvent {
+            event_id: "c".into(),
+            model: "unknown".into(),
+            ..event.clone()
+        };
+        let events = [
+            event.clone(),
+            UsageEvent {
+                event_id: "b".into(),
+                ..event
+            },
+            unknown,
+        ];
+        let (report, groups) = price_events_by(&events, &catalog, |e| e.model.as_str());
+        assert_eq!(report, price_events(&events, &catalog));
+        assert_eq!(report.total_cost_nanodollars, 1);
+        for (model, group) in groups {
+            let expected = price_events(events.iter().filter(|e| e.model == model), &catalog);
+            assert_eq!(group.nanodollars(), expected.total_cost_nanodollars);
+            assert_eq!(group.status(), expected.pricing.status);
+            assert_eq!(
+                group.is_fallback,
+                !expected.auto_review_estimates.is_empty()
+            );
+            assert_eq!(group.tokens.input_tokens, group.event_count);
+        }
+        Ok(())
+    }
 }

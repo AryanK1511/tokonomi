@@ -11,5 +11,6 @@ pub use lookup::{ConfiguredPrices, Observation, PriceHistory, RateLookup, lookup
 pub use parse::{parse_litellm_catalog, parse_models_dev_catalog};
 pub use rates::{MISSING, ModelRates, RateCard, TierMode};
 pub use report::{
-    AppliedRate, GroupCost, PricingDetails, PricingReport, grouped_prices, price_events,
+    AppliedRate, BreakdownCost, GroupCost, PricingDetails, PricingReport, grouped_prices,
+    price_events, price_events_by,
 };

@@ -4,7 +4,9 @@ use std::str::FromStr;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, UsageEvent};
-use tokonomi_core::pricing::{ConfiguredPrices, format_usd_from_nanodollars, price_events};
+use tokonomi_core::pricing::{
+    ConfiguredPrices, PricingReport, format_usd_from_nanodollars, price_events_by,
+};
 
 use crate::cli::CliError;
 
@@ -70,43 +72,37 @@ pub(crate) struct LocalJsonReport {
 }
 
 pub(crate) fn build_breakdowns(
-    events: Vec<UsageEvent>,
+    events: &[UsageEvent],
     group_by: GroupBy,
     catalog: &ConfiguredPrices,
     zone: &TimeZone,
-) -> Vec<BreakdownRow> {
-    let mut groups: BTreeMap<String, (TokenCounts, Vec<UsageEvent>)> = BTreeMap::new();
-    for event in events {
-        let key = match group_by {
-            GroupBy::Tool => event.tool.as_str().to_owned(),
-            GroupBy::Model => event.model.clone(),
-            GroupBy::Subagent => if event.is_subagent {
-                "subagent"
-            } else {
-                "main"
-            }
-            .to_owned(),
-            GroupBy::Day => zone.to_datetime(event.timestamp).date().to_string(),
-        };
-        let (tokens, members) = groups.entry(key).or_default();
-        *tokens = tokens.saturating_add(&event.tokens);
-        members.push(event);
-    }
-
-    groups
+) -> (PricingReport, Vec<BreakdownRow>) {
+    let (report, groups) = price_events_by(events, catalog, |event| match group_by {
+        GroupBy::Tool => event.tool.as_str().to_owned(),
+        GroupBy::Model => event.model.clone(),
+        GroupBy::Subagent => if event.is_subagent {
+            "subagent"
+        } else {
+            "main"
+        }
+        .to_owned(),
+        GroupBy::Day => zone.to_datetime(event.timestamp).date().to_string(),
+    });
+    let rows = groups
         .into_iter()
-        .map(|(key, (tokens, members))| {
-            let pricing = price_events(&members, catalog);
+        .map(|(key, group)| {
+            let cost_nanodollars = group.nanodollars();
             BreakdownRow {
-                pricing_status: pricing.pricing.status,
+                pricing_status: group.status().into(),
                 key,
-                total_tokens: tokens.total(),
-                tokens,
-                event_count: u64::try_from(members.len()).unwrap_or(u64::MAX),
-                cost_nanodollars: pricing.total_cost_nanodollars,
-                is_fallback: !pricing.auto_review_estimates.is_empty(),
-                cost_usd: format_usd_from_nanodollars(pricing.total_cost_nanodollars.into()),
+                total_tokens: group.tokens.total(),
+                tokens: group.tokens,
+                event_count: group.event_count,
+                cost_nanodollars,
+                is_fallback: group.is_fallback,
+                cost_usd: format_usd_from_nanodollars(cost_nanodollars.into()),
             }
         })
-        .collect()
+        .collect();
+    (report, rows)
 }
