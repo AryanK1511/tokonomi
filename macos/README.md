@@ -29,7 +29,7 @@ To check the desktop widget, focus a window beside it, then click the wallpaper.
 
 ## What the numbers mean
 
-The estimate includes priced activity from today and the previous 29 calendar days. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
+The estimate includes priced activity over the previous 720 hours through the refresh time, matching the dashboard’s rolling 30-day window. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
 
 The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. The snapshot contains tool names, IDs, logos, totals, a timestamp and the partial flag. It contains no transcripts or Hub credentials.
 
