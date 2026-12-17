@@ -40,7 +40,8 @@ Report only actionable issues introduced by the PR. Explain the impact, cite the
 - Flag redundant guards, fallbacks and branches only when you can show which earlier check or invariant makes them unnecessary on every path. Preserve validation at independent trust boundaries.
 - Keep maintainability feedback non-blocking unless it exposes a concrete regression or violates an ADR. Skip file-size comments, speculative abstractions and stylistic rewrites.
 
-### Usage and privacy
+### Usage, security and privacy
 
 - Check rescans, retries and copies across Machines. Flag double-counted tokens or charges, lost Session history, or credit assigned to the wrong Machine.
-- Check Capture Policy and Sync Policy separately. Flag excluded Traces captured locally, queued Traces sent after sync is disabled, or credentials and conversation content exposed in logs.
+- Treat unintended data exposure, authentication or authorization bypasses, Capture Policy or Sync Policy violations, and accidental deletion or data loss as blockers. Show a realistic sequence of actions, the affected data or access, and the consequence. Skip speculative risks.
+- Check capture and sync separately. For example, verify that excluded Traces stay out of local storage and queued Traces cannot upload after Trace sync is disabled. Check logs for leaked credentials or conversation content.
