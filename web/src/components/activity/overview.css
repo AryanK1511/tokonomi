@@ -169,6 +169,13 @@
 .plot-interaction .chart-cursor {
   inset: 0;
 }
+.today-slot {
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--text-secondary) 4px 5px);
+}
+.plot-interaction .today-slot {
+  opacity: 0.35;
+}
+.plot-interaction .today-slot,
 .bar-marker,
 .zoom-band {
   position: absolute;

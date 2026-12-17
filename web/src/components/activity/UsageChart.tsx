@@ -1,11 +1,12 @@
-import { lazy, Suspense, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
 import type { BurnPoint, OverviewResponse } from "@/api/hub/overview";
 import type { Measure } from "@/api/hub/types";
 import { groupSeries, seriesLimit, toolSeries, type Series } from "@/components/charts/tool-series";
 import { useCatalog } from "@/components/integrations/Catalog";
+import { ActivityClock } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatUsdFromNanodollars } from "@/lib/format";
-import { axisTickFormatter, formatBucket } from "@/lib/time";
+import { axisTickFormatter, currentDay, formatBucket } from "@/lib/time";
 
 const EChart = lazy(async () => ({ default: (await import("@/components/charts/EChart")).EChart }));
 const grid = { left: 60, top: 14, right: 6, bottom: 42 };
@@ -19,15 +20,30 @@ type Props = {
   onZoom: (window: Pick<BurnPoint, "start_us" | "end_us">) => void;
 };
 
+function chartLayout(report: OverviewResponse, zone: string, now: number) {
+  const points = report.burn_series;
+  const start = report.since_us ?? points[0].start_us;
+  const last = points[points.length - 1];
+  const today = report.interval === "day" ? currentDay(zone, now) : undefined;
+  const partial =
+    today &&
+    last.start_us >= today.since_us &&
+    last.end_us === report.until_us &&
+    last.end_us < today.until_us;
+  // Only extend the drawing and hit area. Selection and zoom use the original Hub bounds.
+  const end = partial ? today.until_us : report.until_us;
+  const displayEnd = (point: BurnPoint) => (partial && point === last ? end : point.end_us);
+  return { start, span: end - start, displayEnd, todayPoint: partial ? last : undefined };
+}
+
 function chartOptions(
+  { start, span, displayEnd }: ReturnType<typeof chartLayout>,
   report: OverviewResponse,
   series: Series[],
   measure: Measure,
   zone: string,
 ): EChartsOption {
   const points = report.burn_series;
-  const start = report.since_us ?? points[0].start_us;
-  const span = report.until_us - start;
   const baseline = points.map(() => 0);
   const axis = {
     color: "#A6A49B",
@@ -40,6 +56,7 @@ function chartOptions(
   });
   function ticks(count: number) {
     const interval = span / count;
+    const format = axisTickFormatter(start, span, interval, zone);
     return {
       interval,
       axisLabel: {
@@ -48,7 +65,7 @@ function chartOptions(
         hideOverlap: true,
         showMaxLabel: false,
         align: "left" as const,
-        formatter: axisTickFormatter(start, span, interval, zone),
+        formatter: (offset: number) => (start + offset < report.until_us ? format(offset) : ""),
       },
     };
   }
@@ -80,16 +97,15 @@ function chartOptions(
           measure === "tokens" ? number.format(v) : "$" + number.format(v / 1e9),
       },
     },
-    // Use actual bounds so inactive periods stay blank and shortened days have the right width.
     series: series.map(({ name, color, values }) => ({
       type: "custom",
       name,
       silent: true,
       encode: { x: [0, 1], y: [2, 3] },
-      data: points.map(({ start_us, end_us }, i) => {
+      data: points.map((point, i) => {
         const bottom = baseline[i];
         baseline[i] += Number(values[i]);
-        return [start_us - start, end_us - start, bottom, baseline[i]];
+        return [point.start_us - start, displayEnd(point) - start, bottom, baseline[i]];
       }),
       renderItem: (_, api) => {
         const [left, bottom] = api.coord([api.value(0), api.value(2)]);
@@ -126,20 +142,23 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
   const [drag, setDrag] = useState<number>();
   const zoomed = useRef(false);
   const points = report.burn_series;
-  const start = report.since_us ?? points[0].start_us;
-  const percent = (us: number) => ((us - start) / (report.until_us - start)) * 100;
+  const now = useContext(ActivityClock);
+  const layout = useMemo(() => chartLayout(report, zone, now), [report, zone, now]);
+  const { start, span, displayEnd, todayPoint } = layout;
+  const percent = (us: number) => ((us - start) / span) * 100;
   const { series, count, option } = useMemo(() => {
     const items = toolSeries(report.burn_series, catalog, measure);
     const series = groupSeries(items, expanded);
     return {
       series,
       count: items.length,
-      option: chartOptions(report, series, measure, zone),
+      option: chartOptions(layout, report, series, measure, zone),
     };
-  }, [catalog, report, measure, expanded, zone]);
+  }, [catalog, report, measure, expanded, zone, layout]);
   const format = (value: number | bigint) =>
     measure === "tokens" ? formatInteger(value) + " tokens" : formatUsdFromNanodollars(value);
-  const title = (point: BurnPoint) => formatBucket(point.start_us, report.interval, zone);
+  const title = (point: BurnPoint) =>
+    formatBucket(point.start_us, report.interval, zone) + (point === todayPoint ? " (today so far)" : "");
   const total = (point: BurnPoint) =>
     measure === "tokens"
       ? format(point.total_tokens)
@@ -154,7 +173,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
   const targets = dense ? [cursor] : points.map((_, index) => index);
   const spanStyle = (first: BurnPoint, last = first) => ({
     left: percent(first.start_us) + "%",
-    width: percent(last.end_us) - percent(first.start_us) + "%",
+    width: percent(displayEnd(last)) - percent(first.start_us) + "%",
   });
   const resetPointer = () => {
     setDrag(undefined);
@@ -177,6 +196,12 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
               )}
             </li>
           ))}
+          {todayPoint && (
+            <li>
+              <span className="swatch today-slot" />
+              Today so far
+            </li>
+          )}
           {expanded && count > seriesLimit && (
             <li>
               <button type="button" onClick={() => setExpanded(false)}>
@@ -214,6 +239,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
           onPointerLeave={resetPointer}
           onPointerCancel={resetPointer}
         >
+          {todayPoint && <span className="today-slot" style={spanStyle(todayPoint)} />}
           {dense && selected && (
             <span className="bar-marker selected" style={spanStyle(selected)} />
           )}
@@ -229,11 +255,11 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
             function target(event: { currentTarget: HTMLButtonElement; clientX: number }) {
               if (!dense) return i;
               const { left, width } = event.currentTarget.getBoundingClientRect();
-              const perPixel = (report.until_us - start) / width;
+              const perPixel = span / width;
               const us = start + (event.clientX - left) * perPixel;
               const index = nearestPoint(points, us);
-              const { start_us, end_us } = points[index];
-              if (us < start_us - perPixel || us > end_us + perPixel) return undefined;
+              const hit = points[index];
+              if (us < hit.start_us - perPixel || us > displayEnd(hit) + perPixel) return undefined;
               return index;
             }
             return (
@@ -304,7 +330,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
                     50,
                     percent(active.start_us) > 50
                       ? 100 - percent(active.start_us)
-                      : percent(active.end_us),
+                      : percent(displayEnd(active)),
                   ) + "%",
               }}
             >
