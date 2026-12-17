@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::response::Response;
 use jiff::{Timestamp, tz::TimeZone};
 use tokonomi_core::{billing::reporting_time_zone, config::TokonomiConfig, model::Tool};
+use tokonomi_store::SubagentFilter;
 use tokonomi_store::hub::{HubUsageEvent, UsageQueryFilter};
 
 use super::{DAY_US, bad_request, parse_range};
@@ -46,6 +47,11 @@ pub(super) fn provider_key(provider: Option<&str>) -> &str {
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .unwrap_or("unattributed")
+}
+
+// The store supports one value per dimension. Keep unions in matches().
+fn single<T: Ord>(values: &BTreeSet<T>) -> Option<&T> {
+    values.first().filter(|_| values.len() == 1)
 }
 
 impl Filters {
@@ -179,7 +185,14 @@ impl Activity {
             .query_usage_events(&UsageQueryFilter {
                 since_us,
                 until_us: Some(until_us),
-                ..Default::default()
+                // Credit merging can change provider and amount, but never these fields.
+                tool: single(&filters.tools).copied(),
+                machine_id: single(&filters.machines).cloned(),
+                subagents: match single(&filters.subagents) {
+                    Some(true) => SubagentFilter::Only,
+                    Some(false) => SubagentFilter::Exclude,
+                    None => SubagentFilter::All,
+                },
             })
             .map_err(|e| error_response(&store_err(e)))?;
         let credits = state

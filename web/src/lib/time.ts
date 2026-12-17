@@ -64,7 +64,7 @@ export function localInstants(input: string, zone: string): number[] {
   return candidates(wallMs, zone).filter((ms) => localInput(ms, zone) === input);
 }
 
-function calendarBounds(range: string, zone: string, now: number) {
+function calendarDay(zone: string, now: number) {
   // UTC arithmetic here advances Gregorian dates, never 24 hours in the target zone.
   const cursor = new Date(localInput(now, zone).slice(0, 10) + "T00:00Z");
   const startOfDay = () => {
@@ -74,6 +74,18 @@ function calendarBounds(range: string, zone: string, now: number) {
     if (first === undefined) throw new RangeError("Invalid calendar boundary");
     return first * 1000;
   };
+  return { cursor, startOfDay };
+}
+
+export function currentDay(zone: string, now: number) {
+  const { cursor, startOfDay } = calendarDay(zone, now);
+  const since_us = startOfDay();
+  cursor.setUTCDate(cursor.getUTCDate() + 1);
+  return { since_us, until_us: startOfDay() };
+}
+
+function calendarBounds(range: string, zone: string, now: number) {
+  const { cursor, startOfDay } = calendarDay(zone, now);
   let until_us = now * 1000;
   if (range === "yesterday") {
     until_us = startOfDay();

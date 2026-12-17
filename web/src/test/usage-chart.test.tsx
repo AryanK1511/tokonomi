@@ -141,3 +141,63 @@ it("keeps ordinary ranges to one tab stop and drills into the focused bar", asyn
   expect(points[1]).toHaveAttribute("aria-pressed", "true");
   expect(points.filter((bar) => bar.tabIndex === 0)).toEqual([points[1]]);
 });
+
+// Covers: R-TIME-5 R-TIME-6 R-VIEW-8 R-VIEW-9 R-DRILL-3
+it.each([
+  ["2026-03-08T05:00:00Z", 23],
+  ["2026-11-01T04:00:00Z", 25],
+  ["2026-12-17T05:00:00Z", 24],
+] as const)("gives today its calendar width from %s while keeping the exact cutoff", async (iso, hours) => {
+  const hour = 3_600_000_000;
+  const midnight = Date.parse(iso) * 1000;
+  const until = midnight + hour / 2;
+  vi.spyOn(Date, "now").mockReturnValue(until / 1000);
+  hub.config.reporting_time_zone = "America/Toronto";
+  const report = hub.getOverview();
+  const point = report.burn_series[0];
+  const since = midnight - 24 * hour;
+  vi.spyOn(hub, "getOverview").mockReturnValue({
+    ...report,
+    since_us: since,
+    until_us: until,
+    burn_series: [
+      { ...point, start_us: since, end_us: midnight },
+      { ...point, start_us: midnight, end_us: until },
+    ],
+  });
+  const requests = vi.fn(hubFetchMock);
+  vi.stubGlobal("fetch", requests);
+  renderAppAt("/");
+  const today = await screen.findByRole("button", { name: /today so far.*tokens/ });
+  expect(parseFloat(today.style.width)).toBeCloseTo((100 * hours) / (24 + hours));
+  await userEvent.hover(today);
+  expect(screen.getByRole("tooltip")).toHaveTextContent("today so far");
+  await userEvent.click(screen.getByRole("button", { name: "API-equivalent value" }));
+  const cost = await screen.findByRole("button", { name: /today so far.*\$/ });
+  expect(parseFloat(cost.style.width)).toBeCloseTo((100 * hours) / (24 + hours));
+  await userEvent.click(cost);
+  await screen.findByRole("table", { name: "Sessions" });
+  const request = requests.mock.calls
+    .map(([url]) => new URL(String(url), "http://hub.test"))
+    .find((url) => url.pathname === "/api/v1/sessions");
+  expect(request?.searchParams.get("bucket_start_us")).toBe(String(midnight));
+  expect(request?.searchParams.get("until_us")).toBe(String(until));
+});
+
+// Covers: R-TIME-5 R-VIEW-8
+it("keeps a clipped historical day at its actual width", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-18T12:00:00Z"));
+  const report = hub.getOverview();
+  const midnight = Date.parse("2026-12-17T00:00:00Z") * 1000;
+  const hour = 3_600_000_000;
+  vi.spyOn(hub, "getOverview").mockReturnValue({
+    ...report,
+    since_us: midnight - 24 * hour,
+    until_us: midnight + hour,
+    burn_series: [{ ...report.burn_series[0], start_us: midnight, end_us: midnight + hour }],
+  });
+  renderAppAt("/");
+  const bar = await screen.findByRole("button", { name: /Show sessions for/ });
+  expect(parseFloat(bar.style.width)).toBeCloseTo(4);
+  expect(bar).not.toHaveAccessibleName(/today/i);
+});
