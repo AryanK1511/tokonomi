@@ -77,6 +77,10 @@ pub(super) fn publisher(model: &str) -> Option<&'static str> {
         Some("anthropic")
     } else if model.starts_with("gemini-") {
         Some("google")
+    } else if model.starts_with("glm-") {
+        Some("zai")
+    } else if model.starts_with("deepseek-") {
+        Some("deepseek")
     } else if model.starts_with("grok-") {
         Some("xai")
     } else if ["o1", "o3", "o4", "gpt-", "codex", "chatgpt"]
@@ -173,10 +177,11 @@ impl ConfiguredPrices {
 }
 impl RateLookup for ConfiguredPrices {
     fn rate(&self, model: &str) -> Option<&RateCard> {
-        lookup_rate_card(
-            self.aliases.get(model).map_or(model, String::as_str),
-            &self.catalog,
-        )
+        let id = self.aliases.get(model).map_or(model, String::as_str);
+        if self.overrides.contains(id) {
+            return self.catalog.models.get(id);
+        }
+        lookup_rate_card(id, &self.catalog)
     }
     fn checked_at(&self) -> i64 {
         self.catalog.checked_at()
@@ -235,6 +240,47 @@ fn selected<'a>(
     None
 }
 
+// Some clients encode a decimal version as 5p3. Restrict this to the
+// version component, so arbitrary letters in model names remain significant.
+fn publisher_card<'a>(
+    model: &str,
+    provider: &str,
+    catalog: &'a PriceCatalog,
+) -> Option<(&'a String, &'a RateCard)> {
+    let prefix = format!("@{provider}/");
+    if let Some(pair) = selected(model, &prefix, catalog) {
+        return Some(pair);
+    }
+    let lower = model.to_ascii_lowercase();
+    let (family, rest) = lower.split_once('-')?;
+    let version = rest.split('-').next()?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let normalized = if matches!(family, "deepseek" | "glm")
+        && let Some((major, minor)) = version.trim_start_matches('v').split_once('p')
+        && digits(major)
+        && digits(minor)
+    {
+        let dotted = lower.replacen(version, &version.replace('p', "."), 1);
+        if let Some(pair) = selected(&dotted, &prefix, catalog) {
+            return Some(pair);
+        }
+        dotted
+    } else {
+        lower
+    };
+    // DeepSeek publishes dated V4.1 Flash builds under one API ID.
+    // https://api-docs.deepseek.com/updates/
+    if provider == "deepseek"
+        && let Some(date) = normalized.strip_prefix("deepseek-v4.1-flash-")
+        && date.len() == 4
+        && digits(date)
+    {
+        return selected("deepseek-v4.1-flash", &prefix, catalog)
+            .or_else(|| selected("deepseek-flash", &prefix, catalog));
+    }
+    None
+}
+
 fn resolve<'a>(
     model: &str,
     provider: Option<&str>,
@@ -242,7 +288,15 @@ fn resolve<'a>(
 ) -> Option<(&'a String, &'a RateCard)> {
     if let Some(provider) = provider.filter(|p| !p.is_empty()) {
         let provider = canonical(provider);
-        if let Some(pair) = selected(model, &format!("@{provider}/"), catalog) {
+        if let Some(pair) = publisher_card(model, provider, catalog) {
+            return Some(pair);
+        }
+        // The desktop client records its gateway as the provider. Never
+        // substitute publisher rates for an arbitrary named reseller.
+        if provider == "neon_desktop"
+            && let Some(owner) = publisher(&model.to_ascii_lowercase())
+            && let Some(pair) = publisher_card(model, owner, catalog)
+        {
             return Some(pair);
         }
         // Hand-configured and older catalogs can contain only the bare model ID.
@@ -256,9 +310,76 @@ fn resolve<'a>(
         }
         return Some(bare);
     }
+    if let Some(owner) = publisher(&model.to_ascii_lowercase())
+        && let Some(pair) = publisher_card(model, owner, catalog)
+    {
+        return Some(pair);
+    }
     selected(model, "", catalog)
 }
 
 pub fn lookup_rate_card<'a>(model: &str, catalog: &'a PriceCatalog) -> Option<&'a RateCard> {
-    selected(model, "", catalog).map(|(_, card)| card)
+    resolve(model, None, catalog).map(|(_, card)| card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-PR-7 R-PR-8 R-PR-11
+    #[test]
+    fn desktop_and_release_spellings_reuse_publisher_history() {
+        let mut catalog = PriceCatalog::default();
+        let card = RateCard::default();
+        let mut history = PriceHistory::new();
+        for (model, provider, key) in [
+            ("gpt-6.2-sol", Some("neon_desktop"), "@openai/gpt-6.2-sol"),
+            (
+                "gemini-4-neon",
+                Some("neon_desktop"),
+                "@google/gemini-4-neon",
+            ),
+            ("glm-5p3-flash", None, "@zai/glm-5.3-flash"),
+            ("deepseek-v4p1-flash-1017", None, "@deepseek/deepseek-flash"),
+            ("deepseek-v4p1-flash-1214", None, "@deepseek/deepseek-flash"),
+        ] {
+            catalog.models.insert(key.into(), card);
+            history.insert(
+                key.into(),
+                vec![Observation {
+                    observed_at_us: 42,
+                    source: "models.dev".into(),
+                    card,
+                }],
+            );
+            assert_eq!(
+                resolve(model, provider, &catalog).map(|p| p.0.as_str()),
+                Some(key)
+            );
+            assert_eq!(resolve(model, Some("unrelated"), &catalog), None);
+        }
+        let prices = ConfiguredPrices {
+            catalog,
+            aliases: BTreeMap::new(),
+            overrides: BTreeSet::new(),
+            history: Arc::new(history),
+        };
+        assert_eq!(
+            prices.observations("glm-5p3-flash", None)[0].observed_at_us,
+            42
+        );
+        assert!(
+            prices
+                .observations("deepseek-v5p2-flash-0101", None)
+                .is_empty()
+        );
+        let mut catalog = prices.catalog;
+        catalog
+            .models
+            .insert("@neon_desktop/gpt-6.2-sol".into(), card);
+        assert_eq!(
+            resolve("gpt-6.2-sol", Some("neon_desktop"), &catalog).map(|p| p.0.as_str()),
+            Some("@neon_desktop/gpt-6.2-sol")
+        );
+    }
 }
