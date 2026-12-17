@@ -24,6 +24,9 @@ struct SessionSummaryDto {
     machine_id: String,
     machine_hostname: String,
     session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    title: Option<String>,
     parent_session_id: Option<String>,
     tool: Tool,
     model: String,
@@ -86,6 +89,7 @@ fn build_session_summary(
         machine_id: rollup.machine_id.clone(),
         machine_hostname: hostname,
         session_id: rollup.session_id.clone(),
+        title: None,
         parent_session_id: rollup.parent_session_id.clone(),
         tool: rollup.tool,
         model: dominant_model(events),
@@ -247,6 +251,10 @@ pub(crate) async fn sessions_route(
         .fold(0, u64::saturating_add);
     let query = scope.get("q").unwrap_or_default().trim().to_lowercase();
     let index = SessionGroups::load(&state)?;
+    let mut titles = state
+        .store
+        .trace_titles()
+        .map_err(|e| error_response(&store_err(e)))?;
     let traced = state
         .store
         .sessions_with_traces()
@@ -269,6 +277,7 @@ pub(crate) async fn sessions_route(
         if !query.is_empty() {
             let contains = |s: &str| s.to_lowercase().contains(&query);
             group.metadata_match |= contains(&root.2)
+                || titles.get(&root).is_some_and(|t| contains(t))
                 || contains(&event.session_id)
                 || contains(&event.model)
                 || event.project.as_deref().is_some_and(contains)
@@ -313,6 +322,7 @@ pub(crate) async fn sessions_route(
             price.total_nanodollars,
             price.unpriced_events,
         );
+        summary.title = titles.remove(&key);
         summary.parent_session_id = None;
         summary.matches = group.matches;
         summary.contributions = members;
@@ -502,7 +512,7 @@ pub(crate) async fn session_detail_route(
         .unwrap_or(&[]);
     let subagent_count = u64::try_from(detail.descendants.len()).unwrap_or(u64::MAX);
     let price = price_events(root_events, &catalog);
-    let session = build_session_summary(
+    let mut session = build_session_summary(
         &detail.session,
         hostname,
         root_events,
@@ -512,6 +522,14 @@ pub(crate) async fn session_detail_route(
         price.unpriced_events,
     );
 
+    session.title =
+        match state
+            .store
+            .session_title(&session.machine_id, session.tool, &session.session_id)
+        {
+            Ok(title) => title,
+            Err(err) => return error_response(&store_err(err)),
+        };
     let mut visited = BTreeSet::new();
     visited.insert(detail.session.session_id.clone());
     let tree = build_tree_node(

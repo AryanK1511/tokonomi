@@ -171,13 +171,17 @@ impl TraceSyncer {
                     self.stage(chunk.tool, StageStatus::Idle);
                     continue;
                 }
-                let headers = [
+                let mut headers = vec![
                     ("X-Tokonomi-Tool", chunk.tool.as_str().to_owned()),
                     ("X-Tokonomi-Session-Id", chunk.session_id.clone()),
                     ("X-Tokonomi-Source-Hash", chunk.source_hash.clone()),
                     ("X-Tokonomi-Seq", chunk.seq.to_string()),
                     ("X-Tokonomi-Sha256", sha256),
                 ];
+                let title = store.chunk_title(chunk)?;
+                if let Some(title) = &title {
+                    headers.push(("X-Tokonomi-Trace-Title", title.header()));
+                }
                 match client.post_trace_chunk(&headers, &body) {
                     Ok(resp) if resp.status == 200 => {
                         self.backoff.reset();
@@ -190,12 +194,7 @@ impl TraceSyncer {
                             continue;
                         }
                         store
-                            .mark_local_chunk_synced(
-                                chunk.tool,
-                                &chunk.source_hash,
-                                chunk.seq,
-                                now_wall.as_microsecond(),
-                            )
+                            .acknowledge_trace(chunk, title.as_ref(), now_wall.as_microsecond())
                             .inspect_err(|_| self.stage(chunk.tool, StageStatus::Error))?;
                         outcome.chunks_uploaded += 1;
                     }

@@ -136,6 +136,7 @@ fn migrate(
         validate_history(conn, &source)?;
         conn.run_pending_migrations(source)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
+        conn.batch_execute(include_str!("titles.sql"))?;
         conn.batch_execute(include_str!("calculations.sql"))?;
         conn.batch_execute(include_str!("identity.sql"))?;
         ensure_local_machine(conn)

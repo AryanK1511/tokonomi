@@ -1234,7 +1234,7 @@ class HubFixture {
         }));
       });
       const metadata = members.some((s) =>
-        [s.session_id, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
+        [s.session_id, s.title, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
       );
       return metadata || matches.length ? [{ ...root, matches }] : [];
     });

@@ -261,7 +261,23 @@ pub(super) async fn trace_chunks_route(
         return policy_response(&policy);
     }
     match state.store.put_trace_chunk(state.blobs.as_ref(), &upload) {
-        Ok(outcome) if outcome.http_status() == 200 => policy_response(&policy),
+        Ok(outcome) if outcome.http_status() == 200 => {
+            if let Some(title) = headers
+                .get("x-tokonomi-trace-title")
+                .and_then(|h| h.to_str().ok())
+                .and_then(tokonomi_core::trace::TraceTitle::from_header)
+                && let Err(err) = state.store.record_title(
+                    &machine_id,
+                    upload.tool,
+                    &upload.source_hash,
+                    upload.seq,
+                    Some(&title),
+                )
+            {
+                return error_response(&store_err(err));
+            }
+            policy_response(&policy)
+        }
         Ok(outcome) => (
             StatusCode::from_u16(outcome.http_status()).unwrap_or(StatusCode::BAD_REQUEST),
             Json(json!({ "error": format!("{outcome:?}") })),

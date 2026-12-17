@@ -455,3 +455,13 @@ it("restores a bookmarked interval at Overview with the original filters and def
     "tokens",
   );
 });
+
+// Covers: R-VIEW-9 R-VIEW-15
+it("shows a saved title and still opens the original session ID", async () => {
+  const session = { ...hubFixture.sessions[0], title: "Review checkout" };
+  vi.spyOn(hubFixture, "getSessions").mockReturnValue([session]);
+  open("/sessions");
+  const link = await screen.findByRole("link", { name: session.title });
+  expect(link).toHaveAttribute("title", session.session_id);
+  expect(link.getAttribute("href")).toContain(session.session_id);
+});

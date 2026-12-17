@@ -72,7 +72,7 @@ pub(crate) struct ChunkRow {
     pub(crate) indexed_at_us: Option<i64>,
 }
 
-fn row_to_chunk(row: ChunkRow) -> Result<LocalTraceChunkRecord, StoreError> {
+pub(crate) fn row_to_chunk(row: ChunkRow) -> Result<LocalTraceChunkRecord, StoreError> {
     Ok(LocalTraceChunkRecord {
         machine_id: row.machine_id,
         tool: parse_tool(&row.tool)?,

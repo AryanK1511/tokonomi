@@ -15,6 +15,7 @@ mod inventory;
 mod machines;
 mod schema;
 mod sessions;
+mod titles;
 mod traces;
 
 pub use connection::{TokonomiStore, peek_local_machine_id};

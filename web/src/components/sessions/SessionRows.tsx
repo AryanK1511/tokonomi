@@ -21,13 +21,12 @@ const pageSize = 100;
 
 type Props = {
   sessions: SessionSummary[];
-  names?: Map<string, string>;
   measure?: Measure;
   showShares?: boolean;
   query?: string;
 };
 
-export function SessionRows({ sessions, names, measure, showShares = false, query = "" }: Props) {
+export function SessionRows({ sessions, measure, showShares = false, query = "" }: Props) {
   const [limit, setLimit] = useState(pageSize);
   const table = useRef<HTMLTableElement>(null);
   useEffect(() => {
@@ -35,7 +34,6 @@ export function SessionRows({ sessions, names, measure, showShares = false, quer
   }, [limit]);
   const { params, zone } = useActivity();
   const { pathname, search } = useLocation();
-  const { local } = useCatalog();
   const context = { params, zone, returnTo: { pathname, search }, showShares, query };
   return (
     <table
@@ -61,7 +59,6 @@ export function SessionRows({ sessions, names, measure, showShares = false, quer
       {sessions.slice(0, limit).map((session) => (
         <SessionGroup
           key={JSON.stringify([session.machine_id, session.tool, session.session_id, query])}
-          name={session.machine_id === local ? names?.get(session.tool + "/" + session.session_id) : undefined}
           session={session}
           {...context}
         />
@@ -84,7 +81,6 @@ export function SessionRows({ sessions, names, measure, showShares = false, quer
 
 function SessionGroup({
   session: s,
-  name,
   query,
   showShares,
   params,
@@ -92,7 +88,6 @@ function SessionGroup({
   returnTo,
 }: {
   session: SessionSummary;
-  name?: string;
   query: string;
   showShares: boolean;
   params: URLSearchParams;
@@ -120,7 +115,7 @@ function SessionGroup({
               title={s.session_id}
               {...link(s.session_id)}
             >
-              {name ?? s.session_id}
+              {s.title ?? s.session_id}
             </Link>
             {s.has_traces && (
               <FileText
