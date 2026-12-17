@@ -94,5 +94,5 @@ Use page components for composition, shared components for filters, charts and s
 The [Doop reference](https://doop-server.aryankhurana.com/c/mDEWoEMNiM) guides typography and colors. Overview prioritizes the time series and the contributing sessions.
 
 - `R-STYLE-1` [golden, lint]: The dashboard shall use Space Grotesk for headings and branding, Geist for body text and IBM Plex Mono for navigation, identifiers and data, with tabular numerals for comparable values.
-- `R-STYLE-2` [golden]: The dashboard shall use a dark canvas (`#08090A`, text `#F9F8F4`, accent `#DA7856`). Chart labels and status text shall identify series and state independently of color.
+- `R-STYLE-2` [golden]: The dashboard shall use a dark canvas (`#08090A`, text `#F9F8F4`, accent `#FF4925`). Chart labels and status text shall identify series and state independently of color.
 - `R-STYLE-3` [differential]: When rendering money and percentage shares, the dashboard shall preserve the **Hub**’s integer nanodollars and basis points through formatting, including values beyond JavaScript’s safe integer range.
