@@ -277,7 +277,7 @@ pub(crate) async fn sessions_route(
         if !query.is_empty() {
             let contains = |s: &str| s.to_lowercase().contains(&query);
             group.metadata_match |= contains(&root.2)
-                || titles.get(&root).is_some_and(|t| contains(t))
+                || matches_title(&titles, &root, &key, &query)
                 || contains(&event.session_id)
                 || contains(&event.model)
                 || event.project.as_deref().is_some_and(contains)
@@ -591,4 +591,38 @@ pub(crate) async fn session_detail_route(
         }),
     )
         .into_response()
+}
+
+fn matches_title(
+    titles: &BTreeMap<SessionKey, String>,
+    root: &SessionKey,
+    key: &SessionKey,
+    query: &str,
+) -> bool {
+    let matches = |k| {
+        titles
+            .get(k)
+            .is_some_and(|t| t.to_lowercase().contains(query))
+    };
+    matches(root) || (key != root && matches(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-DRILL-4
+    #[test]
+    fn child_title_matches_within_its_session_group() {
+        let key = |id: &str| ("machine".to_owned(), Tool::Codex, id.to_owned());
+        let root = key("parent");
+        let child = key("worker");
+        let titles = BTreeMap::from([
+            (root.clone(), "Parent task".to_owned()),
+            (child.clone(), "Review Billing".to_owned()),
+        ]);
+        assert!(matches_title(&titles, &root, &child, "parent"));
+        assert!(matches_title(&titles, &root, &child, "bill"));
+        assert!(!matches_title(&titles, &root, &key("other"), "bill"));
+    }
 }

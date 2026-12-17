@@ -1,4 +1,3 @@
-use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader},
@@ -17,11 +16,6 @@ pub(crate) struct TitlePass {
 }
 
 fn codex_index(path: &Path) -> BTreeMap<String, Option<TraceTitle>> {
-    #[derive(Deserialize)]
-    struct Entry {
-        id: String,
-        thread_name: String,
-    }
     let mut titles = BTreeMap::new();
     if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return titles;
@@ -43,11 +37,22 @@ fn codex_index(path: &Path) -> BTreeMap<String, Option<TraceTitle>> {
         if !bytes.ends_with(b"\n") {
             return BTreeMap::new();
         }
-        if let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) {
-            let title = TraceTitle::new(&entry.thread_name, true);
-            if title.is_some() || entry.thread_name.is_empty() {
-                titles.insert(entry.id, title);
-            }
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let row = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+        let Some(id) = row["id"].as_str() else {
+            // The damaged row could supersede any earlier entry. Keep saved titles
+            // intact and only apply complete entries that follow it.
+            titles.clear();
+            continue;
+        };
+        let name = row["thread_name"].as_str();
+        let title = name.and_then(|text| TraceTitle::new(text, true));
+        if title.is_some() || name == Some("") {
+            titles.insert(id.to_owned(), title);
+        } else {
+            titles.remove(id);
         }
     }
     titles
@@ -135,6 +140,26 @@ mod tests {
     use super::*;
     use crate::trace_capturer::TraceCapturer;
     use tokonomi_core::blob::LocalFsBlobStore;
+
+    // Covers: R-TITLE-2
+    #[test]
+    fn malformed_rename_does_not_replay_an_older_name() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session_index.jsonl");
+        let first = r#"{"id":"cx","thread_name":"Old"}"#;
+        let valid = r#"{"id":"other","thread_name":"Unrelated"}"#;
+        for broken in [
+            r#"{"id":"cx","thread_name":false}"#,
+            r#"{"id":"cx","thread_name":"\u0000"}"#,
+            "{",
+        ] {
+            std::fs::write(&path, format!("{first}\n{broken}\n{valid}\n"))?;
+            let titles = codex_index(&path);
+            assert!(!titles.contains_key("cx"));
+            assert_eq!(titles["other"], TraceTitle::new("Unrelated", true));
+        }
+        Ok(())
+    }
 
     // Covers: R-LFT-11 R-SYNC-1 R-PASS-8
     #[test]
