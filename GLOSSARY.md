@@ -132,6 +132,10 @@ _Avoid_: Invite code, enrollment key
 The long-lived, revocable credential an **Agent** uses to authenticate to a remote **Hub**. The **Hub** stores only its hash.
 _Avoid_: API key, agent token
 
+**Query Token**:
+A scoped, revocable read-only Bearer credential (`tkq_`) used by `tokonomi query` and future read-only clients to query a **Hub** without **Browser Session** or administrative privileges. Its scope is either `analytics` or `analytics+traces`.
+_Avoid_: API key, admin token, machine secret
+
 **Tokonomi Config**:
 The single `config.json` file on a machine (`~/.config/tokonomi/config.json`) that holds **Agent** sources, watcher settings, **Capture Policy**, **Sync Policy**, and optional **Hub** server, local collection, and fleet logging overrides, editable by people, AI tools, and the web UI.
 _Avoid_: Hub Config, hub.json, local config, hub.toml
