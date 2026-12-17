@@ -30,12 +30,16 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
-    rollupOptions: {
+    // Keep the existing browser floor across Vite default target changes.
+    target: ["es2020", "edge88", "firefox78", "chrome87", "safari14"],
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes("/node_modules/zrender/")) return "zrender";
-          if (id.includes("/node_modules/echarts/")) return "echarts";
-          if (id.includes("/node_modules/@tanstack/")) return "tanstack";
+        codeSplitting: {
+          groups: [
+            { name: "zrender", test: /node_modules\/zrender\// },
+            { name: "echarts", test: /node_modules\/echarts\// },
+            { name: "tanstack", test: /node_modules\/@tanstack\// },
+          ],
         },
       },
     },
