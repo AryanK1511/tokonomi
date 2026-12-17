@@ -80,6 +80,10 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
   const shareLabel = measure === "cost" ? "Value share" : "Token share";
   return (
     <div className="activity-table">
+      {group === "day" && (
+        <DayChart rows={query.data.rows} cost={measure === "cost"} open={open}
+          select={(key) => setOpen(open === key ? undefined : key)} />
+      )}
       <table
         aria-label={groupNames[group] + " activity"}
         className="activity-breakdown w-full text-right text-[13px]"
@@ -102,7 +106,7 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
           const Chevron = expanded ? ChevronDown : ChevronRight;
           const unpriced = row.unpriced_events > 0 && row.unpriced_events === row.event_count;
           return (
-            <tbody key={row.key} className="border-y">
+            <tbody id={group === "day" ? "day-" + row.key : undefined} key={row.key} className="border-y">
               <tr className="activity-summary font-mono tabular-nums [&>td]:px-3">
                 <th scope="row" className="max-w-80 text-left font-medium">
                   <button
@@ -165,5 +169,58 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
         })}
       </table>
     </div>
+  );
+}
+
+function DayChart({ rows, cost, open, select }: {
+  rows: AttributionRow[];
+  cost: boolean;
+  open?: string;
+  select: (key: string) => void;
+}) {
+  const days = [...rows].sort((a, b) => a.key.localeCompare(b.key));
+  const amount = (day: AttributionRow) => Number(cost ? day.cost_nanodollars : day.total_tokens);
+  const peak = days.reduce((a, b) => amount(a) >= amount(b) ? a : b);
+  const value = (day: AttributionRow) => cost
+    ? formatApiValue(day.cost_nanodollars, day.unpriced_events, day.event_count)
+    : formatInteger(day.total_tokens) + " tokens";
+  const [hover, setHover] = useState<string>();
+  const active = days.find((day) => day.key === (hover ?? open));
+  const focus = active ?? peak;
+  return (
+    <section aria-label="Daily activity chart" className="mb-4 rounded-xl border p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+        <h3>{cost ? "API-equivalent value" : "Tokens"} by active day</h3>
+        <span className="font-mono text-xs">
+          {!active && "Peak · "}{focus.key} · {value(focus)}
+        </span>
+      </div>
+      <div className="mt-4 flex gap-1 overflow-x-auto pb-1">
+        {days.map((day, i) => (
+          <button key={day.key} type="button"
+            aria-label={day.key + " · " + value(day)}
+            aria-pressed={day.key === open}
+            className="flex h-32 min-w-6 flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded focus-visible:outline-offset-[-2px]"
+            onMouseEnter={() => setHover(day.key)} onMouseLeave={() => setHover(undefined)}
+            onFocus={() => setHover(day.key)} onBlur={() => setHover(undefined)}
+            onClick={() => {
+              select(day.key);
+              document.getElementById("day-" + day.key)?.scrollIntoView?.({ block: "nearest" });
+            }}>
+            <span className="flex h-24 w-full max-w-10 items-end">
+              <span className="w-full rounded-t-sm bg-current"
+                style={{
+                  height: Math.max(2, 100 * amount(day) / Math.max(1, amount(peak))) + "%",
+                  color: day === focus ? "#df805c" : "var(--text-secondary)",
+                  opacity: day === focus ? 1 : 0.55,
+                }} />
+            </span>
+            <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+              {i % 4 === 0 ? day.key.slice(5) : " "}
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }

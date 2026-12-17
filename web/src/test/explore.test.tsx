@@ -137,7 +137,7 @@ describe("Explore usage", () => {
     ];
     vi.spyOn(hub, "getAttribution").mockReturnValue(response);
     const user = mount("analytics", "by=day&range=30d&interval=hour&tool=codex&machine_id=box");
-    await user.click(await screen.findByText("2026-11-01"));
+    await user.click(await screen.findByRole("button", { name: /^2026-11-01 ·/ }));
     await waitFor(() => expect(lastQuery("sessions")?.get("since_us")).toBe(String(start_us)));
     const query = lastQuery("sessions")!;
     expect(query.has("range")).toBe(false);
