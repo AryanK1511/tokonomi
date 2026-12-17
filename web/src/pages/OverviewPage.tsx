@@ -141,6 +141,25 @@ function Contributors({
   );
 }
 
+function UsageProgress({ processed, total, to }: { processed: number; total: number; to: string }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  if (!visible) return null;
+  return (
+    <div className="usage-progress">
+      <Link to={to} title="View progress by machine">
+        <span>Importing usage</span>
+        <progress aria-label="Usage sources checked" value={processed} max={total} />
+        <span>{formatInteger(processed)} / {formatInteger(total)}</span>
+      </Link>
+    </div>
+  );
+}
+
 type Window = Pick<BurnPoint, "start_us" | "end_us">;
 const rangeKeys = ["range", "since_us", "until_us"];
 
@@ -154,13 +173,16 @@ export function OverviewPage() {
   const selectedMachines = progress?.machines.filter(
     (machine) => machine.status === "online" && included(filters.machine_id, machine.machine_id),
   );
-  const importing = Boolean(
-    selectedMachines?.some((machine) =>
-      Object.entries(machine.tools).some(
-        ([id, { usage }]) => included(filters.tool, id) && usage.processed < usage.total,
-      ),
-    ),
-  );
+  let processed = 0;
+  let total = 0;
+  for (const machine of selectedMachines ?? []) {
+    for (const [id, { usage }] of Object.entries(machine.tools)) {
+      if (!included(filters.tool, id)) continue;
+      processed += usage.processed;
+      total += usage.total;
+    }
+  }
+  const importing = processed < total;
   const failed = tools.filter((tool) => included(filters.tool, tool.id) &&
     tool.machines.some((source) => source.status === "error" && source.allowed &&
       selectedMachines?.some((machine) => machine.machine_id === source.machine_id)),
@@ -214,13 +236,13 @@ export function OverviewPage() {
 
   return (
     <>
-      {(importing || failed.length > 0) && (
+      {importing ? (
+        <UsageProgress processed={processed} total={total} to={"/machines?" + params.toString()} />
+      ) : failed.length > 0 && (
         <p className="mb-4 text-sm text-[var(--text-secondary)]" role="status">
-          {importing
-            ? "Totals are partial while usage imports."
-            : "Usage is incomplete. Some files could not be read for " + failed.map((t) => t.name).join(", ") + "."}
-          {" "}<Link className="underline underline-offset-2" to={"/machines?" + params.toString()}>
-            {importing ? "View progress" : "Check machines"}
+          Usage is incomplete. Some files could not be read for {failed.map((t) => t.name).join(", ")}.{" "}
+          <Link className="underline underline-offset-2" to={"/machines?" + params.toString()}>
+            Check machines
           </Link>
         </p>
       )}

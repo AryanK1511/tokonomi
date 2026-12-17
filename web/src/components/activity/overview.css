@@ -1,3 +1,40 @@
+.usage-progress {
+  position: relative;
+}
+.usage-progress a {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.usage-progress a:hover {
+  color: var(--text-primary);
+}
+.usage-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border: none;
+  border-radius: 2px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--border-hairline);
+}
+.usage-progress progress::-webkit-progress-bar {
+  background: transparent;
+}
+.usage-progress progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.usage-progress progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
 .metrics {
   display: grid;
   grid-auto-flow: column;
