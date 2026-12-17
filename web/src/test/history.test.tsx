@@ -107,16 +107,21 @@ it("updates partial totals, chart and tool cards and finishes usage before remot
   }
   await checkTotals("101");
   expect(await screen.findByText(partial)).toBeVisible();
+  const bar = screen.getByRole("progressbar", { name: "Usage sources checked" });
+  expect(bar).toHaveAttribute("value", "1");
+  expect(bar).toHaveAttribute("max", "3");
   data.mockReturnValue(snapshots[1]);
   counts.mockReturnValue({ machines: [report(1, 2, 3, 0)] });
   notify("usage_updated");
   await checkTotals("202");
+  await waitFor(() => expect(bar).toHaveAttribute("value", "2"));
   expect(screen.getByText(partial)).toBeVisible();
   data.mockReturnValue(snapshots[2]);
   counts.mockReturnValue({ machines: [report(1, 3, 3, 1)] });
   notify("machine_heartbeat");
   await checkTotals("303");
   await waitFor(() => expect(screen.queryByText(partial)).toBeNull());
+  expect(screen.queryByRole("progressbar")).toBeNull();
   for (const [input] of requests.mock.calls) {
     const { pathname, searchParams } = new URL(String(input), "http://hub.test");
     if (pathname !== "/api/v1/overview") continue;
