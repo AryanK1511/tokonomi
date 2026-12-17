@@ -1,0 +1,52 @@
+name: Tokonomi
+options:
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_APP_SANDBOX: YES
+    CODE_SIGN_ENTITLEMENTS: Usage.entitlements
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: 7
+    MARKETING_VERSION: "1.0"
+    TOKONOMI_ID: sh.tokonomi.desktop
+targets:
+  Tokonomi:
+    type: application
+    platform: macOS
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(TOKONOMI_ID)
+    dependencies:
+      - target: Usage
+        embed: true
+    sources:
+      - Host.swift
+      - Shared.swift
+      - Widget.swift
+      - path: refresh.py
+        buildPhase: resources
+      - path: ../website/public/tools
+        includes: ["*.png"]
+        buildPhase: resources
+  Usage:
+    type: app-extension
+    platform: macOS
+    settings:
+      INFOPLIST_FILE: Widget-Info.plist
+      PRODUCT_BUNDLE_IDENTIFIER: $(TOKONOMI_ID).Usage
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET"
+      APPLICATION_EXTENSION_API_ONLY: YES
+      SKIP_INSTALL: YES
+    sources:
+      - Shared.swift
+      - Widget.swift
+      - path: ../website/public/tools
+        includes: ["claude_code.png", "codex.png", "antigravity.png"]
+        buildPhase: resources
+schemes:
+  Tokonomi:
+    build:
+      targets:
+        Tokonomi: all
