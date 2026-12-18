@@ -9,6 +9,7 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     defaults: &[
         ".gemini/antigravity-cli/conversations",
         "Library/Application Support/orca/agy-sessions/*/conversations",
+        ".t3/userdata/providers/antigravity/*/antigravity-acp/conversations",
     ],
     setting: "conversations_dirs",
     aliases: &["agy"],

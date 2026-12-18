@@ -95,7 +95,7 @@ Codex uses the source folders in `R-INIT-3` unless overridden by config or CLI.
 
 ## Antigravity Parser (`AG`)
 
-Default source roots: `~/.gemini/antigravity-cli/conversations/*.db` and Orca-hosted `agy-sessions/*/conversations/*.db` (overridable via config or CLI).
+Default source roots: `~/.gemini/antigravity-cli/conversations/*.db`, Orca-hosted `agy-sessions/*/conversations/*.db`, and T3 Code `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations/*.db` (overridable via config or CLI).
 
 - `R-AG-1` [golden]: When decoding an Antigravity `gen_metadata` protobuf blob, the Antigravity parser shall extract `input_tokens` (field `1.4.2`), `cache_read_tokens` (field `1.4.5`), `thinking_tokens` (field `1.4.10`), `output_tokens` (field `1.4.9`, falling back to `1.4.3.saturating_sub(thinking_tokens)` when `1.4.9` is absent), `model` (field `1.19`, falling back to `1.20["model_enum"]` or `model-<1.3>`), `session_id` (`1.20["cascade_id"]`, falling back to database stem), and native event key (`1.20["request_id"]`, falling back to `1.4.7` or row `idx`).
 - `R-AG-2` [golden]: When `1.20["cascade_id"]` differs from non-empty `1.20["root_cascade_id"]`, or the sibling `conversation_summaries.db` records a non-empty `parent_conversation_id` or `nesting_depth > 0`, the Antigravity parser shall mark emitted events with `is_subagent = true` and set `subagent_id` to `cascade_id`.
