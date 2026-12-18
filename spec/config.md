@@ -58,7 +58,8 @@ Example source overrides with absolute paths under `<home>`
   "codex":       { "enabled": true, "sessions_dirs": ["<home>/.codex/sessions"] },
   "antigravity": { "enabled": true, "conversations_dirs": [
     "<home>/.gemini/antigravity-cli/conversations",
-    "<home>/Library/Application Support/orca/agy-sessions/*/conversations"
+    "<home>/Library/Application Support/orca/agy-sessions/*/conversations",
+    "<home>/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations"
   ] }
 } }
 ```
@@ -77,7 +78,7 @@ Example source overrides with absolute paths under `<home>`
 ## Sources Parsing & Resolution (`INIT`)
 
 - `R-INIT-1` [golden, negative]: The **Tokonomi Config** parser shall accept `sources` as an object keyed by locally registered **Tool** IDs, accepting each manifest’s declared settings and retaining `claude_code` (`enabled`, `projects_dirs`), `codex` (`enabled`, `sessions_dirs`), and `antigravity` (`enabled`, `conversations_dirs`), defaulting each omitted `enabled` to `true`; if any other key appears inside `sources` or a tool entry, then the config parser shall reject the file with an error naming that key.
-- `R-INIT-3` [golden, negative]: Where a tool entry or its folder list is omitted from `sources`, the source resolver shall use the **Integration Manifest** defaults, including `<home>/.claude/projects` for `claude_code`, both `<home>/.codex/sessions` and `<home>/.codex/archived_sessions` for `codex`, and `<home>/.gemini/antigravity-cli/conversations` plus `<home>/Library/Application Support/orca/agy-sessions/*/conversations` for `antigravity`. An explicit folder list replaces the defaults without adding sibling folders.
+- `R-INIT-3` [golden, negative]: Where a tool entry or its folder list is omitted from `sources`, the source resolver shall use the **Integration Manifest** defaults, including `<home>/.claude/projects` for `claude_code`, both `<home>/.codex/sessions` and `<home>/.codex/archived_sessions` for `codex`, and `<home>/.gemini/antigravity-cli/conversations`, `<home>/Library/Application Support/orca/agy-sessions/*/conversations`, and `<home>/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations` for `antigravity`. An explicit folder list replaces the defaults without adding sibling folders.
 - `R-INIT-4` [golden]: Where a tool's folder list is an empty array, the source resolver shall resolve no folders for that tool.
 - `R-INIT-5` [golden, proptest]: Where a folder path component is exactly `*`, the source resolver shall expand it to every existing directory name at that position, in byte-wise sorted order, on watcher startup and on every periodic rescan; a `*` inside a longer component shall match only a literal `*`.
 - `R-INIT-6` [golden]: Where `sources.<tool>.enabled = false`, the **Agent** and `tokonomi local` shall scan no folder of that Tool, store no **Usage Event** from it, and capture no **Trace Chunk** from it.
