@@ -131,20 +131,30 @@ def refresh(cli, scheduled=False):
     dashboard = dashboard_url(hub)
     options = load(folder / "preferences/display.json")
     period = options.get("period", "30d")
-    if period not in ("today", "7d", "30d", "month"):
+    periods = ("today", "7d", "30d", "month")
+    if period not in periods:
         period = "30d"
     tokens = options.get("showTokens") is True
-    args = report_args(now, period, config.get("reporting_time_zone"))
-    same_period = previous.get("period") == period
-    if period in ("today", "month") and same_period:
-        same_period = previous["date"] >= datetime.fromisoformat(args[-3]).timestamp()
-    if (scheduled and same_period and previous.get("showTokens") == tokens
+    windows = {key: report_args(now, key, config.get("reporting_time_zone")) for key in periods}
+    midnight = datetime.fromisoformat(windows["today"][-3]).timestamp()
+    if (scheduled and previous.get("date", 0) >= midnight
+            and previous.get("period") == period and previous.get("showTokens") == tokens
+            and set(previous.get("periods", {})) == set(periods) - {period}
             and dashboard == previous.get("dashboardURL")
             and warning == previous.get("warning")
             and not needs_report(home, config, previous, now)):
         return
-    report = json.loads(subprocess.check_output([cli, *args], timeout=120))
-    data = summarize(report, now, warning, period, tokens)
+    # All widgets read the same atomic snapshot. Reuse matching windows on the first of a month.
+    reports = {}
+    summaries = {}
+    for key, args in windows.items():
+        since = args[-3]
+        if since not in reports:
+            reports[since] = json.loads(subprocess.check_output([cli, *args], timeout=120))
+        summaries[key] = summarize(reports[since], now, warning, key, tokens)
+    data = summaries.pop(period)
+    data["periods"] = {key: {field: summary[field] for field in ("tools", "partial", "warning")}
+                       for key, summary in summaries.items()}
     data["dashboardURL"] = dashboard
     if (scheduled and 0 <= data["date"] - previous.get("date", 0) < 1800
             and data == dict(previous, date=data["date"])):

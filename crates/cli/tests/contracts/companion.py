@@ -74,11 +74,14 @@ class Usage(unittest.TestCase):
             self.assertNotIn("private", target.read_text())
             self.assertEqual(data["warning"], "Check collection")
             self.assertEqual((data["period"], data["showTokens"]), ("30d", False))
+            self.assertEqual(set(data["periods"]), {"today", "7d", "month"})
+            self.assertEqual(len({call.args[0][-1] for call in cli.call_args_list}), 1)
             prefs = target.parent / "preferences"
             prefs.mkdir()
             (prefs / "display.json").write_text('{"period":"7d","showTokens":true}')
             refresh.refresh("tokonomi", scheduled=True)
             updated = json.loads(target.read_bytes())
+            self.assertEqual(set(updated["periods"]), {"today", "30d", "month"})
             self.assertEqual((updated["period"], updated["showTokens"]), ("7d", True))
 
     @unittest.skipUnless(sys.platform == "darwin", "requires WidgetKit")

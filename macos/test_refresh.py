@@ -39,6 +39,30 @@ class RefreshTests(unittest.TestCase):
             os.utime(wal, (now.timestamp(), now.timestamp()))
             self.assertTrue(needs_report(root, config, old, now))
 
+    def test_calendar_rollover_while_app_uses_rolling_default(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from refresh import refresh
+        sample = '{"breakdowns": [], "unpriced_events": 0}'
+        with tempfile.TemporaryDirectory() as tmp, patch("refresh.Path.home", return_value=Path(tmp)), \
+                patch("refresh.collector_warning", return_value=None), \
+                patch("refresh.subprocess.check_output", return_value=sample) as cli, \
+                patch("refresh.subprocess.run"), patch("refresh.needs_report", return_value=False), \
+                patch("refresh.datetime", wraps=datetime) as clock:
+            config = Path(tmp) / ".config/tokonomi/config.json"
+            config.parent.mkdir(parents=True)
+            config.write_text('{"reporting_time_zone":"UTC"}')
+            clock.now.return_value = datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)
+            refresh("tokonomi")
+            self.assertEqual(cli.call_count, 4)
+            refresh("tokonomi", scheduled=True)
+            self.assertEqual(cli.call_count, 4)
+            clock.now.return_value += timedelta(minutes=2)
+            refresh("tokonomi", scheduled=True)
+            # Today and This month share one report on the first day.
+            self.assertEqual(cli.call_count, 7)
+
     def test_keep_last_good_data_and_skip_redundant_reload(self):
         import json
         import tempfile
@@ -58,7 +82,7 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(json.loads(before)["dashboardURL"], "http://127.0.0.1:7742")
             refresh("tokonomi", scheduled=True)
             reload.assert_called_once()
-            cli.side_effect = TimeoutError()
+            cli.side_effect = [sample, TimeoutError()]
             with self.assertRaises(TimeoutError):
                 refresh("tokonomi")
             self.assertEqual(before, target.read_bytes())

@@ -11,6 +11,12 @@ struct Tool: Codable, Identifiable {
     func value(_ useTokens: Bool) -> Double { useTokens ? tokens ?? 0 : cost }
 }
 
+struct PeriodUsage: Codable {
+    let tools: [Tool]
+    let partial: Bool
+    var warning: String?
+}
+
 struct Usage: Codable {
     let date: Date
     let tools: [Tool]
@@ -19,6 +25,23 @@ struct Usage: Codable {
     var period: String?
     var showTokens: Bool?
     var dashboardURL: String?
+    var periods: [String: PeriodUsage]?
+
+    func selected(period override: String?, tokens: Bool?) -> Usage {
+        let key = override ?? period ?? "30d"
+        let metric = tokens ?? useTokens
+        let result: PeriodUsage
+        if key == (period ?? "30d") {
+            result = PeriodUsage(tools: tools, partial: partial, warning: warning)
+        } else if let stored = periods?[key] {
+            result = stored
+        } else {
+            return .empty
+        }
+        return Usage(date: date, tools: result.tools.sorted { $0.value(metric) > $1.value(metric) },
+                     partial: result.partial, warning: result.warning, period: key,
+                     showTokens: metric, dashboardURL: dashboardURL)
+    }
 
     var localDashboard: URL? {
         guard let url = URL(string: dashboardURL ?? "http://127.0.0.1:7742"),
@@ -58,7 +81,44 @@ struct SizedUsage: TimelineEntry {
     var date: Date { usage.date }
 }
 
-struct Provider: TimelineProvider {
+struct Provider {
+    func read() -> Usage {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        guard let file = snapshotURL, let data = try? Data(contentsOf: file),
+              let entry = try? decoder.decode(Usage.self, from: data) else { return .empty }
+        return entry
+    }
+
+}
+
+#if WIDGET
+import AppIntents
+
+enum WidgetPeriod: String, AppEnum {
+    case automatic, today, week = "7d", thirtyDays = "30d", month
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Period"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .automatic: "Use App Setting", .today: "Today", .week: "Last 7 days",
+        .thirtyDays: "Last 30 days", .month: "This month"
+    ]
+}
+
+enum WidgetMeasure: String, AppEnum {
+    case automatic, dollars, tokens
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Measure"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .automatic: "Use App Setting", .dollars: "API estimate (USD)", .tokens: "Tokens"
+    ]
+}
+
+struct UsageIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Tokonomi"
+    @Parameter(title: "Period", default: .automatic) var period: WidgetPeriod
+    @Parameter(title: "Show", default: .automatic) var measure: WidgetMeasure
+}
+
+extension Provider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> SizedUsage {
         let sample = [("claude_code", "Claude Code", 84.25), ("codex", "Codex", 54.30),
                       ("antigravity", "Antigravity", 16.45)]
@@ -68,25 +128,21 @@ struct Provider: TimelineProvider {
         return SizedUsage(usage: usage, displaySize: context.displaySize)
     }
 
-    func read() -> Usage {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .secondsSince1970
-        guard let file = snapshotURL, let data = try? Data(contentsOf: file),
-              let entry = try? decoder.decode(Usage.self, from: data) else { return .empty }
-        return entry
+    func snapshot(for configuration: UsageIntent, in context: Context) async -> SizedUsage {
+        if context.isPreview { return placeholder(in: context) }
+        let usage = read().selected(
+            period: configuration.period == .automatic ? nil : configuration.period.rawValue,
+            tokens: configuration.measure == .automatic ? nil : configuration.measure == .tokens
+        )
+        return SizedUsage(usage: usage, displaySize: context.displaySize)
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (SizedUsage) -> Void) {
-        completion(context.isPreview
-            ? placeholder(in: context)
-            : SizedUsage(usage: read(), displaySize: context.displaySize))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SizedUsage>) -> Void) {
-        let entry = SizedUsage(usage: read(), displaySize: context.displaySize)
-        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(1800))))
+    func timeline(for configuration: UsageIntent, in context: Context) async -> Timeline<SizedUsage> {
+        let entry = await snapshot(for: configuration, in: context)
+        return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(1800)))
     }
 }
+#endif
 
 private extension Tool {
     var color: Color {
@@ -303,12 +359,12 @@ struct WidgetContent: View {
 @main
 struct TokonomiWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "TokonomiUsage", provider: Provider()) { entry in
+        AppIntentConfiguration(kind: "TokonomiUsage", intent: UsageIntent.self, provider: Provider()) { entry in
             WidgetContent(entry: entry)
         }
         .contentMarginsDisabled()
         .configurationDisplayName("Tokonomi")
-        .description("See tokens or API estimates by tool. Choose a period in Tokonomi.")
+        .description("See tokens or API estimates by tool. Edit each widget to choose its period and measure.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

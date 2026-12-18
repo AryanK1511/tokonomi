@@ -11,16 +11,16 @@ Local builds use ad hoc signing. Public Developer ID signing, notarization and p
 
 ## Display and navigation
 
-- `R-MAC-3` [golden]: The app and both widget sizes shall share one period and measure, defaulting to the last 30 days and estimated USD **API-Equivalent Value**, with token counts as the alternative.
+- `R-MAC-3` [golden]: The app shall default to the last 30 days and estimated USD **API-Equivalent Value**. Each small or medium widget shall follow the app by default and allow independent period and measure overrides through Edit Widget without changing the app or other widgets.
 - `R-MAC-4` [golden]: When refreshing at time T, the helper shall include events through T and strictly after T minus 168 or 720 hours for the rolling periods. Today and This month shall start at the corresponding midnight in the reporting time zone or the Mac’s local zone when unset.
 - `R-MAC-5` [golden, negative]: The companion shall rank **Tools** by the selected measure, group all but the top two as Other when more than three are present, use the same totals for the rows and ring, label partial estimates and show a dash for unavailable prices.
 - `R-MAC-6` [golden, negative]: When the user clicks the dashboard arrow or presses Command-O, the app shall open only the loopback HTTP listener specified by [R-CFG-7](config.md), including the configured port and the local listener for an HTTPS proxy.
 
 ## Privacy and refresh
 
-- `R-MAC-7` [golden, negative]: The helper shall use `tokonomi local --no-scan --json --by tool` and atomically publish a user-private snapshot containing only tool identifiers and names, aggregate values, pricing status, display choices, refresh time, collection warning and local dashboard address. It shall exclude **Traces**, credentials and session identifiers.
+- `R-MAC-7` [golden, negative]: The helper shall use `tokonomi local --no-scan --json --by tool` and atomically publish a user-private snapshot containing only tool identifiers and names, aggregate values for all four periods, pricing status, display choices, refresh time, collection warning and local dashboard address. It shall exclude **Traces**, credentials and session identifiers.
 - `R-MAC-8` [negative]: The sandboxed app and widget shall have read-only access to the snapshot. Of these two, only the app shall have write access to the display preferences.
-- `R-MAC-9` [golden]: The per-user job shall check every five minutes and on preference changes, check the database, write-ahead log, configuration, display choices and collection status for changes, and skip redundant reports. The first check at a snapshot age of 30 minutes or more shall recompute usage even without changes. Today and This month shall also refresh on the first check after the selected period starts.
+- `R-MAC-9` [golden]: The per-user job shall check every five minutes and on preference changes, check the database, write-ahead log, configuration, display choices and collection status for changes, and skip redundant reports. The first check at a snapshot age of 30 minutes or more shall recompute usage even without changes. Today and This month shall also refresh on the first check after each calendar period starts regardless of the app selection.
 - `R-MAC-10` [negative]: If reporting fails, then the helper shall retain the last good snapshot. The companion shall display Update overdue for snapshots older than one hour.
 
 ## Collection health

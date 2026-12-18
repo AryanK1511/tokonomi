@@ -4,12 +4,12 @@ See local usage on your desktop or in Notification Centre. The small widget list
 
 ## Install or update
 
-You need macOS 14 or later, Python 3.9 or later, the Tokonomi CLI and Apple’s Command Line Tools with the macOS 26 SDK or newer. Full Xcode and an Apple developer account are optional for local builds.
+You need macOS 14 or later, Python 3.9 or later, the Tokonomi CLI and XcodeGen and full Xcode with the macOS 26 SDK or newer. Xcode packages the metadata for Edit Widget. Local builds need no developer account.
 
-1. **Set up the prerequisites.** Skip the commands for tools you already have. Finish Apple’s installer before continuing.
+1. **Set up the prerequisites.** Skip the commands for tools you already have. Install Xcode from the Mac App Store and open it once to finish setup.
 
    ```sh
-   xcode-select --install
+   brew install xcodegen
    brew install aryank1511/tap/tokonomi
    ```
 
@@ -29,15 +29,17 @@ To check the desktop widget, focus a window beside it, then click the wallpaper.
 
 ## Change the display
 
-Open `~/Applications/Tokonomi.app` and click **Tokonomi** at the top of the window. Choose **Today**, **Last 7 days**, **Last 30 days** or **This month**. Pick **API estimate** for USD or **Tokens** for token counts. The app and both widget sizes share these settings. The helper refreshes after a change. macOS decides when to redraw desktop widgets.
+Right-click a small or medium widget and choose **Edit Widget**. Choose **Today**, **Last 7 days**, **Last 30 days** or **This month**. Pick **API estimate** for USD or **Tokens** for token counts. Each choice applies only to that widget.
+
+For example, set one widget to **Today** and **Tokens**. Leave a second widget on **Use App Setting** for both options to see the last 30 days in USD by default. To change the defaults, open `~/Applications/Tokonomi.app` and click **Tokonomi** at the top of the window. You can reset either option independently with **Use App Setting**. macOS decides when to redraw desktop widgets.
 
 ## What the numbers mean
 
 The default is a USD estimate for the last 30 days. The 7- and 30-day periods are rolling windows ending at refresh time. Today and This month start at midnight in the configured reporting time zone, or the Mac’s local time zone if none is set. A dash means the tool has no price. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
 
-The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. Only the app can write display settings to the adjacent `preferences/` directory. The snapshot contains tool names, IDs, totals, a timestamp, display settings, the local dashboard address, collection warnings and pricing status. It contains no transcripts or Hub credentials.
+The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. Only the app can write display settings to the adjacent `preferences/` directory. The snapshot contains tool names, IDs, totals for all four periods, a timestamp, display settings, the local dashboard address, collection warnings and pricing status. It contains no transcripts or Hub credentials.
 
-Both targets bundle the tool logos. The scheduled helper checks the database and write-ahead log for changes every five minutes. It skips unchanged snapshots and runs a report at least every 30 minutes while the Mac is awake so old events can expire.
+Both targets bundle the tool logos. The scheduled helper checks the database and write-ahead log for changes every five minutes. It skips unchanged snapshots and refreshes all four periods at least every 30 minutes while the Mac is awake so old events can expire.
 
 **Collector stopped** means the local collection job is loaded but has no running process. **Check collection** means the helper could not find a managed collector or the CLI reported unresolved repairs. A Hub installed with `--no-scan` or `hub.local_collection` set to false does not count as a collector. A running managed Agent still counts. A manually started collector can also trigger this warning. **Update overdue** means the last snapshot is more than an hour old. See Machines in the dashboard for individual scan errors.
 
@@ -59,7 +61,7 @@ Both targets bundle the tool logos. The scheduled helper checks the database and
   Swipe back again to check that the widgets slide in together. This worked on macOS 27.2.1.
 
 - **Stale numbers.** Run `python3 macos/schedule.py` to refresh immediately and repair the schedule. To check the last exit code, run `launchctl print "gui/$(id -u)/sh.tokonomi.widget.refresh"`.
-- **Build errors.** Run `xcrun --sdk macosx --show-sdk-version`. If the version is below 26, update Apple’s Command Line Tools or use a newer Xcode installation.
+- **Build errors.** Run `xcrun --sdk macosx --show-sdk-version`. If Xcode is installed outside /Applications, set `DEVELOPER_DIR` to its Contents/Developer directory. The standalone Command Line Tools cannot generate the widget editor.
 
 ## Remove the widget
 

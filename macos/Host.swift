@@ -100,7 +100,7 @@ private struct CompactUsage: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Choose the period and measure for your widgets")
+        .help("Choose the default period and measure for widgets")
         .onChange(of: settings.options) { settings.save() }
         .alert("Couldn’t save widget settings", isPresented: $settings.saveFailed) {
             Button("OK", role: .cancel) {}
