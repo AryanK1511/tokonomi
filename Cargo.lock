@@ -1692,12 +1692,24 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokonomi-agent",
+ "tokonomi-client",
  "tokonomi-core",
  "tokonomi-hub",
  "tokonomi-integrations",
  "tokonomi-store",
  "tower",
  "zip",
+]
+
+[[package]]
+name = "tokonomi-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokonomi-core",
 ]
 
 [[package]]

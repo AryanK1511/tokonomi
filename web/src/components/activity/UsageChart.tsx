@@ -1,3 +1,4 @@
+import { LoadingChart } from "@/components/ui/Loading";
 import { lazy, Suspense, useContext, useMemo, useRef, useState } from "react";
 import type { EChartsOption } from "echarts";
 import type { BurnPoint, OverviewResponse } from "@/api/hub/overview";
@@ -226,9 +227,7 @@ export function UsageChart({ report, measure, selected, zone, onSelect, onZoom }
       <div className="plot" style={{ height }}>
         <Suspense
           fallback={
-            <p role="status" className="caption">
-              Drawing chart…
-            </p>
+            <LoadingChart />
           }
         >
           <EChart option={option} height={height} />

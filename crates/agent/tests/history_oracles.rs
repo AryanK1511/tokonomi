@@ -278,3 +278,51 @@ fn a_longer_archive_after_deletion_only_captures_new_lines_when_allowed() -> Tes
     assert_eq!(decode_chunk(&stored)?, appended.as_bytes());
     Ok(())
 }
+
+// Covers: R-TITLE-1 R-TITLE-2 R-TITLE-8
+#[test]
+fn codex_title_backfill_survives_broken_index_and_clears_on_explicit_removal() -> TestResult {
+    let home = TempDir::new()?;
+    let root = home.path().join("sessions");
+    fs::create_dir(&root)?;
+    historical(
+        &root.join("rollout.jsonl"),
+        rollout("thread", "2025-01-03").as_bytes(),
+        100,
+    )?;
+    let index = home.path().join("session_index.jsonl");
+    let db = home.path().join("store.sqlite");
+    let sources = SourcesConfig::from([(Tool::Codex, vec![root])]);
+    let blobs = LocalFsBlobStore::new(home.path());
+    let pass = |expected: Option<&str>| -> TestResult {
+        let mut store = TokonomiStore::open(&db)?;
+        Collector::new(&store)?.scan_and_capture(
+            &mut store,
+            &sources,
+            None,
+            &blobs,
+            &default_capture(),
+        )?;
+        assert_eq!(
+            store
+                .session_title(&store.local_machine_id()?, Tool::Codex, "thread")?
+                .as_deref(),
+            expected
+        );
+        Ok(())
+    };
+    pass(None)?;
+    fs::write(
+        &index,
+        "{\"id\":\"thread\",\"thread_name\":\"Backfilled\"}\n",
+    )?;
+    pass(Some("Backfilled"))?;
+    fs::write(&index, "{\"id\":\"thread\",\"thread_name\":\"Renamed\"}\n")?;
+    pass(Some("Renamed"))?;
+    fs::write(&index, "{\"id\":\"thread\",\"thread_name\":")?;
+    pass(Some("Renamed"))?;
+    fs::remove_file(&index)?;
+    pass(Some("Renamed"))?;
+    fs::write(&index, "{\"id\":\"thread\",\"thread_name\":\"\"}\n")?;
+    pass(None)
+}

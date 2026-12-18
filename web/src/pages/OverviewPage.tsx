@@ -1,3 +1,4 @@
+import { LoadingChart, LoadingRows } from "@/components/ui/Loading";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useProgressQuery } from "@/api/hub/progress";
@@ -131,7 +132,7 @@ function Contributors({
       {error ? (
         <HubUnavailableBanner error={error} onRetry={() => void refetch()} />
       ) : !data ? (
-        <p role="status">Loading contributors…</p>
+        <LoadingRows label="Loading contributors" kind="sessions" count={3} />
       ) : data.sessions.length === 0 ? (
         <p>No sessions in this interval.</p>
       ) : (
@@ -257,7 +258,7 @@ export function OverviewPage() {
         {error ? (
           <HubUnavailableBanner error={error} onRetry={() => void refetch()} />
         ) : !data ? (
-          <p role="status" className="activity-state mt-4">Loading activity…</p>
+          <LoadingChart overview />
         ) : data.burn_series.length > 0 ? (
           <UsageChart
             report={data}

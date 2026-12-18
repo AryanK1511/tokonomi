@@ -4,10 +4,12 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
+use serde_json::json;
 use tokonomi_core::ids::random_base64url;
-use tokonomi_store::hub::BrowserSession;
+use tokonomi_store::hub::{BrowserSession, QueryTokenScope};
 use ts_rs::TS;
 
+use crate::query_tokens::QueryTokenAuth;
 use crate::{HubError, HubState, auth::digest, store_err};
 
 const HOUR: i64 = 3_600_000_000;
@@ -17,6 +19,40 @@ type Result<T> = std::result::Result<T, HubError>;
 
 #[derive(Clone)]
 pub(crate) struct Current(pub String);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CallerAccess {
+    pub traces: bool,
+}
+
+fn query_route_scope(path: &str) -> Option<QueryTokenScope> {
+    let rest = path.strip_prefix("/api/v1/")?;
+    let segments: Vec<&str> = rest.split('/').collect();
+    match segments.as_slice() {
+        ["overview" | "attribution" | "sessions" | "machines" | "progress" | "integrations"] => {
+            Some(QueryTokenScope::Analytics)
+        }
+        ["sessions", machine_id, session_id]
+            if !machine_id.is_empty() && !session_id.is_empty() =>
+        {
+            Some(QueryTokenScope::Analytics)
+        }
+        ["traces", "search"] => Some(QueryTokenScope::AnalyticsTraces),
+        ["traces", "sessions", machine_id, session_id]
+            if !machine_id.is_empty() && !session_id.is_empty() =>
+        {
+            Some(QueryTokenScope::AnalyticsTraces)
+        }
+        _ => None,
+    }
+}
+
+fn forbidden_json(message: &str) -> Response {
+    let mut res = (StatusCode::FORBIDDEN, Json(json!({ "error": message }))).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
 
 fn cookie(state: &HubState, token: &str) -> Result<HeaderValue> {
     let secure = state.with_active(|cfg| cfg.server_url.starts_with("https://"));
@@ -65,23 +101,54 @@ pub(crate) async fn guard(
     let status = path == "/api/v1/auth/status";
     let auth_route = path.starts_with("/api/v1/auth/");
     let mut renewal = None;
-    if !public {
-        let now = state.clock.now_us();
-        if let Some(value) = token(req.headers())
-            && let Some((id, renew)) =
-                state
-                    .store
-                    .touch_browser(&digest(value), now, now + 42 * HOUR, now + LIFETIME)?
-        {
-            if renew {
-                renewal = Some(cookie(&state, value)?);
+    let mut query_token = false;
+    match state.authenticate_query_token(req.headers())? {
+        QueryTokenAuth::Active(scope) => {
+            if *req.method() != Method::GET {
+                return Ok(forbidden_json("query tokens have read-only access"));
             }
-            req.extensions_mut().insert(Current(id));
-        } else if !status {
+            let Some(required) = query_route_scope(path) else {
+                return Ok(forbidden_json(
+                    "query tokens cannot access administrative or account routes",
+                ));
+            };
+            if required.allows_traces() && !scope.allows_traces() {
+                return Ok(forbidden_json(
+                    "trace access requires a query token with traces scope",
+                ));
+            }
+            query_token = true;
+            req.extensions_mut().insert(CallerAccess {
+                traces: scope.allows_traces(),
+            });
+        }
+        QueryTokenAuth::Invalid => {
             return Ok(StatusCode::UNAUTHORIZED.into_response());
         }
+        QueryTokenAuth::NotPresent => {
+            if !public {
+                let now = state.clock.now_us();
+                if let Some(value) = token(req.headers())
+                    && let Some((id, renew)) = state.store.touch_browser(
+                        &digest(value),
+                        now,
+                        now + 42 * HOUR,
+                        now + LIFETIME,
+                    )?
+                {
+                    if renew {
+                        renewal = Some(cookie(&state, value)?);
+                    }
+                    req.extensions_mut().insert(Current(id));
+                    req.extensions_mut().insert(CallerAccess { traces: true });
+                } else if !status {
+                    return Ok(StatusCode::UNAUTHORIZED.into_response());
+                }
+            }
+        }
     }
-    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+    if !query_token
+        && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
         && !req
             .headers()
             .get("x-tokonomi-request")
