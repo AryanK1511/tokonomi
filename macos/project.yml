@@ -9,7 +9,7 @@ settings:
     ENABLE_APP_SANDBOX: YES
     CODE_SIGN_ENTITLEMENTS: Usage.entitlements
     GENERATE_INFOPLIST_FILE: YES
-    CURRENT_PROJECT_VERSION: 16
+    CURRENT_PROJECT_VERSION: 18
     MARKETING_VERSION: "1.0"
     TOKONOMI_ID: sh.tokonomi.desktop
 targets:
@@ -21,6 +21,15 @@ targets:
       INFOPLIST_FILE: Host-Info.plist
       CODE_SIGN_ENTITLEMENTS: Host.entitlements
     postBuildScripts:
+      - &logos
+        name: Bundle integration logos
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/logos.sh
+          - $(SRCROOT)/../crates/integrations/src
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ToolLogos
+        script: bash "$SCRIPT_INPUT_FILE_0" "$SCRIPT_INPUT_FILE_1" "$SCRIPT_OUTPUT_FILE_0"
       - name: Compile Tokonomi icon
         inputFiles:
           - $(SRCROOT)/icon.sh
@@ -37,11 +46,10 @@ targets:
       - Widget.swift
       - path: refresh.py
         buildPhase: resources
-      - path: ../website/public/tools
-        includes: ["*.png"]
-        buildPhase: resources
   Usage:
     type: app-extension
+    postBuildScripts:
+      - *logos
     platform: macOS
     settings:
       INFOPLIST_FILE: Widget-Info.plist
@@ -52,9 +60,6 @@ targets:
     sources:
       - Shared.swift
       - Widget.swift
-      - path: ../website/public/tools
-        includes: ["*.png"]
-        buildPhase: resources
 schemes:
   Tokonomi:
     build:

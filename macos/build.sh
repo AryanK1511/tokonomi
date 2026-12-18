@@ -2,7 +2,7 @@
 set -eu
 dest="$HOME/Applications/Tokonomi.app"
 version=1.0
-build=16
+build=18
 case "${1:-}" in
   --install)
     command -v tokonomi >/dev/null || { echo "Install the Tokonomi CLI first. See macos/README.md." >&2; exit 1; }
@@ -46,8 +46,8 @@ xcrun --find appintentsmetadataprocessor >/dev/null || { echo "Select full Xcode
 target_dir="${CARGO_TARGET_DIR:-$PWD/../target}"
 cargo build --locked --release -p tokonomi-integrations --example widget_catalog --target-dir "$target_dir"
 mkdir "$stage/macos"
-cp *.swift *.entitlements *-Info.plist project.yml icon.sh refresh.py "$stage/macos/"
-ln -s "$PWD/../website" "$stage/website"
+cp *.swift *.entitlements *-Info.plist project.yml icon.sh logos.sh refresh.py "$stage/macos/"
+ln -s "$PWD/../crates" "$stage/crates"
 ln -s "$PWD/../web" "$stage/web"
 (
   cd "$stage/macos"

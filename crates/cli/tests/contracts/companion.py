@@ -16,6 +16,16 @@ import test_refresh
 
 
 class Installation(unittest.TestCase):
+    def test_bundled_logos_match_integration_assets(self):
+        source = Path("../crates/integrations/src")
+        logos = list(source.glob("*/logo.png"))
+        self.assertTrue(logos)
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["bash", "logos.sh", str(source), tmp], check=True)
+            for logo in logos:
+                bundled = Path(tmp) / (logo.parent.name + ".png")
+                self.assertEqual(bundled.read_bytes(), logo.read_bytes())
+
     def test_reinstall_keeps_one_job_and_preserves_usage(self):
         with tempfile.TemporaryDirectory() as tmp, patch("pathlib.Path.home", return_value=Path(tmp)), \
                 patch("shutil.which", return_value="/bin/tokonomi"), \

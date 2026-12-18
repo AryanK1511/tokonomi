@@ -1,8 +1,31 @@
 import Foundation
+import WidgetKit
 
 @main
 struct CompanionChecks {
-    static func main() {
+    @MainActor static func main() {
+        for family in [WidgetFamily.systemSmall, .systemMedium] {
+            let limit = family == .systemSmall ? 6 : 9
+            for count in Array(0...19) + [100, 1_000] {
+                let tools = (0..<count).map { index in
+                    Tool(id: "tool_\(index)", name: "Tool \(index)", cost: Double(count - index),
+                         tokens: Double(index + 1), unavailable: index >= limit - 1)
+                }
+                let slots = Spending.slots(tools, family: family)
+                precondition(slots.count == min(count, limit))
+                for metric in [false, true] {
+                    let total = tools.reduce(0) { $0 + $1.value(metric) }
+                    precondition(slots.reduce(0) { $0 + $1.value(metric) } == total)
+                }
+                if count > limit {
+                    precondition(slots.last?.overflow == count - limit + 1)
+                    precondition(slots.last?.unavailable == true)
+                    precondition(slots.dropLast().map(\.id) == tools.prefix(limit - 1).map(\.id))
+                } else {
+                    precondition(slots.map(\.id) == tools.map(\.id))
+                }
+            }
+        }
         var usage = Usage(date: Date(timeIntervalSinceNow: -3601), tools: [], partial: true)
         precondition(usage.notice == "Update overdue")
         precondition(usage.measure == "Partial estimate")

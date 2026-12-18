@@ -8,6 +8,7 @@ struct Tool: Codable, Identifiable {
     var tokens: Double?
     var unavailable: Bool?
     var partial: Bool?
+    var overflow: Int?
 
     func value(_ useTokens: Bool) -> Double { useTokens ? tokens ?? 0 : cost }
 }
@@ -188,12 +189,30 @@ extension Provider: AppIntentTimelineProvider {
 #endif
 
 private extension Tool {
+    func spokenAmount(tokens: Bool) -> String {
+        if tokens { return "\(value(true).formatted()) tokens" }
+        return unavailable == true ? "Price unavailable" : cost.formatted(.currency(code: "USD"))
+    }
+
+    var shortName: String {
+        switch id {
+        case "claude_code": return "Claude"
+        case "codex": return "Codex"
+        case "copilot_cli": return "Copilot"
+        case "gemini_cli": return "Gemini"
+        case "kimi_code": return "Kimi"
+        case "hermes": return "Hermes"
+        default: return name
+        }
+    }
+
     var color: Color {
         switch id {
         case "claude_code": return Color(red: 0.94, green: 0.49, blue: 0.33)
         case "codex": return Color(red: 0.38, green: 0.49, blue: 1)
         case "antigravity": return Color(red: 0.12, green: 0.76, blue: 0.58)
-        case "other": return .secondary
+        case "warp": return .indigo
+        case "copilot_cli": return .orange
         default:
             let palette: [Color] = [.pink, .purple, .teal, .yellow, .cyan]
             let index = id.utf8.reduce(0) { ($0 + Int($1)) % palette.count }
@@ -205,24 +224,37 @@ private extension Tool {
 private struct ToolLogo: View {
     let tool: Tool
     let size: CGFloat
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
             if tool.id.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil,
-               let url = Bundle.main.url(forResource: tool.id, withExtension: "png"),
+               let url = Bundle.main.url(forResource: tool.id, withExtension: "png", subdirectory: "ToolLogos"),
                let image = NSImage(contentsOf: url) {
-                let logo = Image(nsImage: image).resizable()
+                let monochrome = ["cline", "copilot_cli", "goose", "grok_build", "hermes",
+                                  "kilo_code", "opencode", "pi", "roo_code"].contains(tool.id)
+                let logo = Image(nsImage: image).renderingMode(monochrome ? .template : .original).resizable()
                 if #available(macOS 15, *) {
                     logo.widgetAccentedRenderingMode(.desaturated).scaledToFit()
                 } else {
                     logo.scaledToFit()
                 }
             } else {
-                Image(systemName: tool.id == "other" ? "ellipsis.circle.fill" : "app.fill")
-                    .resizable().scaledToFit().foregroundStyle(tool.color)
+                Text(String(tool.name.prefix(2)).uppercased())
+                    .font(.system(size: size * 0.45, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(width: size, height: size)
+                    .background(tool.color.opacity(0.22), in: RoundedRectangle(cornerRadius: size * 0.24))
             }
         }
+        .foregroundStyle(.primary)
+        .padding(scheme == .dark && tool.id == "kimi_code" ? size * 0.09 : 0)
         .frame(width: size, height: size)
+        .background {
+            if scheme == .dark && tool.id == "kimi_code" {
+                RoundedRectangle(cornerRadius: size * 0.22).fill(.white)
+            }
+        }
         .accessibilityHidden(true)
     }
 }
@@ -232,14 +264,20 @@ private struct Amount: View {
     let size: CGFloat
     let tokens: Bool
     var unavailable = false
+    var compact = false
 
     var body: some View {
         Group {
             if unavailable && !tokens {
                 Text("—").accessibilityLabel("Price unavailable")
             } else if tokens {
-                Text(value, format: .number.notation(.compactName).precision(.significantDigits(1...4)))
+                Text(value, format: .number.notation(.compactName).precision(.significantDigits(1...(compact ? 3 : 4))))
                     .accessibilityLabel(Text("\(value.formatted(.number)) tokens"))
+            } else if value >= (compact ? 1_000 : 100_000) {
+                let amount = value.formatted(.number.notation(.compactName)
+                    .precision(.significantDigits(1...(compact ? 3 : 4))))
+                Text(verbatim: "$" + amount)
+                    .accessibilityLabel(Text(value, format: .currency(code: "USD")))
             } else {
                 Text(value, format: .currency(code: "USD").presentation(.narrow))
             }
@@ -256,7 +294,19 @@ private struct AllocationRing: View {
     let useTokens: Bool
     @Environment(\.widgetRenderingMode) private var mode
 
+    private var segmentColors: [Color] {
+        let palette: [Color] = [.indigo, .orange, .mint, .pink, .cyan, .yellow, .purple, .brown, .teal]
+        var used: [Color] = []
+        for tool in tools {
+            let preferred = tool.overflow == nil ? tool.color : Color.secondary
+            let alternate = palette.first { !used.contains($0) && $0 != preferred }
+            used.append(used.contains(preferred) ? alternate ?? preferred : preferred)
+        }
+        return used
+    }
+
     var body: some View {
+        let colors = segmentColors
         let width = diameter * 0.09
         ZStack {
             if total <= 0 {
@@ -269,10 +319,10 @@ private struct AllocationRing: View {
                     if share > 0 {
                         let arc = Circle().trim(from: start + gap, to: start + share - gap)
                         if mode == .fullColor {
-                            arc.stroke(tools[i].color.gradient, lineWidth: width)
+                            arc.stroke(colors[i].gradient, lineWidth: width)
                         } else {
                             arc.stroke(.primary, lineWidth: width)
-                                .opacity(1 - 0.27 * Double(i))
+                                .opacity(1 - 0.27 * Double(i % 3))
                         }
                     }
                 }
@@ -288,14 +338,55 @@ struct Spending: View {
     let entry: Usage
     var contentSize: CGSize?
 
-    // Keep the visible amounts and the ring in agreement even for larger fleets.
-    private var rows: [Tool] {
-        guard entry.tools.count > 3 else { return entry.tools }
-        let rest = entry.tools.dropFirst(2)
-        return Array(entry.tools.prefix(2)) + [Tool(id: "other", name: String(localized: "Other"),
-                                                     cost: rest.reduce(0) { $0 + $1.cost },
-            tokens: rest.reduce(0) { $0 + ($1.tokens ?? 0) },
-            unavailable: rest.allSatisfy { $0.unavailable == true })]
+    static func slots(_ tools: [Tool], family: WidgetFamily) -> [Tool] {
+        let limit = family == .systemSmall ? 6 : 9
+        guard tools.count > limit else { return tools }
+        let rest = tools.dropFirst(limit - 1)
+        let other = Tool(id: "+overflow", name: String(localized: "\(rest.count) more tools"),
+                         cost: rest.reduce(0) { $0 + $1.cost },
+                         tokens: rest.reduce(0) { $0 + ($1.tokens ?? 0) },
+                         unavailable: rest.allSatisfy { $0.unavailable == true }, overflow: rest.count)
+        return Array(tools.prefix(limit - 1)) + [other]
+    }
+
+    private func grid(_ tools: [Tool], size: CGSize) -> some View {
+        let small = family == .systemSmall
+        let columns = small || tools.count <= 6 ? 2 : 3
+        let rows = (tools.count + columns - 1) / columns
+        let width = size.width / CGFloat(columns)
+        let height = size.height / CGFloat(rows)
+        let icon = max(1, small ? min(height * 0.68, width * 0.31) : min(height - 17, 32))
+        return VStack(spacing: 0) {
+            ForEach(0..<rows, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<columns, id: \.self) { column in
+                        let index = row * columns + column
+                        if index < tools.count {
+                            let tool = tools[index]
+                            let layout = small ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 1))
+                            layout {
+                                if let count = tool.overflow {
+                                    Text("+\(count)").font(.system(size: icon * 0.54, weight: .bold, design: .rounded))
+                                        .lineLimit(1).minimumScaleFactor(0.55)
+                                        .frame(width: icon, height: icon)
+                                        .background(.quaternary, in: RoundedRectangle(cornerRadius: icon * 0.28))
+                                } else {
+                                    ToolLogo(tool: tool, size: icon)
+                                }
+                                Amount(value: tool.value(entry.useTokens), size: small ? 11 : 12,
+                                       tokens: entry.useTokens, unavailable: tool.unavailable == true, compact: true)
+                            }
+                            .frame(width: width - 4, height: height, alignment: small ? .leading : .center)
+                            .padding(.horizontal, 2)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(Text(tool.name))
+                            .accessibilityValue(Text(tool.spokenAmount(tokens: entry.useTokens)))
+                            .help(tool.name)
+                        }
+                    }
+                }
+            }
+        }.frame(width: size.width, height: size.height)
     }
 
     var body: some View {
@@ -320,31 +411,36 @@ struct Spending: View {
     }
 
     private func breakdown(size: CGSize) -> some View {
-        let tools = rows
+        let tools = Self.slots(entry.tools, family: family)
         let tokens = entry.useTokens
         let total = tools.reduce(0) { $0 + $1.value(tokens) }
         let unavailable = tools.allSatisfy { $0.unavailable == true }
         return Group {
             if family == .systemSmall {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(entry.notice ?? "\(entry.periodName) · \(entry.measure)")
+                    let label = size.width < 140 && entry.partial && !tokens ? "Partial USD" : entry.measure
+                    Text(entry.notice ?? "\(entry.periodName) · \(label)")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                     Amount(value: total, size: 25, tokens: tokens, unavailable: unavailable).widgetAccentable()
                     Spacer(minLength: 2)
-                    ForEach(tools) { tool in
-                        HStack(spacing: 3) {
-                            ToolLogo(tool: tool, size: min(24, size.height * 0.17))
-                            Text(tool.id == "claude_code" ? "Claude" : tool.name)
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                            Spacer(minLength: 0)
-                            Amount(value: tool.value(tokens), size: 12, tokens: tokens, unavailable: tool.unavailable == true)
-                                .frame(maxWidth: !tokens && tool.cost >= 1000 ? size.width * 0.44 : nil, alignment: .trailing)
-                                .layoutPriority(1)
+                    if tools.count > 3 {
+                        grid(tools, size: CGSize(width: size.width, height: size.height - 46))
+                    } else {
+                        ForEach(tools) { tool in
+                            HStack(spacing: 3) {
+                                ToolLogo(tool: tool, size: min(24, size.height * 0.17))
+                                Text(tool.shortName).accessibilityLabel(Text(tool.name))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1).minimumScaleFactor(0.8)
+                                Spacer(minLength: 0)
+                                Amount(value: tool.value(tokens), size: 12, tokens: tokens, unavailable: tool.unavailable == true)
+                                    .frame(maxWidth: !tokens && tool.cost >= 1000 ? size.width * 0.44 : nil, alignment: .trailing)
+                                    .layoutPriority(1)
+                            }
+                            .frame(maxHeight: (size.height - 44) / 3)
+                            .accessibilityElement(children: .combine)
                         }
-                        .frame(maxHeight: (size.height - 44) / 3)
-                        .accessibilityElement(children: .combine)
                     }
                     if tools.count < 3 { Spacer(minLength: 0) }
                 }.frame(width: size.width, height: size.height)
@@ -364,18 +460,22 @@ struct Spending: View {
                         .frame(width: diameter * 0.70)
                         .accessibilityElement(children: .combine)
                     }.frame(width: diameter, height: diameter)
-                    VStack(spacing: 0) {
-                        ForEach(tools) { tool in
-                            HStack(spacing: 10) {
-                                ToolLogo(tool: tool, size: diameter * 0.26)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(tool.name).font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary).lineLimit(1)
-                                    Amount(value: tool.value(tokens), size: diameter * 0.123, tokens: tokens, unavailable: tool.unavailable == true)
+                    if tools.count > 3 {
+                        grid(tools, size: CGSize(width: size.width - diameter - size.width * 0.077, height: size.height))
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(tools) { tool in
+                                HStack(spacing: 10) {
+                                    ToolLogo(tool: tool, size: diameter * 0.26)
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        Text(tool.name).font(.system(size: 12, weight: .medium)).minimumScaleFactor(0.85)
+                                            .foregroundStyle(.secondary).lineLimit(1)
+                                        Amount(value: tool.value(tokens), size: diameter * 0.123, tokens: tokens, unavailable: tool.unavailable == true)
+                                    }
                                 }
+                                .frame(maxWidth: .infinity, maxHeight: diameter / 3, alignment: .leading)
+                                .accessibilityElement(children: .combine)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: diameter / 3, alignment: .leading)
-                            .accessibilityElement(children: .combine)
                         }
                     }
                 }.frame(width: size.width, height: size.height)
