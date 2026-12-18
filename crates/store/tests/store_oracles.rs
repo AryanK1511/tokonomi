@@ -457,3 +457,51 @@ fn query_filters_unsynced_order_and_schema_privacy() -> Result<(), Box<dyn std::
     assert_eq!(codex_day2[0].tokens.input_tokens, 300);
     Ok(())
 }
+
+// Covers: R-MAC-3
+#[test]
+fn widget_catalog_and_hub_include_advertised_and_historical_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokonomi_core::inventory::{Capability, IntegrationStatus, InventoryItem};
+
+    let dir = TempDir::new()?;
+    let path = dir.path().join("catalog.sqlite");
+    let mut store = TokonomiStore::open(&path)?;
+    let machine = store.local_machine_id()?;
+    let advertised = InventoryItem {
+        id: Tool::Codex,
+        name: "OpenAI Codex".into(),
+        color: "#123456".into(),
+        icon: None,
+        capabilities: vec![Capability::Usage],
+        status: IntegrationStatus::Missing,
+        last_success_us: None,
+        error: None,
+    };
+    store.set_inventory(&machine, std::slice::from_ref(&advertised))?;
+    let past = make_event(
+        Tool::ClaudeCode,
+        "claude-opus-5-5",
+        "old-session",
+        "first",
+        false,
+        1_700_000_000,
+        TokenCounts {
+            input_tokens: 1,
+            ..Default::default()
+        },
+    )?;
+    upsert(&mut store, &past)?;
+
+    assert_eq!(store.inventory(None)?, vec![(machine.clone(), advertised)]);
+    assert_eq!(store.historical_tools()?, vec![Tool::ClaudeCode]);
+    let names = tokonomi_store::peek_tool_names(&path)?;
+    assert_eq!(names[&Tool::Codex], "OpenAI Codex");
+    assert_eq!(names[&Tool::ClaudeCode], "claude_code");
+
+    store.set_inventory(&machine, &[])?;
+    let names = tokonomi_store::peek_tool_names(&path)?;
+    assert!(!names.contains_key(&Tool::Codex));
+    assert_eq!(names[&Tool::ClaudeCode], "claude_code");
+    Ok(())
+}
