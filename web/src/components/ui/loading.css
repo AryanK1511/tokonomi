@@ -1,0 +1,10 @@
+@media (prefers-reduced-motion: no-preference) {
+  .loading-preview {
+    animation: loading-pulse 1.6s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes loading-pulse {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}

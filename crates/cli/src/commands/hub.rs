@@ -237,6 +237,61 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
                 issued.join_token, issued.join_command
             ))
         }
+        ["query-token", "create", flags @ ..] => {
+            let mut label: Option<&str> = None;
+            let mut allow_traces = false;
+            let mut idx = 0;
+            while idx < flags.len() {
+                match flags[idx] {
+                    "--traces" => allow_traces = true,
+                    "--label" => {
+                        idx += 1;
+                        let Some(val) = flags.get(idx) else {
+                            return Err(CliError::Args("missing value for --label".to_owned()));
+                        };
+                        label = Some(*val);
+                    }
+                    _ => {
+                        return Err(CliError::Args(
+                            "usage: tokonomi hub query-token create [--label <name>] [--traces] [--db <path>] [--config <path>]"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                idx += 1;
+            }
+            let issued = open_hub(&db)?.create_query_token(label, allow_traces)?;
+            Ok(format!(
+                "Query token ID: {}\nLabel: {}\nScope: {}\nQuery token: {}\n",
+                issued.token_id,
+                issued.label,
+                issued.scope.as_str(),
+                issued.token
+            ))
+        }
+        ["query-token", "list"] => {
+            let mut out = String::new();
+            for row in open_hub(&db)?.list_query_tokens()? {
+                let status = if row.revoked_at_us.is_some() {
+                    "revoked"
+                } else {
+                    "active"
+                };
+                out.push_str(&format!(
+                    "{}\t{}\t{}\t{status}\n",
+                    row.token_id,
+                    row.label,
+                    row.scope.as_str()
+                ));
+            }
+            Ok(out)
+        }
+        ["query-token", "revoke", token_id] => {
+            if !open_hub(&db)?.revoke_query_token(token_id)? {
+                return Err(CliError::Args(format!("unknown query token `{token_id}`")));
+            }
+            Ok(format!("Revoked query token {token_id}\n"))
+        }
         ["serve"] | ["serve", "--no-scan"] => {
             let hub = load_config(open_hub(&db)?, &config)?;
             let collector: Option<LocalCollectorFn> = if !no_scan && hub.local_collection_enabled() {
@@ -321,7 +376,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
             Ok(crate::cli::installed_service("hub", &path, platform, installer))
         }
         _ => Err(CliError::Args(
-            "usage: tokonomi hub <serve [--no-scan] | setup-code | reset-password | token create [--machine <id>] | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service [--no-scan]> [--db <path>] [--config <path>]"
+            "usage: tokonomi hub <serve [--no-scan] | setup-code | reset-password | token create [--machine <id>] | query-token <create [--label <name>] [--traces] | list | revoke <id>> | machine <list | revoke <id>> | traces <reindex | delete ...> | install-service [--no-scan]> [--db <path>] [--config <path>]"
                 .to_owned(),
         )),
     }

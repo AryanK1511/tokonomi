@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/Loading";
 import { Search, X } from "lucide-react";
 import { startTransition, useEffect, useOptimistic, useRef, useState } from "react";
 import { useSessionsQuery } from "@/api/hub/sessions";
@@ -68,9 +69,7 @@ export function SessionsPage() {
         )}
       </div>
       {loading ? (
-        <div role="status" className="border-y py-5 text-sm text-[var(--text-secondary)]">
-          Loading sessions…
-        </div>
+        <LoadingRows label="Loading sessions" kind="sessions" />
       ) : error ? (
         <div role="alert" className="flex items-center gap-4 border-y py-5 text-sm">
           Couldn’t load sessions. <Button onClick={() => void refetch()}>Retry</Button>
