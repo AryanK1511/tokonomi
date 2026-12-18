@@ -55,6 +55,7 @@ class RefreshTests(unittest.TestCase):
             target = Path(tmp) / ".local/share/tokonomi-widget/usage.json"
             before = target.read_bytes()
             self.assertNotIn(b"icon", before)
+            self.assertEqual(json.loads(before)["dashboardURL"], "http://127.0.0.1:7742")
             refresh("tokonomi", scheduled=True)
             reload.assert_called_once()
             cli.side_effect = TimeoutError()
@@ -68,11 +69,48 @@ class RefreshTests(unittest.TestCase):
         with patch("refresh.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = "-\t1\tsh.tokonomi.hub\n"
-            self.assertEqual(collector_warning({}), "Collector stopped")
+            self.assertEqual(collector_warning(True), "Collector stopped")
             run.return_value.stdout = "123\t0\tsh.tokonomi.hub\n"
-            self.assertIsNone(collector_warning({}))
-            self.assertEqual(collector_warning({"hub": {"local_collection": False}}),
+            self.assertIsNone(collector_warning(True))
+            self.assertEqual(collector_warning(False),
                              "Check collection")
+
+    def test_hub_service_settings_and_agent(self):
+        import json
+        import plistlib
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from refresh import collector_warning, dashboard_url, hub_settings
+        with tempfile.TemporaryDirectory() as tmp, patch("refresh.Path.home", return_value=Path(tmp)), \
+                patch("refresh.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "123 0 sh.tokonomi.hub\n"
+            plist = Path(tmp) / "Library/LaunchAgents/sh.tokonomi.hub.plist"
+            plist.parent.mkdir(parents=True)
+            cfg = Path(tmp) / "hub.json"
+            cfg.write_text(json.dumps({"hub": {"server": {"url": "http://localhost:9000/"}}}))
+            args = ["tokonomi", "hub", "serve", "--config", str(cfg)]
+            plist.write_bytes(plistlib.dumps({"ProgramArguments": args + ["--no-scan"]}))
+            hub, collects = hub_settings({})
+            self.assertEqual(dashboard_url(hub), "http://localhost:9000")
+            self.assertEqual(collector_warning(collects), "Check collection")
+            run.return_value.stdout += "456 0 sh.tokonomi.agent\n"
+            self.assertIsNone(collector_warning(collects))
+            plist.write_bytes(plistlib.dumps({"ProgramArguments": args}))
+            self.assertTrue(hub_settings({})[1])
+            cfg.write_text('{"hub":{"local_collection":false}}')
+            self.assertFalse(hub_settings({})[1])
+
+    def test_dashboard_follows_local_listener(self):
+        from refresh import dashboard_url
+        for url, expected in [
+            ("http://127.0.0.1:9000", "http://127.0.0.1:9000"),
+            ("http://[::1]", "http://[::1]:80"),
+            ("https://hub.example", "http://127.0.0.1:7742"),
+            ("http://secret@localhost:9999", "http://127.0.0.1:7742"),
+        ]:
+            self.assertEqual(dashboard_url({"server": {"url": url}}), expected)
 
 
 class DisplayTests(unittest.TestCase):

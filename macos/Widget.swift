@@ -18,6 +18,15 @@ struct Usage: Codable {
     var warning: String?
     var period: String?
     var showTokens: Bool?
+    var dashboardURL: String?
+
+    var localDashboard: URL? {
+        guard let url = URL(string: dashboardURL ?? "http://127.0.0.1:7742"),
+              url.scheme == "http", ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else { return nil }
+        return url
+    }
 
     var useTokens: Bool { showTokens == true }
 

@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import json
 import os
+import plistlib
+from urllib.parse import urlsplit
 from pathlib import Path
 import subprocess
 import sys
@@ -53,13 +55,47 @@ def needs_report(home, config, previous, now):
             or changed_since(home / ".config/tokonomi/config.json", last))
 
 
-def collector_warning(config):
+def hub_settings(config):
+    # The managed Hub can use a different config from the local CLI.
+    plist = Path.home() / "Library/LaunchAgents/sh.tokonomi.hub.plist"
+    try:
+        args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
+    except FileNotFoundError:
+        return config.get("hub") or {}, False
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return config.get("hub") or {}, False
+    if not isinstance(args, list) or args[1:3] != ["hub", "serve"]:
+        return config.get("hub") or {}, False
+    if "--config" in args:
+        index = args.index("--config") + 1
+        if index >= len(args) or not Path(args[index]).is_file():
+            return {}, False
+        config = load(Path(args[index]))
+    hub = config.get("hub") or {}
+    return hub, "--no-scan" not in args and hub.get("local_collection", True)
+
+
+def dashboard_url(hub):
+    default = "http://127.0.0.1:7742"
+    # HTTPS uses the Hub's default local listener behind a reverse proxy (R-CFG-7).
+    try:
+        url = urlsplit((hub.get("server") or {}).get("url", default))
+        if (url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost", "::1")
+                and url.username is None and url.path in ("", "/") and not url.query and not url.fragment):
+            host = "[::1]" if url.hostname == "::1" else url.hostname
+            return f"http://{host}:{url.port if url.port is not None else 80}"
+    except ValueError:
+        pass
+    return default
+
+
+def collector_warning(hub_collects):
     # A fresh CLI report alone says nothing about the collection service.
     jobs = subprocess.run(["/bin/launchctl", "list"], text=True, capture_output=True)
     if jobs.returncode:
         return None
     services = {"sh.tokonomi.agent"}
-    if (config.get("hub") or {}).get("local_collection", True):
+    if hub_collects:
         services.add("sh.tokonomi.hub")
     enabled = [line.split() for line in jobs.stdout.splitlines()
                if line.split() and line.split()[-1] in services]
@@ -90,7 +126,9 @@ def refresh(cli, scheduled=False):
     if not isinstance(previous.get("date"), (float, int)):
         previous = {}
     now = datetime.now(timezone.utc)
-    warning = collector_warning(config)
+    hub, collects = hub_settings(config)
+    warning = collector_warning(collects)
+    dashboard = dashboard_url(hub)
     options = load(folder / "preferences/display.json")
     period = options.get("period", "30d")
     if period not in ("today", "7d", "30d", "month"):
@@ -101,11 +139,13 @@ def refresh(cli, scheduled=False):
     if period in ("today", "month") and same_period:
         same_period = previous["date"] >= datetime.fromisoformat(args[-3]).timestamp()
     if (scheduled and same_period and previous.get("showTokens") == tokens
+            and dashboard == previous.get("dashboardURL")
             and warning == previous.get("warning")
             and not needs_report(home, config, previous, now)):
         return
     report = json.loads(subprocess.check_output([cli, *args], timeout=120))
     data = summarize(report, now, warning, period, tokens)
+    data["dashboardURL"] = dashboard
     if (scheduled and 0 <= data["date"] - previous.get("date", 0) < 1800
             and data == dict(previous, date=data["date"])):
         return

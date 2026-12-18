@@ -114,7 +114,7 @@ private struct CompactUsage: View {
 
     private var dashboard: some View {
         Button {
-            openURL(URL(string: "http://127.0.0.1:7742")!)
+            if let url = Provider().read().localDashboard { openURL(url) }
         } label: {
             Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold))
                 .frame(width: 18, height: 18)

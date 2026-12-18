@@ -23,7 +23,7 @@ You need macOS 14 or later, Python 3.9 or later, the Tokonomi CLI and Apple’s 
 
 3. **Add the widget.** Right-click the desktop, choose **Edit Widgets**, search for **Tokonomi** and drag either size onto the desktop. To add it to Notification Centre, click the clock in the menu bar and choose **Edit Widgets** there.
 
-You can quit the standalone window after setup. Press Command-O in the window to open the local dashboard.
+You can quit the standalone window after setup. Press Command-O in the window to open the local dashboard. The arrow and Command-O use the Hub’s configured HTTP host and port. For HTTPS behind a reverse proxy, they use the Hub’s local listener at `127.0.0.1:7742`.
 
 To check the desktop widget, focus a window beside it, then click the wallpaper. If macOS dims widgets, the ring uses shades of one color and the amounts stay visible. You can also swipe back from a full-screen app to check the transition between Spaces.
 
@@ -35,11 +35,11 @@ Open `~/Applications/Tokonomi.app` and click **Tokonomi** at the top of the wind
 
 The default is a USD estimate for the last 30 days. The 7- and 30-day periods are rolling windows ending at refresh time. Today and This month start at midnight in the configured reporting time zone, or the Mac’s local time zone if none is set. A dash means the tool has no price. **Partial estimate** means some usage has no price. With more than three tools, the widget groups everything after the top two under **Other**.
 
-The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. Only the app can write display settings to the adjacent `preferences/` directory. The snapshot contains tool names, IDs, totals, a timestamp, display settings, collection warnings and pricing status. It contains no transcripts or Hub credentials.
+The helper runs `tokonomi local --no-scan`. It reads existing local usage, so set up [collection](https://tokonomi.sh/docs) if you have no data yet. The CLI can refresh its price cache. The sandboxed app and widget have read-only access to `~/.local/share/tokonomi-widget/usage.json` through a temporary file entitlement. Only the app can write display settings to the adjacent `preferences/` directory. The snapshot contains tool names, IDs, totals, a timestamp, display settings, the local dashboard address, collection warnings and pricing status. It contains no transcripts or Hub credentials.
 
 Both targets bundle the tool logos. The scheduled helper checks the database and write-ahead log for changes every five minutes. It skips unchanged snapshots and runs a report at least every 30 minutes while the Mac is awake so old events can expire.
 
-**Collector stopped** means the local collection job is loaded but has no running process. **Check collection** means the helper could not find a managed collector or the CLI reported unresolved repairs. A manually started collector can also trigger this warning. **Update overdue** means the last snapshot is more than an hour old. See Machines in the dashboard for individual scan errors.
+**Collector stopped** means the local collection job is loaded but has no running process. **Check collection** means the helper could not find a managed collector or the CLI reported unresolved repairs. A Hub installed with `--no-scan` or `hub.local_collection` set to false does not count as a collector. A running managed Agent still counts. A manually started collector can also trigger this warning. **Update overdue** means the last snapshot is more than an hour old. See Machines in the dashboard for individual scan errors.
 
 ## Troubleshooting
 
