@@ -31,6 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokonomi-agent = { path = "../agent", version = "0.1.0" }
+tokonomi-client = { path = "../client", version = "0.1.0" }
 tokonomi-core = { path = "../core", version = "0.1.0" }
 tokonomi-store = { path = "../store", version = "0.1.0" }
 tokonomi-hub = { path = "../hub", version = "0.1.0", optional = true }

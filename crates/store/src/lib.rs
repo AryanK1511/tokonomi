@@ -15,6 +15,7 @@ mod inventory;
 mod machines;
 mod schema;
 mod sessions;
+mod titles;
 mod traces;
 
 pub use connection::{TokonomiStore, peek_local_machine_id};
@@ -26,3 +27,5 @@ pub use inventory::{KnownTools, peek_known_tools};
 pub use machines::LocalMachineRecord;
 pub use tokonomi_core::model::SubagentFilter;
 pub use traces::{LocalTraceChunkRecord, NewLocalTraceChunk, PurgeReport, ResyncReport};
+
+pub use titles::{PendingTitle, TitleResult};

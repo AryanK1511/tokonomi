@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/Loading";
 import { useState, type FormEvent } from "react";
 import {
   useIntegrationQuery,
@@ -61,9 +62,7 @@ export function SourceEditor(props: Props) {
             <Button onClick={() => void settings.refetch()}>Retry</Button>
           </div>
         ) : (
-          <p role="status" className="text-sm">
-            Loading settings…
-          </p>
+          <LoadingRows label="Loading settings" kind="settings" count={3} />
         )
       ) : (
         <SourceForm {...props} initial={settings.data} />
@@ -331,7 +330,7 @@ function SourceForm({
         <Button type="button" onClick={close}>
           Cancel
         </Button>
-        <Button variant="default" type="submit" disabled={reading || mutation.isPending}>
+        <Button variant="default" type="submit" disabled={reading} busy={mutation.isPending}>
           {id ? "Save source" : "Create tool"}
         </Button>
       </div>

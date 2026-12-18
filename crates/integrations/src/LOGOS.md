@@ -1,6 +1,6 @@
 # Integration icons
 
-Bundled PNGs from [Lobe Icons](https://github.com/lobehub/lobe-icons), package @lobehub/icons-static-png 2.13.0. Trademarks belong to their respective owners.
+Warp uses the [official Warp website icon](https://www.warp.dev/favicon-128x128.png). Other bundled PNGs come from [Lobe Icons](https://github.com/lobehub/lobe-icons), package @lobehub/icons-static-png 2.13.0. Trademarks belong to their respective owners.
 
 MIT License
 

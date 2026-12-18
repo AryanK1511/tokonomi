@@ -19,6 +19,11 @@ test("the production site serves the homepage, guides and search", async (t) => 
   const preview = "/tokonomi-moonlake.jpg";
   const images = new Set(["/fuji.webp", "/shrine.webp", preview]);
   const site = "https://tokonomi.sh";
+  const setup = await fetch(base + "/agents.md");
+  assert.equal(setup.status, 200);
+  const guide = await setup.text();
+  assert.ok(guide.startsWith("# Set up Tokonomi"));
+  assert.ok(guide.includes("tokonomi hub serve --no-scan"));
   const robots = await fetch(base + "/robots.txt");
   assert.equal(robots.status, 200);
   assert.ok((await robots.text()).includes(`Sitemap: ${site}/sitemap.xml`));
@@ -69,6 +74,11 @@ test("the production site serves the homepage, guides and search", async (t) => 
       const command = html.match(
         /<code>([^<]+)<\/code>\s*<button aria-label="Copy install command"/,
       )?.[1];
+      assert.ok(content.includes('href="/agents.md"'));
+      assert.ok(content.includes("Copy prompt"));
+      assert.ok(guide.includes(command));
+      assert.ok(guide.includes(`curl -fsSL ${base}/install.sh | sh`));
+      assert.ok(guide.includes(`irm ${base}/install.ps1 | iex`));
       assert.ok(command, `${path} shows the macOS command`);
       assert.equal(command, "brew install aryank1511/tap/tokonomi");
       assert.ok(html.includes("Apple Silicon or Intel · Requires Homebrew"));
