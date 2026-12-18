@@ -58,6 +58,27 @@ class Installation(unittest.TestCase):
 
 
 class Usage(unittest.TestCase):
+    def test_catalog_uses_hub_paths_and_retains_names_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output") as helper:
+            root = Path(tmp).resolve()
+            binary = root / "MacOS/widget_catalog"
+            binary.parent.mkdir()
+            binary.touch()
+            config = root / "custom/config.json"
+            config.parent.mkdir()
+            config.write_text('{"db_path":"unused"}')
+            args = ["tokonomi", "hub", "serve", "--config", str(config), "--db", "hub.sqlite"]
+            with patch.object(refresh, "__file__", str(root / "Resources/refresh.py")):
+                helper.return_value = '{"codex":"OpenAI Codex","idle":"Idle Tool"}'
+                catalog = refresh.tool_catalog({}, args, {})
+                self.assertEqual(helper.call_args.args[0], [binary, config.parent, "hub.sqlite"])
+                self.assertEqual(catalog["idle"], "Idle Tool")
+                previous = {"catalog": catalog}
+                helper.return_value = '{"idle":{"credentials":"private"}}'
+                self.assertEqual(refresh.tool_catalog({}, args, previous), catalog)
+                helper.side_effect = subprocess.TimeoutExpired("catalog", 10)
+                self.assertEqual(refresh.tool_catalog({}, args, previous), catalog)
+
     def test_snapshot_is_private_and_excludes_non_aggregate_data(self):
         report = {"breakdowns": [{"key": "codex", "cost_nanodollars": 10, "total_tokens": 25,
                                   "session_id": "private"}], "unpriced_events": 0,

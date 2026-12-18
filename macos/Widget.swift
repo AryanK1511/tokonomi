@@ -28,14 +28,16 @@ struct Usage: Codable {
     var dashboardURL: String?
     var periods: [String: PeriodUsage]?
 
-    // Offer tools from every cached period, even when Today is empty.
+    var catalog: [String: String]?
+
+    // Keep recent IDs for older snapshots and tools no longer registered.
     var toolNames: [String: String] {
         var names = [String: String]()
         for group in (periods ?? [:]).values {
             for tool in group.tools { names[tool.id] = tool.name }
         }
         for tool in tools { names[tool.id] = tool.name }
-        return names
+        return names.merging(catalog ?? [:]) { _, canonical in canonical }
     }
 
     func selected(period override: String?, tokens: Bool?, toolIDs: Set<String> = []) -> Usage {

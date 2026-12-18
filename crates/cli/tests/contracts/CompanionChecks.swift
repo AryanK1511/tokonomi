@@ -30,6 +30,11 @@ struct CompanionChecks {
         ]
         usage.periods = ["month": PeriodUsage(tools: mixed, partial: true)]
         precondition(usage.toolNames.count == 4)
+        usage.catalog = ["a": "Canonical A", "idle": "Idle Tool"]
+        precondition(usage.toolNames["a"] == "Canonical A")
+        precondition(usage.toolNames["idle"] == "Idle Tool" && usage.toolNames.count == 5)
+        precondition(usage.selected(period: "month", tokens: false, toolIDs: ["idle"]).tools.isEmpty)
+        precondition(usage.selected(period: "month", tokens: false, toolIDs: ["idle", "a"]).tools.count == 1)
         let subset = usage.selected(period: "month", tokens: false, toolIDs: ["a", "b"])
         precondition(subset.tools.map(\.id) == ["a", "b"] && !subset.partial)
         precondition(subset.tools.reduce(0) { $0 + $1.cost } == 4)

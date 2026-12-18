@@ -2,7 +2,7 @@
 set -eu
 dest="$HOME/Applications/Tokonomi.app"
 version=1.0
-build=15
+build=16
 case "${1:-}" in
   --install)
     command -v tokonomi >/dev/null || { echo "Install the Tokonomi CLI first. See macos/README.md." >&2; exit 1; }
@@ -43,6 +43,8 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]]; then
 fi
 command -v xcodegen >/dev/null || { echo "Install XcodeGen with brew install xcodegen." >&2; exit 1; }
 xcrun --find appintentsmetadataprocessor >/dev/null || { echo "Select full Xcode. See macos/README.md." >&2; exit 1; }
+target_dir="${CARGO_TARGET_DIR:-$PWD/../target}"
+cargo build --locked --release -p tokonomi-integrations --example widget_catalog --target-dir "$target_dir"
 mkdir "$stage/macos"
 cp *.swift *.entitlements *-Info.plist project.yml icon.sh refresh.py "$stage/macos/"
 ln -s "$PWD/../website" "$stage/website"
@@ -61,6 +63,13 @@ product="$stage/Derived/Build/Products/Release/Tokonomi.app"
 "$lsregister" -u "$product"
 ditto "$product" "$app"
 cp schedule.py "$app/Contents/Resources/"
+catalog="$app/Contents/MacOS/widget_catalog"
+cp "$target_dir/release/examples/widget_catalog" "$catalog"
+if [[ "${IDENTITY:-}" == "Developer ID Application: "* ]]; then
+  codesign -f --options runtime --timestamp -s "$IDENTITY" "$catalog"
+else
+  codesign -f -s "${IDENTITY:--}" "$catalog"
+fi
 if [[ ! -s "$ext/Contents/Resources/Metadata.appintents/extract.actionsdata" ]]; then
   echo "Missing Edit Widget metadata." >&2
   exit 1

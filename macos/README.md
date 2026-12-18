@@ -4,12 +4,12 @@ See local usage on your desktop or in Notification Centre. The small widget list
 
 ## Install or update
 
-You need macOS 14 or later, Python 3.9 or later, the Tokonomi CLI and XcodeGen and full Xcode with the macOS 26 SDK or newer. Xcode packages the metadata for Edit Widget. Local builds need no developer account.
+You need macOS 14 or later, Python 3.9 or later, the Tokonomi CLI, Rust 1.89 or later with Cargo, XcodeGen and full Xcode with the macOS 26 SDK or newer. Xcode packages the metadata for Edit Widget. Local builds need no developer account.
 
 1. **Set up the prerequisites.** Skip the commands for tools you already have. Install Xcode from the Mac App Store and open it once to finish setup.
 
    ```sh
-   brew install xcodegen
+   brew install xcodegen rust
    brew install aryank1511/tap/tokonomi
    ```
 
@@ -31,7 +31,7 @@ To check the desktop widget, focus a window beside it, then click the wallpaper.
 
 Right-click a small or medium widget and choose **Edit Widget**. Choose **Today**, **Last 7 days**, **Last 30 days** or **This month**. Pick **API estimate** for USD or **Tokens** for token counts. Each choice applies only to that widget.
 
-Under **Tools**, select one or more rows such as Claude Code and Codex. Clear the list to show all tools. The picker lists tools with usage in any of the four periods. The total, ring and pricing label use only the selected tools. If none have usage in the chosen period, the widget shows no usage.
+Under **Tools**, select one or more rows such as Claude Code and Codex. Clear the list to show all tools. The picker includes the local Hub’s built-in and custom integrations, tools advertised by active machines and historical tools, even with no recent usage. The bundled Rust helper reads the registry and local store without signing in to the Hub. Only tool IDs and names enter the catalog. Changes appear on the next report refresh. The total, ring and pricing label use only the selected tools. If none have usage in the chosen period, the widget shows no usage.
 
 For example, set one widget to **Today** and **Tokens**. Leave a second widget on **Use App Setting** for both options to see the last 30 days in USD by default. To change the defaults, open `~/Applications/Tokonomi.app` and click **Tokonomi** at the top of the window. You can reset either option independently with **Use App Setting**. macOS decides when to redraw desktop widgets.
 
@@ -81,7 +81,7 @@ Move `~/Applications/Tokonomi.app` to the Trash. You can also remove the snapsho
 
 Run `bash macos/build.sh` without `--install` to build and register a fresh copy without scheduling a job. It refuses to overwrite an existing app. Both build paths use the dashboard’s gate logo and the `_NSExtensionMain` entry point for WidgetKit.
 
-For Xcode development, run `cd macos && xcodegen generate && open Tokonomi.xcodeproj` with XcodeGen installed. Build the Tokonomi scheme for My Mac. Check both sizes under Timeline in [WidgetKit Simulator](https://developer.apple.com/documentation/widgetkit/debugging-widgets). The Info tab shows the active extension path. Regenerating the project discards local signing changes.
+The installer builds and signs the catalog helper. Run it once to populate the shared snapshot before testing a standalone Xcode build. For Xcode development, run `cd macos && xcodegen generate && open Tokonomi.xcodeproj` with XcodeGen installed. Build the Tokonomi scheme for My Mac. Check both sizes under Timeline in [WidgetKit Simulator](https://developer.apple.com/documentation/widgetkit/debugging-widgets). The Info tab shows the active extension path. Regenerating the project discards local signing changes.
 
 From the repository root, package the committed source for another Mac with the following command. Unzip it and follow **Install or update** above.
 

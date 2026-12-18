@@ -55,16 +55,24 @@ def needs_report(home, config, previous, now):
             or changed_since(home / ".config/tokonomi/config.json", last))
 
 
-def hub_settings(config):
+def hub_arguments():
     # The managed Hub can use a different config from the local CLI.
     plist = Path.home() / "Library/LaunchAgents/sh.tokonomi.hub.plist"
     try:
         args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
     except FileNotFoundError:
-        return config.get("hub") or {}, False
+        return []
     except (OSError, plistlib.InvalidFileException, ValueError):
-        return config.get("hub") or {}, False
+        return []
     if not isinstance(args, list) or args[1:3] != ["hub", "serve"]:
+        return []
+    return args
+
+
+def hub_settings(config, args=None):
+    if args is None:
+        args = hub_arguments()
+    if not args:
         return config.get("hub") or {}, False
     if "--config" in args:
         index = args.index("--config") + 1
@@ -73,6 +81,27 @@ def hub_settings(config):
         config = load(Path(args[index]))
     hub = config.get("hub") or {}
     return hub, "--no-scan" not in args and hub.get("local_collection", True)
+
+
+def tool_catalog(config, args, previous):
+    helper = Path(__file__).resolve().parent.parent / "MacOS" / "widget_catalog"
+    if not helper.is_file():
+        return previous.get("catalog", {})
+    directory = Path.home() / ".config/tokonomi"
+    try:
+        if "--config" in args:
+            path = Path(args[args.index("--config") + 1])
+            directory, config = path.parent, load(path)
+        db = config.get("db_path") or Path.home() / ".local/share/tokonomi/tokonomi.sqlite"
+        if "--db" in args:
+            db = args[args.index("--db") + 1]
+        catalog = json.loads(subprocess.check_output([helper, directory, db], timeout=10))
+        if isinstance(catalog, dict) and all(isinstance(name, str) for name in catalog.values()):
+            return catalog
+    except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+        pass
+    # A busy store must not erase the picker or prevent fresh usage reports.
+    return previous.get("catalog", {})
 
 
 def dashboard_url(hub):
@@ -127,7 +156,8 @@ def refresh(cli, scheduled=False):
     if not isinstance(previous.get("date"), (float, int)):
         previous = {}
     now = datetime.now(timezone.utc)
-    hub, collects = hub_settings(config)
+    service = hub_arguments()
+    hub, collects = hub_settings(config, service)
     warning = collector_warning(collects)
     dashboard = dashboard_url(hub)
     options = load(folder / "preferences/display.json")
@@ -157,6 +187,7 @@ def refresh(cli, scheduled=False):
     data["periods"] = {key: {field: summary[field] for field in ("tools", "partial", "warning")}
                        for key, summary in summaries.items()}
     data["dashboardURL"] = dashboard
+    data["catalog"] = tool_catalog(config, service, previous)
     if (scheduled and 0 <= data["date"] - previous.get("date", 0) < 1800
             and data == dict(previous, date=data["date"])):
         return
