@@ -989,3 +989,132 @@ fn hub_query_token_cli_creates_lists_and_revokes_tokens() -> TestResult {
     assert!(!unknown.status.success());
     Ok(())
 }
+
+// Covers: R-QRY-6
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn calendar_bounds_resolve_in_hub_configured_reporting_time_zone() -> TestResult {
+    let dir = TempDir::new()?;
+    let cli_home = TempDir::new()?;
+    let config_path = dir.path().join("config.json");
+    let db_path = dir.path().join("tokonomi.sqlite");
+    std::fs::write(
+        &config_path,
+        json!({
+            "db_path": db_path.display().to_string(),
+            "reporting_time_zone": "America/New_York"
+        })
+        .to_string(),
+    )?;
+
+    // 2026-12-01 in America/New_York (EST, UTC-5) is [2026-12-01T05:00:00Z, 2026-12-02T05:00:00Z).
+    let expected_since: Timestamp = "2026-12-01T05:00:00Z".parse()?;
+    let expected_until: Timestamp = "2026-12-02T05:00:00Z".parse()?;
+    let prev_evening_ny: Timestamp = "2026-12-01T02:00:00Z".parse()?;
+    let target_evening_ny: Timestamp = "2026-12-02T02:00:00Z".parse()?;
+
+    let state = HubState::open(
+        &db_path,
+        Arc::new(FixedClock(expected_until.as_microsecond())),
+        Arc::new(Mutex::new(Vec::<u8>::new())),
+    )?
+    .with_config(&config_path)?;
+    let local_id = state.local_machine_id().to_owned();
+    state.store().ingest_events(
+        &local_id,
+        &[
+            make_event(EventSpec {
+                event_id: "ev-prev-ny-evening",
+                tool: Tool::Codex,
+                model: "gpt-5.2-codex",
+                provider: Some("openai"),
+                session_id: "sess-prev",
+                parent_session_id: None,
+                project: Some("github.com/org/tz"),
+                ts_us: prev_evening_ny.as_microsecond(),
+                input_tokens: 1_000,
+                output_tokens: 100,
+                actual_spend_nanodollars: None,
+            })?,
+            make_event(EventSpec {
+                event_id: "ev-dec1-ny-evening",
+                tool: Tool::Codex,
+                model: "gpt-5.2-codex",
+                provider: Some("openai"),
+                session_id: "sess-dec1",
+                parent_session_id: None,
+                project: Some("github.com/org/tz"),
+                ts_us: target_evening_ny.as_microsecond(),
+                input_tokens: 2_500,
+                output_tokens: 250,
+                actual_spend_nanodollars: None,
+            })?,
+        ],
+    )?;
+    let token = state.create_query_token(Some("tz-reader"), false)?.token;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let serve_app = router(state.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, serve_app)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+    });
+
+    // Without --time-zone: resolves 2026-12-01 in Hub's configured America/New_York.
+    let without_tz = run_bin_json(
+        cli_home.path(),
+        &[
+            "query",
+            "overview",
+            "--hub",
+            &base_url,
+            "--token",
+            &token,
+            "--since",
+            "2026-12-01",
+            "--until",
+            "2026-12-01",
+            "--json",
+        ],
+    )?;
+    assert_eq!(without_tz["time_zone"], json!("America/New_York"));
+    assert_eq!(
+        without_tz["since_us"],
+        json!(expected_since.as_microsecond())
+    );
+    assert_eq!(
+        without_tz["until_us"],
+        json!(expected_until.as_microsecond())
+    );
+    assert_eq!(without_tz["session_count"], json!(1));
+    assert_eq!(without_tz["total_tokens"]["input_tokens"], json!(2_500));
+
+    // With a conflicting --time-zone: Hub's configured reporting_time_zone takes precedence.
+    let with_other_tz = run_bin_json(
+        cli_home.path(),
+        &[
+            "query",
+            "overview",
+            "--hub",
+            &base_url,
+            "--token",
+            &token,
+            "--time-zone",
+            "Asia/Tokyo",
+            "--since",
+            "2026-12-01",
+            "--until",
+            "2026-12-01",
+            "--json",
+        ],
+    )?;
+    assert_eq!(with_other_tz, without_tz);
+
+    let _ = tx.send(());
+    server.abort();
+    Ok(())
+}

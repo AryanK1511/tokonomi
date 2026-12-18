@@ -220,14 +220,22 @@ async fn query_tokens_enforce_read_only_route_matrix_and_revocation() -> TestRes
         }
     }
 
-    // Auth status never treats a query token as a Browser Session.
-    let (status, body) = send_bearer(&app, "GET", "/api/v1/auth/status", &analytics.token).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "status": "setup_required" }));
+    // Anonymous auth/status stays 200 (R-ACCESS-1), while query tokens get 403 on all auth routes and non-GET methods (R-QRY-2).
+    let anon = app
+        .clone()
+        .oneshot(Request::get("/api/v1/auth/status").body(Body::empty())?)
+        .await?;
+    assert_eq!(anon.status(), StatusCode::OK);
+    let anon_body: Value = serde_json::from_slice(&to_bytes(anon.into_body(), 65536).await?)?;
+    assert_eq!(anon_body, json!({ "status": "setup_required" }));
 
-    // Admin, config, local-integration settings, auth, SSE, and write routes return 403 for both scopes.
+    // Admin, config, local-integration settings, auth, SSE, non-GET (including HEAD), and write routes return 403 for both scopes.
     let delete_machine = format!("/api/v1/machines/{local_id}");
     for (method, path) in [
+        ("HEAD", "/api/v1/overview"),
+        ("GET", "/api/v1/auth/status"),
+        ("POST", "/api/v1/auth/login"),
+        ("POST", "/api/v1/auth/setup"),
         ("GET", "/api/v1/config"),
         ("PUT", "/api/v1/config"),
         ("GET", "/api/v1/integrations/codex"),

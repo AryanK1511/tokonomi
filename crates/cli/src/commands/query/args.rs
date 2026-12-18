@@ -33,6 +33,64 @@ pub(super) struct QueryOptions {
 }
 
 #[derive(Clone, Debug)]
+pub(super) enum BoundInput {
+    TimestampUs(i64),
+    CalendarDate(Date),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ActivityFilterSpec {
+    pub filter: ActivityFilter,
+    pub since: Option<BoundInput>,
+    pub until: Option<BoundInput>,
+}
+
+impl ActivityFilterSpec {
+    pub(super) fn has_calendar_bounds(&self) -> bool {
+        matches!(self.since, Some(BoundInput::CalendarDate(_)))
+            || matches!(self.until, Some(BoundInput::CalendarDate(_)))
+    }
+
+    pub(super) fn resolve_with_zone(mut self, zone: &TimeZone) -> Result<ActivityFilter, CliError> {
+        let since_us = self
+            .since
+            .map(|bound| resolve_bound(bound, zone, false))
+            .transpose()?;
+        let until_us = self
+            .until
+            .map(|bound| resolve_bound(bound, zone, true))
+            .transpose()?;
+        if let (Some(start), Some(end)) = (since_us, until_us)
+            && end <= start
+        {
+            return Err(CliError::Args("--until must be after --since".to_owned()));
+        }
+        self.filter.since_us = since_us;
+        self.filter.until_us = until_us;
+        Ok(self.filter)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SessionsFilterSpec {
+    pub activity: ActivityFilterSpec,
+    pub query: Option<String>,
+    pub measure: Option<String>,
+    pub bucket_start_us: Option<i64>,
+}
+
+impl SessionsFilterSpec {
+    pub(super) fn resolve_with_zone(self, zone: &TimeZone) -> Result<SessionsFilter, CliError> {
+        Ok(SessionsFilter {
+            activity: self.activity.resolve_with_zone(zone)?,
+            query: self.query,
+            measure: self.measure,
+            bucket_start_us: self.bucket_start_us,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum QueryCommand {
     AuthSet {
         hub_url: String,
@@ -40,21 +98,21 @@ pub(super) enum QueryCommand {
     AuthStatus,
     AuthClear,
     Overview {
-        filter: ActivityFilter,
+        filter: ActivityFilterSpec,
     },
     Usage {
         group_by: AttributionDim,
-        filter: ActivityFilter,
+        filter: ActivityFilterSpec,
     },
     Projects {
-        filter: ActivityFilter,
+        filter: ActivityFilterSpec,
         search: Option<String>,
     },
     Billing {
-        filter: ActivityFilter,
+        filter: ActivityFilterSpec,
     },
     Sessions {
-        filter: SessionsFilter,
+        filter: SessionsFilterSpec,
     },
     SessionDetail {
         machine_id: String,
@@ -62,12 +120,12 @@ pub(super) enum QueryCommand {
         tool: Option<String>,
     },
     Machines {
-        filter: ActivityFilter,
+        filter: ActivityFilterSpec,
     },
     Progress,
     Integrations,
     TraceSearch {
-        filter: SessionsFilter,
+        filter: SessionsFilterSpec,
     },
     TraceSession {
         machine_id: String,
@@ -92,78 +150,91 @@ struct RawActivityFlags {
 }
 
 impl RawActivityFlags {
-    fn resolve(self) -> Result<ActivityFilter, CliError> {
-        let zone = match self.time_zone.as_deref() {
-            Some(name) => TimeZone::get(name)
-                .map_err(|_| CliError::Args(format!("invalid time zone `{name}`")))?,
-            None => TimeZone::UTC,
-        };
-        let since_us = self
-            .since
-            .as_deref()
-            .map(|raw| parse_bound(raw, &zone, false))
-            .transpose()?;
-        let until_us = self
-            .until
-            .as_deref()
-            .map(|raw| parse_bound(raw, &zone, true))
-            .transpose()?;
-        if self.range.is_some() && (since_us.is_some() || until_us.is_some()) {
+    fn resolve(self) -> Result<ActivityFilterSpec, CliError> {
+        if let Some(name) = self.time_zone.as_deref() {
+            TimeZone::get(name)
+                .map_err(|_| CliError::Args(format!("invalid time zone `{name}`")))?;
+        }
+        let since = self.since.as_deref().map(parse_bound_input).transpose()?;
+        let until = self.until.as_deref().map(parse_bound_input).transpose()?;
+        if self.range.is_some() && (since.is_some() || until.is_some()) {
             return Err(CliError::Args(
                 "--range cannot be combined with --since or --until".to_owned(),
             ));
         }
-        if since_us.is_some() != until_us.is_some() {
+        if since.is_some() != until.is_some() {
             return Err(CliError::Args(
                 "--since and --until must be provided together".to_owned(),
             ));
         }
-        if let (Some(start), Some(end)) = (since_us, until_us)
+        if let (Some(BoundInput::TimestampUs(start)), Some(BoundInput::TimestampUs(end))) =
+            (&since, &until)
             && end <= start
         {
             return Err(CliError::Args("--until must be after --since".to_owned()));
         }
-        Ok(ActivityFilter {
-            range: self.range,
-            since_us,
-            until_us,
-            interval: self.interval,
-            time_zone: self.time_zone,
-            tools: self.tools,
-            machine_ids: self.machine_ids,
-            projects: self.projects,
-            models: self.models,
-            providers: self.providers,
-            subagents: self.subagents,
+        if let (Some(BoundInput::CalendarDate(start)), Some(BoundInput::CalendarDate(end))) =
+            (&since, &until)
+            && end < start
+        {
+            return Err(CliError::Args("--until must be after --since".to_owned()));
+        }
+        Ok(ActivityFilterSpec {
+            filter: ActivityFilter {
+                range: self.range,
+                since_us: None,
+                until_us: None,
+                interval: self.interval,
+                time_zone: self.time_zone,
+                tools: self.tools,
+                machine_ids: self.machine_ids,
+                projects: self.projects,
+                models: self.models,
+                providers: self.providers,
+                subagents: self.subagents,
+            },
+            since,
+            until,
         })
     }
 }
 
-fn parse_bound(raw: &str, zone: &TimeZone, is_until: bool) -> Result<i64, CliError> {
+fn parse_bound_input(raw: &str) -> Result<BoundInput, CliError> {
     let trimmed = raw.trim();
     if let Ok(us) = trimmed.parse::<i64>() {
         Timestamp::from_microsecond(us)
             .map_err(|_| CliError::Args(format!("invalid timestamp `{raw}`")))?;
-        return Ok(us);
+        return Ok(BoundInput::TimestampUs(us));
     }
     if let Ok(ts) = trimmed.parse::<Timestamp>() {
-        return Ok(ts.as_microsecond());
+        return Ok(BoundInput::TimestampUs(ts.as_microsecond()));
     }
     if let Ok(date) = Date::strptime("%Y-%m-%d", trimmed) {
-        let target = if is_until {
-            date.tomorrow()
-                .map_err(|_| CliError::Args(format!("date out of range `{raw}`")))?
-        } else {
-            date
-        };
-        let ts = zone
-            .to_timestamp(target.to_datetime(Time::MIN))
-            .map_err(|_| CliError::Args(format!("date cannot be resolved in time zone `{raw}`")))?;
-        return Ok(ts.as_microsecond());
+        return Ok(BoundInput::CalendarDate(date));
     }
     Err(CliError::Args(format!(
         "invalid timestamp or date `{raw}` (expected RFC3339, YYYY-MM-DD, or Unix microseconds)"
     )))
+}
+
+fn resolve_bound(bound: BoundInput, zone: &TimeZone, is_until: bool) -> Result<i64, CliError> {
+    match bound {
+        BoundInput::TimestampUs(us) => Ok(us),
+        BoundInput::CalendarDate(date) => {
+            let target = if is_until {
+                date.tomorrow()
+                    .map_err(|_| CliError::Args(format!("date out of range `{date}`")))?
+            } else {
+                date
+            };
+            let ts = zone
+                .to_timestamp(target.to_datetime(Time::MIN))
+                .map_err(|_| {
+                    CliError::Args(format!("date cannot be resolved in time zone `{date}`"))
+                })?;
+            Ok(ts.as_microsecond())
+        }
+    }
 }
 
 fn split_flag(arg: &str) -> (&str, Option<String>) {
@@ -454,7 +525,7 @@ fn parse_activity_only(
     conn: &mut ConnectionOptions,
     json: &mut bool,
     pagination: &mut Pagination,
-) -> Result<ActivityFilter, CliError> {
+) -> Result<ActivityFilterSpec, CliError> {
     let mut activity = RawActivityFlags::default();
     let mut i = 0;
     while i < args.len() {
@@ -592,7 +663,7 @@ fn parse_sessions(
         i += 1;
     }
     Ok(QueryCommand::Sessions {
-        filter: SessionsFilter {
+        filter: SessionsFilterSpec {
             activity: activity.resolve()?,
             query,
             measure,
@@ -710,7 +781,7 @@ fn parse_traces(
             ));
         }
         return Ok(QueryCommand::TraceSearch {
-            filter: SessionsFilter {
+            filter: SessionsFilterSpec {
                 activity: activity.resolve()?,
                 query: Some(q),
                 measure,

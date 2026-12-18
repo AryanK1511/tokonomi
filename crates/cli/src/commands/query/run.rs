@@ -1,14 +1,18 @@
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
+use jiff::tz::TimeZone;
 use serde_json::json;
 use tokonomi_client::{
-    AttributionDim, CurlQueryTransport, HubQueryClient, QueryClientError, QueryTransport,
-    clear_query_credentials, default_query_credentials_path, load_query_credentials,
-    normalize_hub_url, same_hub_origin, save_query_credentials,
+    ActivityFilter, AttributionDim, CurlQueryTransport, HubQueryClient, QueryClientError,
+    QueryTransport, clear_query_credentials, default_query_credentials_path,
+    load_query_credentials, normalize_hub_url, same_hub_origin, save_query_credentials,
 };
 
-use super::args::{ConnectionOptions, QueryCommand, QueryOptions, parse_query_args};
+use super::args::{
+    ActivityFilterSpec, ConnectionOptions, QueryCommand, QueryOptions, SessionsFilterSpec,
+    parse_query_args,
+};
 use super::output::{
     render_attribution, render_billing, render_integrations, render_machines, render_overview,
     render_progress, render_session_detail, render_sessions, render_trace_session,
@@ -104,6 +108,42 @@ pub fn run_query_with_transport<T: QueryTransport>(
     }
 }
 
+fn resolve_activity_filter<T: QueryTransport>(
+    client: &HubQueryClient<T>,
+    spec: ActivityFilterSpec,
+) -> Result<ActivityFilter, CliError> {
+    let zone = if spec.has_calendar_bounds() {
+        let probe = client.overview(&ActivityFilter {
+            range: Some("24h".to_owned()),
+            time_zone: spec.filter.time_zone.clone(),
+            ..Default::default()
+        })?;
+        TimeZone::get(&probe.time_zone)
+            .map_err(|_| CliError::Args(format!("invalid Hub time zone `{}`", probe.time_zone)))?
+    } else {
+        TimeZone::UTC
+    };
+    spec.resolve_with_zone(&zone)
+}
+
+fn resolve_sessions_filter<T: QueryTransport>(
+    client: &HubQueryClient<T>,
+    spec: SessionsFilterSpec,
+) -> Result<tokonomi_client::SessionsFilter, CliError> {
+    let zone = if spec.activity.has_calendar_bounds() {
+        let probe = client.overview(&ActivityFilter {
+            range: Some("24h".to_owned()),
+            time_zone: spec.activity.filter.time_zone.clone(),
+            ..Default::default()
+        })?;
+        TimeZone::get(&probe.time_zone)
+            .map_err(|_| CliError::Args(format!("invalid Hub time zone `{}`", probe.time_zone)))?
+    } else {
+        TimeZone::UTC
+    };
+    spec.resolve_with_zone(&zone)
+}
+
 fn execute_query<T: QueryTransport>(
     options: QueryOptions,
     creds_path: &Path,
@@ -119,14 +159,17 @@ fn execute_query<T: QueryTransport>(
 
     match options.command {
         QueryCommand::Overview { filter } => {
+            let filter = resolve_activity_filter(&client, filter)?;
             let report = client.overview(&filter)?;
             render_overview(&report, options.json)
         }
         QueryCommand::Usage { group_by, filter } => {
+            let filter = resolve_activity_filter(&client, filter)?;
             let report = client.attribution(group_by, &filter)?;
             render_attribution(report, &options.pagination, options.json)
         }
         QueryCommand::Projects { filter, search } => {
+            let filter = resolve_activity_filter(&client, filter)?;
             let mut report = client.attribution(AttributionDim::Project, &filter)?;
             if let Some(needle) = search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let needle = needle.to_lowercase();
@@ -138,10 +181,12 @@ fn execute_query<T: QueryTransport>(
             render_attribution(report, &options.pagination, options.json)
         }
         QueryCommand::Billing { filter } => {
+            let filter = resolve_activity_filter(&client, filter)?;
             let report = client.billing(&filter)?;
             render_billing(&report, options.json)
         }
         QueryCommand::Sessions { filter } => {
+            let filter = resolve_sessions_filter(&client, filter)?;
             let report = client.sessions(&filter)?;
             render_sessions(report, &options.pagination, options.json)
         }
@@ -154,6 +199,7 @@ fn execute_query<T: QueryTransport>(
             render_session_detail(report, &options.pagination, options.json)
         }
         QueryCommand::Machines { filter } => {
+            let filter = resolve_activity_filter(&client, filter)?;
             let report = client.machines(&filter)?;
             render_machines(report, &options.pagination, options.json)
         }
@@ -166,6 +212,7 @@ fn execute_query<T: QueryTransport>(
             render_integrations(report, &options.pagination, options.json)
         }
         QueryCommand::TraceSearch { filter } => {
+            let filter = resolve_sessions_filter(&client, filter)?;
             let report = client.search_traces(&filter)?;
             render_sessions(report, &options.pagination, options.json)
         }

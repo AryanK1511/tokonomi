@@ -102,41 +102,46 @@ pub(crate) async fn guard(
     let auth_route = path.starts_with("/api/v1/auth/");
     let mut renewal = None;
     let mut query_token = false;
-    if !public {
-        let now = state.clock.now_us();
-        if let Some(value) = token(req.headers())
-            && let Some((id, renew)) =
-                state
-                    .store
-                    .touch_browser(&digest(value), now, now + 42 * HOUR, now + LIFETIME)?
-        {
-            if renew {
-                renewal = Some(cookie(&state, value)?);
+    match state.authenticate_query_token(req.headers())? {
+        QueryTokenAuth::Active(scope) => {
+            if *req.method() != Method::GET {
+                return Ok(forbidden_json("query tokens have read-only access"));
             }
-            req.extensions_mut().insert(Current(id));
-            req.extensions_mut().insert(CallerAccess { traces: true });
-        } else if !status {
-            match state.authenticate_query_token(req.headers())? {
-                QueryTokenAuth::Active(scope) => {
-                    if !matches!(*req.method(), Method::GET | Method::HEAD) {
-                        return Ok(forbidden_json("query tokens have read-only access"));
+            let Some(required) = query_route_scope(path) else {
+                return Ok(forbidden_json(
+                    "query tokens cannot access administrative or account routes",
+                ));
+            };
+            if required.allows_traces() && !scope.allows_traces() {
+                return Ok(forbidden_json(
+                    "trace access requires a query token with traces scope",
+                ));
+            }
+            query_token = true;
+            req.extensions_mut().insert(CallerAccess {
+                traces: scope.allows_traces(),
+            });
+        }
+        QueryTokenAuth::Invalid => {
+            return Ok(StatusCode::UNAUTHORIZED.into_response());
+        }
+        QueryTokenAuth::NotPresent => {
+            if !public {
+                let now = state.clock.now_us();
+                if let Some(value) = token(req.headers())
+                    && let Some((id, renew)) = state.store.touch_browser(
+                        &digest(value),
+                        now,
+                        now + 42 * HOUR,
+                        now + LIFETIME,
+                    )?
+                {
+                    if renew {
+                        renewal = Some(cookie(&state, value)?);
                     }
-                    let Some(required) = query_route_scope(path) else {
-                        return Ok(forbidden_json(
-                            "query tokens cannot access administrative or account routes",
-                        ));
-                    };
-                    if required.allows_traces() && !scope.allows_traces() {
-                        return Ok(forbidden_json(
-                            "trace access requires a query token with traces scope",
-                        ));
-                    }
-                    query_token = true;
-                    req.extensions_mut().insert(CallerAccess {
-                        traces: scope.allows_traces(),
-                    });
-                }
-                QueryTokenAuth::NotPresent | QueryTokenAuth::Invalid => {
+                    req.extensions_mut().insert(Current(id));
+                    req.extensions_mut().insert(CallerAccess { traces: true });
+                } else if !status {
                     return Ok(StatusCode::UNAUTHORIZED.into_response());
                 }
             }
