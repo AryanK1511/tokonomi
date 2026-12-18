@@ -1177,7 +1177,9 @@ class HubFixture {
       if (tools.length && !tools.includes("antigravity")) row.agy = 0;
     }
     const totalCost = rawRows.reduce((s, r) => s + USD(r.claude + r.codex + r.agy), 0);
+    const days = new Map(makeBurnSeries().map((point) => [point.bucket, point]));
     const rows: AttributionRow[] = rawRows.map((r) => {
+      const day = groupBy === "day" ? days.get(r.key) : undefined;
       const cost = USD(r.claude + r.codex + r.agy);
       const totalTok = Math.round((r.claude + r.codex + r.agy) * 310_000);
       const tokens: TokenCounts = {
@@ -1190,6 +1192,8 @@ class HubFixture {
       };
       return {
         key: r.key,
+        start_us: day?.start_us,
+        end_us: day?.end_us,
         label: r.label,
         tool: r.tool,
         is_subagent: r.is_subagent,

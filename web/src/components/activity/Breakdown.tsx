@@ -15,6 +15,9 @@ import { useActivity } from "@/lib/activity";
 import { formatApiValue, formatInteger, formatPercentFromBps, groupLabel } from "@/lib/format";
 import { ProjectSessions, ProjectSessionsLoading } from "./ProjectSessions";
 import { projectRows, type Section, type ProjectView } from "./projectRows";
+import { useOverviewQuery } from "@/api/hub/overview";
+import { UsageChart, useChartZoom } from "./UsageChart";
+import "./overview.css";
 import "./activity-tables.css";
 
 export const groupNames = {
@@ -67,7 +70,11 @@ function Matches({ filters, measure, project }: {
 }
 
 export function Breakdown({ group, projects }: { group: AttributionGroupBy; projects?: ProjectView }) {
-  const { filters } = useActivity();
+  const { filters, params } = useActivity();
+  const { previous, zoom } = useChartZoom();
+  const undo = group === "day" && previous && params.has("since_us") && (
+    <Button size="sm" onClick={() => zoom()}>Undo zoom</Button>
+  );
   const query = useAttributionQuery(group, filters);
   const [open, setOpen] = useState<string>();
 
@@ -77,12 +84,12 @@ export function Breakdown({ group, projects }: { group: AttributionGroupBy; proj
   if (query.isError)
     return (
       <p role="alert" className="activity-state">
-        Couldn’t load {groupNames[group].toLowerCase()} activity for these filters. <Button onClick={() => query.refetch()}>Retry</Button>
+        Couldn’t load {groupNames[group].toLowerCase()} activity for these filters. {undo} <Button onClick={() => query.refetch()}>Retry</Button>
       </p>
     );
   if (!query.data) return <LoadingRows label="Loading activity" />;
   if (!query.data.rows.length)
-    return <p role="status" className="activity-state">No matching activity. Try another time range or clear a filter.</p>;
+    return <p role="status" className="activity-state">No matching activity. Try another time range or clear a filter. {undo}</p>;
 
   const measure = query.data.total_cost_nanodollars > 0 ? "cost" : "tokens";
   const sections: Section[] = projects
@@ -101,6 +108,11 @@ export function Breakdown({ group, projects }: { group: AttributionGroupBy; proj
   const shareLabel = measure === "cost" ? "Value share" : "Token share";
   return (
     <div className="activity-table" data-projects={projects ? "" : undefined}>
+      {undo}
+      {group === "day" && (
+        <DayChart zoom={zoom} rows={query.data.rows} measure={measure} open={open}
+          select={(key) => setOpen(open === key ? undefined : key)} />
+      )}
       <table
         aria-label={groupNames[group] + " activity"}
         className="activity-breakdown w-full text-right text-[13px]"
@@ -145,7 +157,8 @@ export function Breakdown({ group, projects }: { group: AttributionGroupBy; proj
               }
               return (
                 <Fragment key={entry.kind + entry.key}>
-                  <tr data-folder={folder || undefined} className="activity-summary border-y font-mono tabular-nums [&>td]:px-3">
+                  <tr id={group === "day" ? "day-" + entry.key : undefined}
+                    data-folder={folder || undefined} className="activity-summary border-y font-mono tabular-nums [&>td]:px-3">
                     <th scope="row" className="max-w-80 text-left font-medium"
                       style={entry.depth ? { paddingInlineStart: Math.min(entry.depth, 4) * 14 } : undefined}>
                       <button type="button" aria-label={name} aria-expanded={expanded}
@@ -212,5 +225,36 @@ export function Breakdown({ group, projects }: { group: AttributionGroupBy; proj
         ))}
       </table>
     </div>
+  );
+}
+
+function DayChart({ rows, measure, open, select, zoom }: {
+  zoom: ReturnType<typeof useChartZoom>["zoom"];
+  rows: AttributionRow[];
+  measure: Measure;
+  open?: string;
+  select: (key: string) => void;
+}) {
+  const { filters, zone } = useActivity();
+  const { data } = useOverviewQuery({ ...filters, interval: "day" });
+  if (!data?.burn_series.length) return null;
+
+  const byStart = new Map(rows.map((row) => [row.start_us, row.key]));
+  return (
+    <section aria-label="Daily usage" className="mb-5">
+      <UsageChart
+        report={data}
+        zone={zone}
+        measure={measure}
+        selected={data.burn_series.find((point) => open && byStart.get(point.start_us) === open)}
+        onZoom={zoom}
+        onSelect={(point) => {
+          const key = byStart.get(point.start_us);
+          if (!key) return;
+          select(key);
+          document.getElementById("day-" + key)?.scrollIntoView?.({ block: "nearest" });
+        }}
+      />
+    </section>
   );
 }
