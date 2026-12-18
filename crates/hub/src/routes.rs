@@ -33,6 +33,7 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/sessions/{machine_id}/{session_id}",
             get(api::session_detail_route),
         )
+        .route("/api/v1/traces/search", get(api::trace_search_route))
         .route(
             "/api/v1/traces/sessions/{machine_id}/{session_id}",
             get(api::trace_session_route),
