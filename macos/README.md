@@ -31,6 +31,8 @@ To check the desktop widget, focus a window beside it, then click the wallpaper.
 
 Right-click a small or medium widget and choose **Edit Widget**. Choose **Today**, **Last 7 days**, **Last 30 days** or **This month**. Pick **API estimate** for USD or **Tokens** for token counts. Each choice applies only to that widget.
 
+Under **Tools**, select one or more rows such as Claude Code and Codex. Clear the list to show all tools. The picker lists tools with usage in any of the four periods. The total, ring and pricing label use only the selected tools. If none have usage in the chosen period, the widget shows no usage.
+
 For example, set one widget to **Today** and **Tokens**. Leave a second widget on **Use App Setting** for both options to see the last 30 days in USD by default. To change the defaults, open `~/Applications/Tokonomi.app` and click **Tokonomi** at the top of the window. You can reset either option independently with **Use App Setting**. macOS decides when to redraw desktop widgets.
 
 ## What the numbers mean

@@ -11,9 +11,9 @@ Local builds use ad hoc signing. Public Developer ID signing, notarization and p
 
 ## Display and navigation
 
-- `R-MAC-3` [golden]: The app shall default to the last 30 days and estimated USD **API-Equivalent Value**. Each small or medium widget shall follow the app by default and allow independent period and measure overrides through Edit Widget without changing the app or other widgets.
+- `R-MAC-3` [golden]: The app shall default to the last 30 days and estimated USD **API-Equivalent Value**. Each small or medium widget shall follow the app by default and allow independent period and measure overrides through Edit Widget without changing the app or other widgets. Each widget shall allow multiple **Tools** in Edit Widget. An empty selection shall include all tools.
 - `R-MAC-4` [golden]: When refreshing at time T, the helper shall include events through T and strictly after T minus 168 or 720 hours for the rolling periods. Today and This month shall start at the corresponding midnight in the reporting time zone or the Mac’s local zone when unset.
-- `R-MAC-5` [golden, negative]: The companion shall rank **Tools** by the selected measure, group all but the top two as Other when more than three are present, use the same totals for the rows and ring, label partial estimates and show a dash for unavailable prices.
+- `R-MAC-5` [golden, negative]: The companion shall filter by selected **Tools** before calculating totals, shares, pricing status and rankings. When no selected tool has usage, the widget shall show an empty state. The companion shall rank **Tools** by the selected measure, group all but the top two as Other when more than three are present, use the same totals for the rows and ring, label partial estimates and show a dash for unavailable prices.
 - `R-MAC-6` [golden, negative]: When the user clicks the dashboard arrow or presses Command-O, the app shall open only the loopback HTTP listener specified by [R-CFG-7](config.md), including the configured port and the local listener for an HTTPS proxy.
 
 ## Privacy and refresh

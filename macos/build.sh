@@ -2,7 +2,7 @@
 set -eu
 dest="$HOME/Applications/Tokonomi.app"
 version=1.0
-build=14
+build=15
 case "${1:-}" in
   --install)
     command -v tokonomi >/dev/null || { echo "Install the Tokonomi CLI first. See macos/README.md." >&2; exit 1; }
@@ -54,7 +54,12 @@ ln -s "$PWD/../web" "$stage/web"
     -derivedDataPath "$stage/Derived" -destination "platform=macOS,arch=$(uname -m)" \
     ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$build" MARKETING_VERSION="$version" build
 )
-ditto "$stage/Derived/Build/Products/Release/Tokonomi.app" "$app"
+# Xcode registers its unsigned build product. Leaving that temporary path
+# registered can make chronod ignore the installed extension.
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+product="$stage/Derived/Build/Products/Release/Tokonomi.app"
+"$lsregister" -u "$product"
+ditto "$product" "$app"
 cp schedule.py "$app/Contents/Resources/"
 if [[ ! -s "$ext/Contents/Resources/Metadata.appintents/extract.actionsdata" ]]; then
   echo "Missing Edit Widget metadata." >&2
@@ -82,7 +87,7 @@ if ! mv "$app" "$dest"; then
   exit 1
 fi
 if [[ "${1:-}" == --package ]]; then exit 0; fi
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
+"$lsregister" -f "$dest"
 pluginkit -a "$dest/Contents/PlugIns/Usage.appex"
 if [[ "${1:-}" == --install ]]; then
   python3 schedule.py

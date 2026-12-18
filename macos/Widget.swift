@@ -7,6 +7,7 @@ struct Tool: Codable, Identifiable {
     let cost: Double
     var tokens: Double?
     var unavailable: Bool?
+    var partial: Bool?
 
     func value(_ useTokens: Bool) -> Double { useTokens ? tokens ?? 0 : cost }
 }
@@ -27,7 +28,17 @@ struct Usage: Codable {
     var dashboardURL: String?
     var periods: [String: PeriodUsage]?
 
-    func selected(period override: String?, tokens: Bool?) -> Usage {
+    // Offer tools from every cached period, even when Today is empty.
+    var toolNames: [String: String] {
+        var names = [String: String]()
+        for group in (periods ?? [:]).values {
+            for tool in group.tools { names[tool.id] = tool.name }
+        }
+        for tool in tools { names[tool.id] = tool.name }
+        return names
+    }
+
+    func selected(period override: String?, tokens: Bool?, toolIDs: Set<String> = []) -> Usage {
         let key = override ?? period ?? "30d"
         let metric = tokens ?? useTokens
         let result: PeriodUsage
@@ -38,8 +49,12 @@ struct Usage: Codable {
         } else {
             return .empty
         }
-        return Usage(date: date, tools: result.tools.sorted { $0.value(metric) > $1.value(metric) },
-                     partial: result.partial, warning: result.warning, period: key,
+        let rows = result.tools.filter { toolIDs.isEmpty || toolIDs.contains($0.id) }
+        let incomplete = toolIDs.isEmpty ? result.partial : rows.contains {
+            $0.unavailable == true || ($0.partial ?? result.partial)
+        }
+        return Usage(date: date, tools: rows.sorted { $0.value(metric) > $1.value(metric) },
+                     partial: incomplete, warning: result.warning, period: key,
                      showTokens: metric, dashboardURL: dashboardURL)
     }
 
@@ -112,10 +127,35 @@ enum WidgetMeasure: String, AppEnum {
     ]
 }
 
+struct WidgetTool: AppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Tool"
+    static let defaultQuery = Query()
+    let id: String
+    let name: String
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+
+    struct Query: EntityQuery {
+        func entities(for identifiers: [String]) async throws -> [WidgetTool] {
+            // Keep saved IDs resolvable when a tool ages out of every window.
+            let names = Provider().read().toolNames
+            return identifiers.map { id in
+                WidgetTool(id: id, name: names[id] ?? id.replacingOccurrences(of: "_", with: " ").capitalized)
+            }
+        }
+
+        func suggestedEntities() async throws -> [WidgetTool] {
+            Provider().read().toolNames.map { WidgetTool(id: $0.key, name: $0.value) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
+}
+
 struct UsageIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Tokonomi"
     @Parameter(title: "Period", default: .automatic) var period: WidgetPeriod
     @Parameter(title: "Show", default: .automatic) var measure: WidgetMeasure
+    @Parameter(title: "Tools", description: "Leave empty to show all tools.")
+    var tools: [WidgetTool]?
 }
 
 extension Provider: AppIntentTimelineProvider {
@@ -132,7 +172,8 @@ extension Provider: AppIntentTimelineProvider {
         if context.isPreview { return placeholder(in: context) }
         let usage = read().selected(
             period: configuration.period == .automatic ? nil : configuration.period.rawValue,
-            tokens: configuration.measure == .automatic ? nil : configuration.measure == .tokens
+            tokens: configuration.measure == .automatic ? nil : configuration.measure == .tokens,
+            toolIDs: Set((configuration.tools ?? []).map(\.id))
         )
         return SizedUsage(usage: usage, displaySize: context.displaySize)
     }
@@ -364,7 +405,7 @@ struct TokonomiWidget: Widget {
         }
         .contentMarginsDisabled()
         .configurationDisplayName("Tokonomi")
-        .description("See tokens or API estimates by tool. Edit each widget to choose its period and measure.")
+        .description("See tokens or API estimates by tool. Edit each widget to choose tools, period and measure.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

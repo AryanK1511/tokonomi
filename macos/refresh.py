@@ -107,6 +107,7 @@ def collector_warning(hub_collects):
 def summarize(report, now, warning, period, tokens):
     tools = [dict(id=row["key"], name=row["key"].replace("_", " ").title(),
                   cost=int(row["cost_nanodollars"]) / 1e9, tokens=int(row["total_tokens"]),
+                  partial=row.get("pricing_status") == "partial",
                   unavailable=row.get("pricing_status") == "unavailable")
              for row in report["breakdowns"]]
     tools.sort(key=lambda tool: -tool["tokens" if tokens else "cost"])

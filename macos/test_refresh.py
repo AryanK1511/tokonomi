@@ -145,6 +145,15 @@ class DisplayTests(unittest.TestCase):
                              "2026-11-01T04:00:00+00:00")
         self.assertEqual(report_args(now, "7d")[-3], "2026-10-25T18:00:00.000001+00:00")
 
+    def test_partial_prices_are_preserved_per_tool(self):
+        from refresh import summarize
+        report = {"unpriced_events": 1, "breakdowns": [
+            {"key": "a", "total_tokens": 10, "cost_nanodollars": 8, "pricing_status": "complete"},
+            {"key": "b", "total_tokens": 20, "cost_nanodollars": 3, "pricing_status": "partial"},
+        ]}
+        result = summarize(report, datetime.now(timezone.utc), None, "today", False)
+        self.assertEqual([row["partial"] for row in result["tools"]], [False, True])
+
     def test_sort_by_selected_metric_and_preserve_unknown_prices(self):
         from refresh import summarize
         report = {"unpriced_events": 1, "breakdowns": [
