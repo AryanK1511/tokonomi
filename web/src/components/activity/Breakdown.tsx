@@ -63,7 +63,11 @@ function Matches({ filters, measure }: { filters: ActivityFilters; measure: Meas
 }
 
 export function Breakdown({ group }: { group: AttributionGroupBy }) {
-  const { filters } = useActivity();
+  const { filters, params } = useActivity();
+  const { previous, zoom } = useChartZoom();
+  const undo = group === "day" && previous && params.has("since_us") && (
+    <Button size="sm" onClick={() => zoom()}>Undo zoom</Button>
+  );
   const query = useAttributionQuery(group, filters);
   const [open, setOpen] = useState<string>();
   const id = useId();
@@ -72,19 +76,20 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
   if (query.isError)
     return (
       <p role="alert" className="activity-state">
-        Couldn’t load activity. <Button onClick={() => query.refetch()}>Retry</Button>
+        Couldn’t load activity. {undo} <Button onClick={() => query.refetch()}>Retry</Button>
       </p>
     );
   if (!query.data) return <p role="status" className="activity-state">Loading activity…</p>;
   if (!query.data.rows.length)
-    return <p role="status" className="activity-state">No matching activity. Try another time range or clear a filter.</p>;
+    return <p role="status" className="activity-state">No matching activity. Try another time range or clear a filter. {undo}</p>;
 
   const measure = query.data.total_cost_nanodollars > 0 ? "cost" : "tokens";
   const shareLabel = measure === "cost" ? "Value share" : "Token share";
   return (
     <div className="activity-table">
+      {undo}
       {group === "day" && (
-        <DayChart rows={query.data.rows} measure={measure} open={open}
+        <DayChart zoom={zoom} rows={query.data.rows} measure={measure} open={open}
           select={(key) => setOpen(open === key ? undefined : key)} />
       )}
       <table
@@ -175,23 +180,20 @@ export function Breakdown({ group }: { group: AttributionGroupBy }) {
   );
 }
 
-function DayChart({ rows, measure, open, select }: {
+function DayChart({ rows, measure, open, select, zoom }: {
+  zoom: ReturnType<typeof useChartZoom>["zoom"];
   rows: AttributionRow[];
   measure: Measure;
   open?: string;
   select: (key: string) => void;
 }) {
-  const { filters, zone, params } = useActivity();
+  const { filters, zone } = useActivity();
   const { data } = useOverviewQuery({ ...filters, interval: "day" });
-  const { previous, zoom } = useChartZoom();
   if (!data?.burn_series.length) return null;
 
   const byStart = new Map(rows.map((row) => [row.start_us, row.key]));
   return (
     <section aria-label="Daily usage" className="mb-5">
-      {previous && params.has("since_us") && (
-        <Button size="sm" onClick={() => zoom()}>Undo zoom</Button>
-      )}
       <UsageChart
         report={data}
         zone={zone}

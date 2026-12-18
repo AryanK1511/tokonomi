@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +124,24 @@ describe("Explore usage", () => {
     expect(screen.getByText("100.0%")).toBeVisible();
     await user.click(screen.getByText("OpenRouter"));
     await waitFor(() => expect(lastQuery("sessions")?.get("measure")).toBe("tokens"));
+  });
+
+  // Covers: R-VIEW-11 R-TIME-6
+  it("restores the day range and filters after zooming into an uncached window", async () => {
+    const user = mount("analytics", "by=day&range=30d&tool=codex&machine_id=box");
+    const points = await screen.findAllByRole("button", { name: /Show sessions for/ });
+    fireEvent.pointerDown(points[1], { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(points[4], { button: 0, pointerId: 1 });
+    await waitFor(() => expect(lastQuery("attribution")?.has("since_us")).toBe(true));
+
+    await screen.findByRole("region", { name: "Daily usage" });
+    await user.click(await screen.findByRole("button", { name: "Undo zoom" }));
+    await waitFor(() => expect(lastQuery("attribution")?.get("range")).toBe("30d"));
+    const query = lastQuery("attribution")!;
+    expect(query.has("since_us")).toBe(false);
+    expect(query.has("until_us")).toBe(false);
+    expect(query.get("tool")).toBe("codex");
+    expect(query.get("machine_id")).toBe("box");
   });
 
   // Covers: R-VIEW-11 R-TIME-5 R-RANGE-4
