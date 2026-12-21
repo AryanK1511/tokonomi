@@ -327,3 +327,15 @@ mod tests {
         Ok(())
     }
 }
+
+#[test]
+fn plan_commands_have_discoverable_help() {
+    for (cmd, expected) in [
+        ("integrations", "claude refresh"),
+        ("claude-statusline", "--forward"),
+    ] {
+        assert!(
+            command_help(cmd, &["--help".into()]).is_some_and(|usage| usage.contains(expected))
+        );
+    }
+}

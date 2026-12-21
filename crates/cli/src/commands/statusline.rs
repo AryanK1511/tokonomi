@@ -75,3 +75,30 @@ pub(super) fn display(samples: &[tokonomi_store::PlanUsage]) -> String {
         .collect::<Vec<_>>()
         .join(" · ")
 }
+
+#[test]
+fn parses_only_enabled_sources_and_explicit_config_flags() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let cfg = dir.path().join("config.json");
+    let db = dir.path().join("store");
+    let now = jiff::Timestamp::from_second(100)?;
+    let read = |flag: &str| {
+        collect(
+            &[flag.into(), cfg.to_string_lossy().into_owned()],
+            now,
+            br#"{"rate_limits":{"seven_day":{"used_percentage":45.5,"resets_at":500}}}"#.as_slice(),
+        )
+    };
+    for enabled in [false, true] {
+        std::fs::write(
+            &cfg,
+            serde_json::json!({"db_path":db,"sources":{"claude_code":{"enabled":enabled}}})
+                .to_string(),
+        )?;
+        assert!(read("--unknown").is_err());
+        assert_eq!(read("--config")?, if enabled { "7d 45.50%" } else { "" });
+        assert_eq!(db.exists(), enabled);
+    }
+    Ok(())
+}

@@ -11,10 +11,6 @@
 .subscriptions header {
   margin-bottom: 26px;
 }
-.plan-refresh {
-  text-align: right;
-  max-width: 40ch;
-}
 .refresh-button {
   display: inline-flex;
   align-items: center;
@@ -33,15 +29,6 @@
 .refresh-button:disabled {
   cursor: wait;
   opacity: .7;
-}
-.plan-refresh p {
-  margin-top: 5px;
-}
-.plan-refresh [role="alert"] {
-  color: var(--status-err);
-}
-.plan-refresh [role="status"] {
-  color: var(--status-ok);
 }
 .plan-grid {
   display: grid;
@@ -173,11 +160,6 @@
   }
 }
 @media (max-width: 540px) {
-  .plan-refresh {
-    max-width: none;
-    width: 100%;
-    text-align: left;
-  }
   .refresh-button {
     width: 100%;
   }

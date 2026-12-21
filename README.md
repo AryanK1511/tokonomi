@@ -110,7 +110,7 @@ TOKONOMI_QUERY_TOKEN=tkq_... tokonomi query usage --hub https://ops.example.com/
 ### Compare subscription usage
 
 Open **Subscriptions** for five-hour and weekly usage, reset times and peak history.
-Codex imports readings from local session logs. **Refresh Claude** sends a short Haiku
+Codex imports readings from local session logs. `tokonomi integrations claude refresh` sends a short Haiku
 request using your signed-in Claude Code subscription. Passive tracking is optional.
 
 See [Subscriptions](docs/subscriptions.md) for the data sources, calculations, setup,

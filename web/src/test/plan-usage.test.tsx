@@ -14,13 +14,13 @@ it("separates expired, missing and zero readings and switches history windows", 
   hubFixture.reset();
   vi.stubGlobal("fetch", hubFetchMock);
   const now = Math.floor(Date.now() / 1000);
-  vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({ claude_refresh: false, claude_setup: "manual", claude_seen: now, claude_supplied: true, cycles: [
+  vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({ claude_setup: "manual", claude_seen: now, claude_supplied: true, cycles: [
     { profile: 0, tool: "codex", minutes: 300, observed: now, resets: now + 900, used_bps: 0, peak_bps: 400 },
     { profile: 0, tool: "claude_code", minutes: 10080, observed: now - 100, resets: now - 50, used_bps: 8500, peak_bps: 9200 },
   ] });
   renderAppAt("/");
   const link = await screen.findByRole("link", { name: "Subscriptions" });
-  expect(screen.queryByRole("button", { name: "Refresh Claude" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reload readings" })).toBeNull();
   await userEvent.click(link);
   const panel = within(await screen.findByRole("region", { name: "Subscriptions" }));
   expect(await panel.findByText("0% used")).toBeTruthy();
@@ -39,7 +39,7 @@ it("keeps account profiles separate when reviewing peaks", async () => {
   const now = Math.floor(Date.now() / 1000);
   const row = { tool: "claude_code", minutes: 300, observed: now, resets: now + 800 };
   vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({
-    claude_refresh: false, claude_setup: "manual", claude_seen: now, claude_supplied: true, cycles: [
+    claude_setup: "manual", claude_seen: now, claude_supplied: true, cycles: [
       { ...row, profile: 1, used_bps: 2500, peak_bps: 4000 },
       { ...row, profile: 2, used_bps: 8000, peak_bps: 9100 },
     ],
@@ -57,7 +57,7 @@ it("keeps account profiles separate when reviewing peaks", async () => {
 it("only offers local enablement when the Hub has verified there is no conflicting line", async () => {
   hubFixture.reset();
   vi.stubGlobal("fetch", hubFetchMock);
-  const report = { claude_refresh: false, cycles: [], claude_seen: null, claude_supplied: false };
+  const report = { cycles: [], claude_seen: null, claude_supplied: false };
   const probe = vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({
     ...report, claude_setup: "available",
   });
@@ -71,25 +71,24 @@ it("only offers local enablement when the Hub has verified there is no conflicti
   expect(screen.queryByText("Enable on this Hub")).toBeNull();
 });
 
-it("refreshes explicitly without passive setup and retains readings on failure", async () => {
+// Covers: R-NAV-2
+it("reloads saved readings with one GET and never requests an agent action", async () => {
   hubFixture.reset();
-  vi.stubGlobal("fetch", hubFetchMock);
+  const fetch = vi.fn(hubFetchMock);
+  vi.stubGlobal("fetch", fetch);
   const now = Math.floor(Date.now() / 1000);
-  const report = { claude_refresh: true, claude_setup: "existing", claude_seen: null, claude_supplied: false };
+  const report = { claude_setup: "existing", claude_seen: null, claude_supplied: false };
   const probe = vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({ ...report, cycles: [] });
-  const refresh = vi.spyOn(hubFixture, "refreshClaude");
   renderAppAt("/subscriptions");
   const user = userEvent.setup();
-  const button = await screen.findByRole("button", { name: "Refresh Claude" });
-  expect(refresh).not.toHaveBeenCalled();
+  const button = await screen.findByRole("button", { name: "Reload readings" });
+  expect(probe).toHaveBeenCalledTimes(1);
   probe.mockReturnValue({ ...report, cycles: [
     { profile: 0, tool: "claude_code", minutes: 300, observed: now, resets: now + 900, used_bps: 3210, peak_bps: 3210 },
   ] });
+  fetch.mockClear();
   await user.click(button);
   expect(await screen.findByText("32.1% used")).toBeTruthy();
-  refresh.mockReturnValue("Check Claude sign-in");
-  await user.click(button);
-  expect(await screen.findByText("Check Claude sign-in")).toBeTruthy();
-  expect(screen.getByText("32.1% used")).toBeTruthy();
-  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.map(([url, init]) => [String(url), init?.method ?? "GET"]))
+    .toEqual([["/api/v1/plan-usage", "GET"]]);
 });

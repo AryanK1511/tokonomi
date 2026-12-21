@@ -1,7 +1,7 @@
 import { useContext, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
-import { type PlanCycle, usePlanUsageQuery, useRefreshClaudeMutation } from "@/api/hub/plan-usage";
+import { type PlanCycle, usePlanUsageQuery } from "@/api/hub/plan-usage";
 import { IntegrationIcon, useCatalog } from "@/components/integrations/Catalog";
 import { ActivityClock, useActivity } from "@/lib/activity";
 import "@/components/activity/plan-usage.css";
@@ -16,25 +16,8 @@ function percent(value: number) {
   return value / 100 + "%";
 }
 
-function RefreshClaude() {
-  const refresh = useRefreshClaudeMutation();
-  return (
-    <div className="plan-refresh caption">
-      <button className="refresh-button" type="button" disabled={refresh.isPending}
-        onClick={() => refresh.mutate()}>
-        <RefreshCw size={15} aria-hidden />
-        {refresh.isPending ? "Refreshing Claude..." : "Refresh Claude"}
-      </button>
-      <p>Sends a short Haiku request using your plan.</p>
-      {refresh.isError || refresh.data ? (
-        <p role="alert">{refresh.data || "Could not confirm the refresh. Check your connection and latest reading."}</p>
-      ) : refresh.isSuccess && <p role="status">Claude usage refreshed.</p>}
-    </div>
-  );
-}
-
 export function SubscriptionsPage() {
-  const { data: report, error, refetch } = usePlanUsageQuery();
+  const { data: report, error, refetch, isFetching } = usePlanUsageQuery();
   const { zone } = useActivity();
   const now = useContext(ActivityClock);
   const catalog = useCatalog();
@@ -58,7 +41,11 @@ export function SubscriptionsPage() {
           <h1 id="plans">Subscriptions</h1>
           <p className="caption">{zone}</p>
         </div>
-        {report?.claude_refresh && <RefreshClaude />}
+        <button className="refresh-button" type="button" disabled={isFetching}
+          onClick={() => void refetch()}>
+          <RefreshCw size={15} aria-hidden />
+          {isFetching ? "Reloading..." : "Reload readings"}
+        </button>
       </header>
       {error && <p role="alert">Could not load the latest readings.{" "}
         <button className="underline" onClick={() => void refetch()}>Retry</button></p>}
@@ -101,7 +88,7 @@ export function SubscriptionsPage() {
                 {rows.length ? "Last read " + stamp(rows[0].observed)
                   : tool === "codex" ? "Waiting for Codex activity"
                   : report.claude_seen && !report.claude_supplied ? "No limits reported by Claude Code"
-                  : report.claude_refresh ? "Refresh Claude to get a reading" : "Waiting for Claude Code activity"}
+                  : "Waiting for Claude Code activity"}
                 {tool === "claude_code" && <Link to="/settings?section=integrations">Manage tracking</Link>}
               </footer>
             </article>

@@ -119,6 +119,27 @@ fn valid_plan(row: &tokonomi_store::PlanUsage, now: i64) -> bool {
             .is_some()
 }
 
+// Plan readings cover the whole account and must travel in a separate batch.
+fn check_plan_batch(
+    rows: &[tokonomi_store::PlanUsage],
+    events: usize,
+    corrections: usize,
+    now_us: i64,
+    policy: &CollectionPolicy,
+) -> Result<bool, ()> {
+    if events != 0
+        || corrections != 0
+        || rows.len() > 100
+        || rows.iter().any(|s| !valid_plan(s, now_us / 1_000_000))
+    {
+        return Err(());
+    }
+    Ok(policy.exclude_projects.is_empty()
+        && rows
+            .iter()
+            .all(|s| s.tool.parse().is_ok_and(|tool| policy.allows_tool(tool))))
+}
+
 pub(super) async fn ingest_route(
     State(state): State<HubState>,
     headers: HeaderMap,
@@ -147,23 +168,16 @@ pub(super) async fn ingest_route(
     }
     let policy = state.collection_policy(&machine_id);
     if !request.plans.is_empty() {
-        if !request.events.is_empty()
-            || !request.corrections.is_empty()
-            || request.plans.len() > 100
-            || request
-                .plans
-                .iter()
-                .any(|s| !valid_plan(s, now / 1_000_000))
-        {
-            return (StatusCode::BAD_REQUEST, "invalid plan batch").into_response();
-        }
-        if !policy.exclude_projects.is_empty()
-            || request
-                .plans
-                .iter()
-                .any(|s| !s.tool.parse().is_ok_and(|tool| policy.allows_tool(tool)))
-        {
-            return policy_response(&policy);
+        match check_plan_batch(
+            &request.plans,
+            request.events.len(),
+            request.corrections.len(),
+            now,
+            &policy,
+        ) {
+            Err(()) => return (StatusCode::BAD_REQUEST, "invalid plan batch").into_response(),
+            Ok(false) => return policy_response(&policy),
+            Ok(true) => {}
         }
         if let Err(e) = state.store.ingest_plans(&request.plans) {
             return error_response(&store_err(e));
@@ -378,7 +392,40 @@ pub(super) async fn title_route(
 
 #[cfg(test)]
 mod plan_tests {
-    use super::valid_plan;
+    use super::{CollectionPolicy, check_plan_batch, valid_plan};
+    #[test]
+    fn isolates_plan_uploads_and_applies_account_policy() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use tokonomi_core::model::Tool;
+        let mut row =
+            tokonomi_store::PlanUsage::new(Tool::Codex, 300, 100, 120, 45).ok_or("sample")?;
+        row.profile = 7;
+        let mut policy = CollectionPolicy {
+            tools: vec![Tool::Codex],
+            ..Default::default()
+        };
+        let check = |n, events, corrections, t, policy: &CollectionPolicy| {
+            check_plan_batch(&vec![row.clone(); n], events, corrections, t, policy)
+        };
+        let now = 100_000_000;
+        for n in [1, 100] {
+            assert_eq!(check(n, 0, 0, now, &policy), Ok(true));
+        }
+        for (n, e, c, t) in [
+            (101, 0, 0, now),
+            (1, 1, 0, now),
+            (1, 0, 1, now),
+            (1, 0, 0, 1_000_000),
+        ] {
+            assert!(check(n, e, c, t, &policy).is_err());
+        }
+        policy.exclude_projects.push("private".into());
+        assert_eq!(check(1, 0, 0, now, &policy), Ok(false));
+        policy.exclude_projects.clear();
+        policy.tools = vec![Tool::ClaudeCode];
+        assert_eq!(check(1, 0, 0, now, &policy), Ok(false));
+        Ok(())
+    }
     #[test]
     fn untrusted_plan_fields_are_checked() -> Result<(), Box<dyn std::error::Error>> {
         let mut sample = tokonomi_store::PlanUsage::new(

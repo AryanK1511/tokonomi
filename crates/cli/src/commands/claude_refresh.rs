@@ -15,6 +15,7 @@ fn request(
     exe: &std::path::Path,
     dir: &std::path::Path,
     args: &[&str],
+    timeout: Duration,
 ) -> Result<Vec<u8>, &'static str> {
     let mut command = Command::new(exe);
     command
@@ -33,14 +34,16 @@ fn request(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = tx.send(out.take(1024 * 1024).read_to_end(&mut bytes).map(|_| bytes));
+        let _ = tx.send(out.take(1_048_576).read_to_end(&mut bytes).map(|_| bytes));
     });
-    let end = Instant::now() + Duration::from_secs(45);
+    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) => return Err(FAILED),
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if timeout.checked_sub(started.elapsed()).is_some() => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -48,7 +51,7 @@ fn request(
             }
         }
     }
-    rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+    rx.recv_timeout(timeout.saturating_sub(started.elapsed()))
         .map_err(|_| FAILED)?
         .map_err(|_| FAILED)
 }
@@ -86,6 +89,7 @@ pub(super) fn read() -> Result<Vec<PlanUsage>, &'static str> {
         &exe,
         dir.path(),
         &["--setting-sources", "", "auth", "status", "--json"],
+        Duration::from_secs(10),
     )?)
     .map_err(|_| MISSING)?;
     if auth["loggedIn"] != true || auth["authMethod"] != "claude.ai" {
@@ -113,6 +117,7 @@ pub(super) fn read() -> Result<Vec<PlanUsage>, &'static str> {
             "Reply only OK.",
             "Reply OK.",
         ],
+        Duration::from_secs(45),
     )?;
     parse(&stream, jiff::Timestamp::now().as_second())
 }
@@ -152,6 +157,23 @@ fn parse(stream: &[u8], now: i64) -> Result<Vec<PlanUsage>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn failed_and_timed_out_processes_do_not_supply_readings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let run =
+            |cmd: &str, t| request(std::path::Path::new("/bin/sh"), dir.path(), &["-c", cmd], t);
+        assert_eq!(
+            run("echo payload; exit 1", Duration::from_secs(5)),
+            Err(FAILED)
+        );
+        assert!(
+            run("exec sleep 1", Duration::from_millis(10)).is_err_and(|s| s.contains("timed out"))
+        );
+        Ok(())
+    }
+
     #[test]
     fn refresh_uses_only_valid_current_windows_and_keeps_zero() -> Result<(), &'static str> {
         let stream = br#"{"type":"assistant","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":150}}}}

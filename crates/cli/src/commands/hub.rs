@@ -91,6 +91,16 @@ fn split_path_flags(args: &[String]) -> Result<PathFlags, CliError> {
     Ok((rest, db, config))
 }
 
+fn setup_allowed(no_scan: bool, local: bool, config: &Path, db: &Path, bind: &str) -> bool {
+    !no_scan
+        && local
+        && config == default_config_path()
+        && db == default_db(None)
+        && bind
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback())
+}
+
 fn default_db(config: Option<&Path>) -> PathBuf {
     resolve_hub_db_path(
         None,
@@ -294,11 +304,7 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
         }
         ["serve"] | ["serve", "--no-scan"] => {
             let mut hub = load_config(open_hub(&db)?, &config)?;
-            if hub.bind_addr().parse::<std::net::SocketAddr>().is_ok_and(|addr|addr.ip().is_loopback()) {
-                hub = hub.with_claude_refresh(super::claude_refresh::read);
-            }
-            if !no_scan && hub.local_collection_enabled() && config == default_config_path()
-                && db == default_db(None) && hub.bind_addr().parse::<std::net::SocketAddr>().is_ok_and(|addr|addr.ip().is_loopback()) {
+            if setup_allowed(no_scan,hub.local_collection_enabled(),&config,&db,&hub.bind_addr()) {
                 hub = hub.with_claude_setup(super::plans::local_setup);
             }
             let collector: Option<LocalCollectorFn> = if !no_scan && hub.local_collection_enabled() {
@@ -391,6 +397,32 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_requires_local_default_collector() {
+        let cfg = super::default_config_path();
+        let db = super::default_db(None);
+        let bind = "127.0.0.1:7743";
+        let allowed = super::setup_allowed;
+        assert!(allowed(false, true, &cfg, &db, bind));
+        assert!(!allowed(true, true, &cfg, &db, bind));
+        assert!(!allowed(false, false, &cfg, &db, bind));
+        assert!(!allowed(
+            false,
+            true,
+            &cfg.with_extension("other"),
+            &db,
+            bind
+        ));
+        assert!(!allowed(
+            false,
+            true,
+            &cfg,
+            &db.with_extension("other"),
+            bind
+        ));
+        assert!(!allowed(false, true, &cfg, &db, "0.0.0.0:7743"));
+    }
+
     use super::*;
 
     #[test]

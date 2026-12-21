@@ -207,6 +207,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn status_line_records_changes_and_samples_after_five_minutes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let db = TokonomiStore::open_in_memory()?;
+        assert_eq!(db.status_line()?, None);
+        db.record_status_line(&[], 1000)?;
+        assert_eq!(db.status_line()?, Some((1000, false)));
+        for (now, used, latest) in [
+            (1010, 110, 1010),
+            (1309, 110, 1010),
+            (1310, 110, 1310),
+            (1311, 115, 1311),
+            (1700, 115, 1700),
+        ] {
+            let sample = PlanUsage::new(Tool::ClaudeCode, 300, now, 5000, used).ok_or("sample")?;
+            db.record_status_line(&[sample], now)?;
+            let row = &db.plan_usage(now)?[0].0;
+            assert_eq!((row.observed, row.used_bps), (latest, used));
+        }
+        assert_eq!(db.status_line()?, Some((1700, true)));
+        Ok(())
+    }
+
+    #[test]
+    fn profile_bounds_and_pending_batch_limit_span_both_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let db = TokonomiStore::open_in_memory()?;
+        assert!(db.select_profile(Tool::Codex, 100, 1, false).is_err());
+        assert!(db.select_profile(Tool::Codex, 0, 1, true).is_err());
+        db.select_profile(Tool::Codex, 0, 1, false)?;
+        for (tool, count) in [(Tool::Codex, 70), (Tool::ClaudeCode, 50)] {
+            db.select_profile(tool, 99, 2, true)?;
+            for t in 2..count + 2 {
+                db.record_plan_usage(&[PlanUsage::new(tool, 300, t, 500, 50).ok_or("sample")?])?;
+            }
+        }
+        let tools = [Tool::Codex, Tool::ClaudeCode];
+        let first = db.pending_plans(&tools)?;
+        assert_eq!(first.len(), 100);
+        db.acknowledge_plans(&first)?;
+        assert_eq!(db.pending_plans(&tools)?.len(), 20);
+        Ok(())
+    }
+
+    #[test]
     fn profiles_separate_accounts_and_keep_remote_replays_out_of_the_queue()
     -> Result<(), Box<dyn std::error::Error>> {
         let local = TokonomiStore::open_in_memory()?;

@@ -36,15 +36,14 @@ reflect activity on the same subscription in Desktop.
 - Each chart shows up to 30 observed windows, oldest on the left. Bars are equally
   spaced even when some windows had no samples. The open window can still change.
   Peaks between observations may be missed. The chart does not interpolate them.
-- The dashboard checks the Hub every 30 seconds. This never sends a Claude prompt.
-  Manual refresh uses the Claude subscription on the Hub computer and its configured
-  recording profile. The page selector changes which profile you view.
+- **Reload readings** and the automatic 30-second check only fetch saved readings
+  from the Hub. Neither action starts Claude Code. A profile selector changes the view,
+  while the CLI uses the recording profile on the computer where it runs.
 
 ## Refresh Claude on demand
 
 Install the native Claude Code CLI and sign in with the same subscription as Claude Desktop.
-Choose **Refresh Claude** under **Subscriptions** on a local HTTP Hub with local
-collection and the Claude Code source enabled. Or run the following on the computer
+Run the following on the computer
 with your Claude login (add `--config <path>` for a custom Tokonomi config).
 
 ```sh

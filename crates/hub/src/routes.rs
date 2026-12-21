@@ -31,10 +31,6 @@ pub fn router(state: HubState) -> Router {
             "/api/v1/plan-usage/claude",
             post(api::limits::enable_claude),
         )
-        .route(
-            "/api/v1/plan-usage/claude/refresh",
-            post(api::limits::refresh_claude),
-        )
         .route("/api/v1/overview", get(api::overview_route))
         .route("/api/v1/attribution", get(api::attribution_route))
         .route("/api/v1/sessions", get(api::sessions_route))

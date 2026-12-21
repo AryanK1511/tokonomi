@@ -566,7 +566,7 @@ mod tests {
             (advertised, ack, 0),
         ] {
             let (mut hub, seen) = client(&[(200, capability), (200, reply)])?;
-            EventSyncer::new().drain_once(
+            let outcome = EventSyncer::new().drain_once(
                 &mut store,
                 &mut hub,
                 &tokonomi_integrations::config::default_capture(),
@@ -575,6 +575,15 @@ mod tests {
                 Timestamp::UNIX_EPOCH,
                 &mut ZeroRng,
             )?;
+            if count == 0 {
+                assert_eq!(
+                    outcome,
+                    SyncOutcome::Synced {
+                        batches_sent: 1,
+                        events_synced: 0
+                    }
+                );
+            }
             assert_eq!(store.pending_plans(&[tool])?.len(), count);
             let calls = seen.lock().map_err(|e| e.to_string())?;
             if capability == POLICY {
