@@ -19,12 +19,14 @@ it("separates expired, missing and zero readings and switches history windows", 
     { profile: 0, tool: "claude_code", minutes: 10080, observed: now - 100, resets: now - 50, used_bps: 8500, peak_bps: 9200 },
   ] });
   renderAppAt("/");
-  const panel = within(await screen.findByRole("region", { name: "Plan usage" }));
-  expect(panel.getByText("0% used")).toBeTruthy();
+  const link = await screen.findByRole("link", { name: "Subscriptions" });
+  expect(screen.queryByRole("button", { name: "Refresh Claude" })).toBeNull();
+  await userEvent.click(link);
+  const panel = within(await screen.findByRole("region", { name: "Subscriptions" }));
+  expect(await panel.findByText("0% used")).toBeTruthy();
   expect(panel.getByText("Awaiting update")).toBeTruthy();
   expect(panel.getAllByText("No reading")).toHaveLength(2);
   const user = userEvent.setup();
-  await user.click(panel.getByText("View history"));
   expect(panel.getByText("4%")).toBeTruthy();
   await user.click(panel.getByRole("button", { name: "7 days" }));
   expect(panel.getByText("92%")).toBeTruthy();
@@ -42,11 +44,10 @@ it("keeps account profiles separate when reviewing peaks", async () => {
       { ...row, profile: 2, used_bps: 8000, peak_bps: 9100 },
     ],
   });
-  renderAppAt("/");
-  const panel = within(await screen.findByRole("region", { name: "Plan usage" }));
+  renderAppAt("/subscriptions");
+  const panel = within(await screen.findByRole("region", { name: "Subscriptions" }));
   const user = userEvent.setup();
-  await user.click(panel.getByText("View history"));
-  expect(panel.getByText("40%")).toBeTruthy();
+  expect(await panel.findByText("40%")).toBeTruthy();
   await user.selectOptions(panel.getByLabelText("Claude Code profile"), "2");
   expect(panel.getByText("80% used")).toBeTruthy();
   expect(panel.getByText("91%")).toBeTruthy();
@@ -60,8 +61,9 @@ it("only offers local enablement when the Hub has verified there is no conflicti
   const probe = vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({
     ...report, claude_setup: "available",
   });
-  renderAppAt("/");
+  renderAppAt("/subscriptions");
   const user = userEvent.setup();
+  await user.click(await screen.findByRole("link", { name: "Manage tracking" }));
   await user.click(await screen.findByText("Set up Claude Code plan tracking"));
   probe.mockReturnValue({ ...report, claude_setup: "existing" });
   await user.click(screen.getByRole("button", { name: "Enable on this Hub" }));
@@ -76,7 +78,7 @@ it("refreshes explicitly without passive setup and retains readings on failure",
   const report = { claude_refresh: true, claude_setup: "existing", claude_seen: null, claude_supplied: false };
   const probe = vi.spyOn(hubFixture, "getPlanUsage").mockReturnValue({ ...report, cycles: [] });
   const refresh = vi.spyOn(hubFixture, "refreshClaude");
-  renderAppAt("/");
+  renderAppAt("/subscriptions");
   const user = userEvent.setup();
   const button = await screen.findByRole("button", { name: "Refresh Claude" });
   expect(refresh).not.toHaveBeenCalled();

@@ -107,84 +107,14 @@ tokonomi query overview --range 30d --json
 TOKONOMI_QUERY_TOKEN=tkq_... tokonomi query usage --hub https://ops.example.com/tokonomi --by machine --json
 ```
 
-### Compare plan usage
+### Compare subscription usage
 
-**Overview** shows the latest five-hour and weekly percentages each tool reports.
-**View history** shows the highest reading observed in each of the last 30 windows per tool and profile.
-Activity between samples can be missed. After a reset, the meter waits for a new reading.
-Activity filters and dollar estimates do not affect these account limits.
+Open **Subscriptions** for five-hour and weekly usage, reset times and peak history.
+Codex imports readings from local session logs. **Refresh Claude** sends a short Haiku
+request using your signed-in Claude Code subscription. Passive tracking is optional.
 
-Codex reports the Codex allowance on a ChatGPT plan in session logs. Tokonomi imports available
-readings, including older ones.
-
-#### Refresh Claude on demand
-
-Install the native Claude Code CLI and sign in with the same subscription as Claude Desktop.
-Choose **Refresh Claude** under **Overview > Plan usage** on a local HTTP Hub with local
-collection and the Claude Code source enabled. Or run the following on the computer
-with your Claude login (add `--config <path>` for a custom Tokonomi config).
-
-```sh
-tokonomi integrations claude refresh
-```
-
-Each refresh sends a short "Reply OK" request to Haiku and uses some of your allowance.
-It runs in an empty temporary directory with tools and session persistence disabled.
-Tokonomi reads the available five-hour and weekly windows from Claude Code's streamed
-`rate_limit_event` and saves them under the active Claude profile. It does not install
-or run a status line. Desktop alone cannot provide this reading. If the CLI version or
-subscription does not provide current windows, previous readings stay in place.
-
-#### Optional passive tracking
-
-To collect after ordinary Claude Code terminal responses, put `tokonomi` on your PATH and run:
-
-```sh
-tokonomi integrations claude status
-tokonomi integrations claude enable-usage
-```
-
-On a loopback HTTP Hub using the default configuration and local collection, you can also open
-**Integrations > Claude Code > Set up Claude Code plan tracking** and select **Enable on this Hub**
-if Claude's settings directory exists and no user status line is configured. This changes the Hub
-user's settings. Use the CLI for other machines or a Hub running under a different user.
-
-The setup command adds a [Claude Code status line](https://code.claude.com/docs/en/statusline)
-to the user settings under `CLAUDE_CONFIG_DIR` or `~/.claude`. Use `--config <path>` for a custom
-Tokonomi configuration. The collector and the Hub or Agent must use the same database.
-After an eligible API response, Claude Code supplies the percentage and reset time for each
-available window. The collector records these fields, observation time, tool and numeric profile.
-It also records when it last ran and whether any limits were present. Claude history starts
-with the first reading. Desktop activity can count toward a shared allowance, but Desktop Chat
-and Cowork alone do not run the terminal status line.
-
-Existing status lines are left alone by default. For a simple command, opt into
-`tokonomi integrations claude enable-usage --chain` to pipe the original input through
-`tokonomi claude-statusline --forward` to your command. It still gets the input if storage fails.
-Keep Tokonomi on PATH. For a complex script, pass a copy of its JSON input to
-`tokonomi claude-statusline` and discard the output instead. Run
-`tokonomi integrations claude disable-usage` before uninstalling to remove the integration
-or restore the original command. History stays in the database.
-
-#### Multiple accounts and computers
-
-Profile 0 is local only. Before switching accounts, choose a separate number (1 through 99) for
-each account and tool. Tokonomi cannot infer an account change from a percentage. Selection applies
-to observations from that time forward. Use the same number on machines sharing the same account.
-Choose a profile on Overview to compare its readings. Percentages are never added together.
-
-```sh
-tokonomi integrations profile claude_code 1
-tokonomi integrations profile codex 2
-# On an enrolled Agent, explicitly share future readings for this profile
-tokonomi integrations profile claude_code 1 --sync
-```
-
-Repeat without `--sync` to turn off sharing. Sharing requires a compatible Hub, enabled usage sync,
-an allowed tool and no project exclusions, because these readings cover the whole account.
-An Agent sends only the measurement fields and numeric profile. Use unique numbers across the
-Hub for unrelated accounts. Only the selected sharing profile uploads its queued readings.
-Selecting it again with sharing enabled resumes outstanding uploads.
+See [Subscriptions](docs/subscriptions.md) for the data sources, calculations, setup,
+status line compatibility and multi-machine profiles.
 
 ### Add a remote machine (optional)
 

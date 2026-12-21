@@ -1,4 +1,4 @@
-import { ClaudeSetup } from "@/components/activity/PlanUsage";
+import { ClaudeSetup } from "@/components/integrations/ClaudeSetup";
 import { LoadingRows } from "@/components/ui/Loading";
 import { Plus, Search, Settings2 } from "lucide-react";
 import { useState } from "react";

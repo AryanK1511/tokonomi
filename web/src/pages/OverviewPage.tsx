@@ -9,7 +9,6 @@ import { useOverviewQuery, type BurnPoint, type OverviewResponse } from "@/api/h
 import { useSessionsQuery } from "@/api/hub/sessions";
 import type { Measure } from "@/api/hub/types";
 import { UsageChart, useChartZoom } from "@/components/activity/UsageChart";
-import { PlanUsage } from "@/components/activity/PlanUsage";
 import { ToolUsage } from "@/components/activity/ToolUsage";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button, HubUnavailableBanner } from "@/components/ui/primitives";
@@ -229,7 +228,6 @@ export function OverviewPage() {
         </p>
       )}
       {data && !error && <Metrics data={data} />}
-      {data && !error && <PlanUsage />}
       <section className="overview-group" aria-labelledby="usage">
         <div className="page-line">
           <div className="flex flex-wrap items-center gap-3">
