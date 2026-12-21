@@ -21,3 +21,11 @@ CREATE TABLE IF NOT EXISTS rate_history (
     card TEXT NOT NULL,
     PRIMARY KEY(model,observed)
 );
+CREATE TABLE IF NOT EXISTS plan_usage (
+    tool TEXT NOT NULL,
+    minutes INTEGER NOT NULL,
+    resets INTEGER NOT NULL,
+    observed INTEGER NOT NULL,
+    used_bps INTEGER NOT NULL,
+    PRIMARY KEY(tool, minutes, resets, observed)
+) WITHOUT ROWID;

@@ -107,6 +107,34 @@ tokonomi query overview --range 30d --json
 TOKONOMI_QUERY_TOKEN=tkq_... tokonomi query usage --hub https://ops.example.com/tokonomi --by machine --json
 ```
 
+### Compare plan usage
+
+**Overview → Plan usage** shows five-hour and seven-day percentages reported on the Hub machine.
+Codex imports readings from available local session logs, including older logs that contain rate limits.
+These readings describe the Codex allowance on a ChatGPT plan. API-equivalent dollar values are calculated separately.
+
+For Claude Code, merge this field into your Claude Code settings on the Hub machine if you have no existing status line.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "tokonomi claude-statusline"
+  }
+}
+```
+
+If you already use a status line, have its script pass a copy of the input JSON to
+`tokonomi claude-statusline` and discard the command's output. Use `--config <path>` if you
+use a custom Tokonomi config. Both commands must use the same database. The command displays
+the percentages and saves only the tool, window duration, percentage, observation and reset times.
+It skips disabled Claude Code sources. Claude history begins with the first reported reading.
+
+**View history** shows the peak observed in each of the last 30 reported windows per tool.
+A window can reset between readings. After reset the meter waits for a new observation.
+Readings assume one account per tool, ignore activity filters and stay local to the Hub.
+Remote Agents do not send these readings.
+
 ### Add a remote machine (optional)
 
 **On the Hub**, [set up a reachable HTTPS URL](https://tokonomi.sh/docs/machines) and restart the Hub. Open **Machines → Add machine** and copy the enrollment command. Keep it private. The one-time token expires in 15 minutes.
