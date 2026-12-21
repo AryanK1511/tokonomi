@@ -73,13 +73,17 @@ jobs:
           fallback: none
       - run: cargo deny --all-features check
 
-  mutants:
-    name: Mutation Testing (PR diff)
+  mutation-plan:
+    name: Plan mutation testing
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 8d022d4e71602598b67452a4180d7f5c33d82a11 # Temporary PR 101 benchmark
           fetch-depth: 0
           persist-credentials: false
       - name: Check if crate Rust sources changed
@@ -91,25 +95,104 @@ jobs:
           if [[ -n "$changed_sources" ]]; then
             git diff "$PR_BASE_SHA...HEAD" > "$RUNNER_TEMP/pr.diff"
             echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        if: steps.changes.outputs.run == 'true'
-        with:
-          toolchain: stable
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         if: steps.changes.outputs.run == 'true'
         with:
-          tool: nextest,cargo-mutants
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: steps.changes.outputs.run == 'true'
-      - name: Run cargo-mutants on PR diff
-        if: steps.changes.outputs.run == 'true'
+          tool: cargo-mutants@27.1.0
+      - name: Allocate one runner per 32 mutants, up to eight
+        id: plan
+        shell: bash
         run: |
+          count=0
+          if [[ -f "$RUNNER_TEMP/pr.diff" ]]; then
+            count=$(cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --no-shuffle --list | wc -l)
+          fi
+          size=$(( (count + 31) / 32 ))
+          if (( size > 8 )); then size=8; fi
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "shards=$(jq -cn --argjson n "$size" '[range($n)]')" >> "$GITHUB_OUTPUT"
+
+  mutation-shard:
+    name: Mutation shard ${{ matrix.index }}
+    needs: [gate, mutation-plan]
+    if: needs.mutation-plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8d022d4e71602598b67452a4180d7f5c33d82a11 # Temporary PR 101 benchmark
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: nextest,cargo-mutants@27.1.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Run cargo-mutants on PR diff
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SHARD: ${{ matrix.index }}/${{ strategy.job-total }}
+        run: |
+          git diff "$PR_BASE_SHA...HEAD" > "$RUNNER_TEMP/pr.diff"
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           test_home=$(mktemp -d)
           trap 'rm -rf -- "$test_home"' EXIT
           export HOME="$test_home"
           # Release tests need the commit SHA in the copied build tree.
-          cargo mutants --copy-vcs=true --in-diff "$RUNNER_TEMP/pr.diff" --test-tool=nextest --timeout-multiplier=3 --no-shuffle
+          cargo mutants --copy-vcs=true --in-diff "$RUNNER_TEMP/pr.diff" \
+            --test-tool=nextest --timeout-multiplier=3 --no-shuffle \
+            --shard "$SHARD" --sharding round-robin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: '!cancelled()'
+        with:
+          name: mutants-${{ matrix.index }}
+          path: mutants.out/outcomes.json
+          if-no-files-found: error
+          overwrite: true
+
+  mutants:
+    name: Mutation Testing (PR diff)
+    needs: [gate, mutation-plan, mutation-shard]
+    if: github.event_name == 'pull_request' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require verification and a valid plan
+        run: |
+          test "${{ needs.gate.result }}" = success
+          test "${{ needs.mutation-plan.result }}" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.mutation-plan.outputs.count != '0'
+        with:
+          pattern: mutants-*
+      - name: Summarize all shards
+        env:
+          EXPECTED: ${{ needs.mutation-plan.outputs.count }}
+          RESULT: ${{ needs.mutation-shard.result }}
+        run: |
+          if [[ "$EXPECTED" == 0 ]]; then
+            echo 'No mutations in this PR.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -nr --argjson expected "$EXPECTED" '
+            def row($label):
+              "| \($label) | \(join(" | ")) |";
+            [inputs | {shard: (input_filename | split("/")[0]),
+                       counts: [.total_mutants, .caught, .missed, .timeout, .unviable]}] as $reports |
+            ($reports | map(.counts) | transpose | map(add)) as $total |
+            "### Mutation testing",
+            "| Shard | Tested | Caught | Missed | Timeout | Unviable |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            ($reports[] | .shard as $name | .counts | row($name)),
+            ($total | row("Total")),
+            (if $total[0] != $expected then error("Incomplete mutation results") else empty end)
+          ' mutants-*/outcomes.json >> "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = success
