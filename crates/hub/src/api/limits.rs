@@ -22,6 +22,7 @@ struct PlanCycle {
 struct PlanReport {
     cycles: Vec<PlanCycle>,
     claude_setup: String,
+    claude_refresh: bool,
     claude_seen: Option<i64>,
     claude_supplied: bool,
 }
@@ -45,21 +46,8 @@ pub(crate) async fn enable_claude(
     State(state): State<HubState>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    use axum::http::{StatusCode, header};
-    // Never accept a command, a file path or a chain request from the browser.
-    let Ok(addr) = state.bind_addr().parse::<std::net::SocketAddr>() else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
-    if !addr.ip().is_loopback()
-        || (host != addr.to_string() && host != format!("localhost:{}", addr.port()))
-        || !headers
-            .get(header::ORIGIN)
-            .is_some_and(|s| s == format!("http://{host}").as_str())
-    {
+    use axum::http::StatusCode;
+    if !local_origin(&state, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if setup(&state, true) == "configured" {
@@ -69,6 +57,62 @@ pub(crate) async fn enable_claude(
     }
 }
 
+fn can_refresh(state: &HubState) -> bool {
+    state.claude_refresh.is_some()
+        && state.local_collection_enabled()
+        && state.with_active(|c| c.server_url.starts_with("http://"))
+        && state.with_document(|c| c.sources.enabled(tokonomi_core::model::Tool::ClaudeCode))
+}
+
+pub(crate) async fn refresh_claude(
+    State(state): State<HubState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    use axum::http::StatusCode;
+    if !local_origin(&state, &headers) || !can_refresh(&state) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let _guard = state
+            .refresh_lock
+            .try_lock()
+            .map_err(|_| "A Claude refresh is already running.")?;
+        let read = state
+            .claude_refresh
+            .ok_or("Claude refresh is unavailable.")?;
+        let rows = read()?;
+        if !can_refresh(&state) {
+            return Err("Local collection was disabled.");
+        }
+        state
+            .store
+            .record_plan_usage(&rows)
+            .map_err(|_| "Could not save the Claude reading.")
+    })
+    .await;
+    match result {
+        Ok(outcome) => Json(outcome.err()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn local_origin(state: &HubState, headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::header;
+    // Never accept a command, a file path or a chain request from the browser.
+    let Ok(addr) = state.bind_addr().parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    addr.ip().is_loopback()
+        && (host == addr.to_string() || host == format!("localhost:{}", addr.port()))
+        && headers
+            .get(header::ORIGIN)
+            .is_some_and(|s| s == format!("http://{host}").as_str())
+}
+
 pub(crate) async fn plan_usage(State(state): State<HubState>) -> Response {
     let line = match state.store.status_line() {
         Ok(v) => v,
@@ -76,6 +120,7 @@ pub(crate) async fn plan_usage(State(state): State<HubState>) -> Response {
     };
     match state.store.plan_usage(state.clock.now_us() / 1_000_000) {
         Ok(rows) => Json(PlanReport {
+            claude_refresh: can_refresh(&state),
             claude_setup: setup(&state, false).to_owned(),
             claude_seen: line.map(|r| r.0),
             claude_supplied: line.is_some_and(|r| r.1),

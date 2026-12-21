@@ -131,6 +131,7 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
         ],
         "integrations" => &[
             "claude enable-usage [--chain] [--config <path>]",
+            "claude refresh [--config <path>]  Send one short Haiku request using your subscription",
             "claude disable-usage",
             "claude status",
             "profile <claude_code|codex> <0-99> [--sync] [--config <path>]",

@@ -115,8 +115,29 @@ Activity between samples can be missed. After a reset, the meter waits for a new
 Activity filters and dollar estimates do not affect these account limits.
 
 Codex reports the Codex allowance on a ChatGPT plan in session logs. Tokonomi imports available
-readings, including older ones. For Claude Code, run the following on the machine where you use
-the terminal CLI, with `tokonomi` on your PATH.
+readings, including older ones.
+
+#### Refresh Claude on demand
+
+Install the native Claude Code CLI and sign in with the same subscription as Claude Desktop.
+Choose **Refresh Claude** under **Overview > Plan usage** on a local HTTP Hub with local
+collection and the Claude Code source enabled. Or run the following on the computer
+with your Claude login (add `--config <path>` for a custom Tokonomi config).
+
+```sh
+tokonomi integrations claude refresh
+```
+
+Each refresh sends a short "Reply OK" request to Haiku and uses some of your allowance.
+It runs in an empty temporary directory with tools and session persistence disabled.
+Tokonomi reads the available five-hour and weekly windows from Claude Code's streamed
+`rate_limit_event` and saves them under the active Claude profile. It does not install
+or run a status line. Desktop alone cannot provide this reading. If the CLI version or
+subscription does not provide current windows, previous readings stay in place.
+
+#### Optional passive tracking
+
+To collect after ordinary Claude Code terminal responses, put `tokonomi` on your PATH and run:
 
 ```sh
 tokonomi integrations claude status

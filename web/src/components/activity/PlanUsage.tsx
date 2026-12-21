@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type PlanCycle, useEnableClaudeMutation, usePlanUsageQuery } from "@/api/hub/plan-usage";
+import { type PlanCycle, useEnableClaudeMutation, usePlanUsageQuery, useRefreshClaudeMutation } from "@/api/hub/plan-usage";
 import { useCatalog } from "@/components/integrations/Catalog";
 import { useActivity } from "@/lib/activity";
 import "./plan-usage.css";
@@ -14,6 +14,22 @@ function percent(value: number) {
   return value / 100 + "%";
 }
 
+function RefreshClaude() {
+  const refresh = useRefreshClaudeMutation();
+  return (
+    <div className="plan-refresh caption">
+      <button className="breakdown-toggle" type="button" disabled={refresh.isPending}
+        onClick={() => refresh.mutate()}>
+        {refresh.isPending ? "Refreshing Claude\u2026" : "Refresh Claude"}
+      </button>
+      <p>Uses a small amount of your plan. Sends "Reply OK" through Claude Code on this computer.</p>
+      {refresh.isError || refresh.data ? (
+        <p role="alert">{refresh.data || "Could not confirm the refresh. Check your connection and latest reading."}</p>
+      ) : refresh.isSuccess && <p role="status">Claude usage refreshed.</p>}
+    </div>
+  );
+}
+
 export function ClaudeSetup() {
   const { data } = usePlanUsageQuery();
   const enable = useEnableClaudeMutation();
@@ -22,6 +38,10 @@ export function ClaudeSetup() {
   return (
     <details className="caption plan-setup">
       <summary>Set up Claude Code plan tracking</summary>
+      <p>For a one-time reading, run <code>tokonomi integrations claude refresh</code>.
+        Use the same Claude subscription in the CLI and Desktop. Each refresh sends a short
+        Haiku request and uses a small amount of your plan. Passive tracking is optional.</p>
+      <h4 className="mt-3">Passive tracking</h4>
       {data?.claude_setup === "available" && (
         <div className="my-2">
           <p>Add the Tokonomi status line to this Hub user's Claude Code settings.
@@ -90,7 +110,7 @@ export function PlanUsage() {
     return options.includes(selected[tool]) ? selected[tool] : options[0];
   };
   const data = report.cycles.filter(row => row.profile === activeProfile(row.tool));
-  if (!data.length && !report.claude_seen) return <Setup />;
+  if (!data.length && !report.claude_seen && !report.claude_refresh) return <Setup />;
 
   const date = new Intl.DateTimeFormat("en-US", {
     timeZone: zone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -116,6 +136,7 @@ export function PlanUsage() {
             ? !live ? "Waiting for a new window"
               : now - latest.observed * 1000 > 3600000 ? "Last reading over an hour ago" : "Reading received"
             : tool === "codex" ? "Waiting for a Codex limit record"
+              : report.claude_refresh ? "Refresh to get a reading"
               : report.claude_setup === "configured" && !report.claude_seen ? "Waiting for a CLI response"
               : !report.claude_seen ? "Check setup or start a CLI session"
                 : "Status line detected. Waiting for limits";
@@ -149,6 +170,7 @@ export function PlanUsage() {
                   </div>
                 );
               })}
+              {tool === "claude_code" && report.claude_refresh && <RefreshClaude />}
             </div>
           );
         })}

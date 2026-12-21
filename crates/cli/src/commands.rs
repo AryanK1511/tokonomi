@@ -1,4 +1,5 @@
 pub(crate) mod agent;
+pub(crate) mod claude_refresh;
 #[cfg(feature = "hub")]
 pub(crate) mod hub;
 pub(crate) mod local;

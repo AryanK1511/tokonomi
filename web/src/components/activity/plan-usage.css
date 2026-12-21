@@ -28,6 +28,17 @@
   min-width: 11ch;
   text-align: right;
 }
+.plan-refresh {
+  margin-top: 14px;
+}
+.plan-refresh p {
+  margin-top: 4px;
+  max-width: 52ch;
+}
+.plan-refresh button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
 .plan-history .page-line {
   margin-bottom: 8px;
 }

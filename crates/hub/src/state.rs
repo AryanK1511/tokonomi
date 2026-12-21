@@ -17,8 +17,12 @@ struct CatalogState {
     history: Arc<PriceHistory>,
 }
 
+type Refresh = fn() -> Result<Vec<tokonomi_store::PlanUsage>, &'static str>;
+
 #[derive(Clone)]
 pub struct HubState {
+    pub(crate) claude_refresh: Option<Refresh>,
+    pub(crate) refresh_lock: Arc<Mutex<()>>,
     pub(crate) claude_setup: Option<fn(bool) -> &'static str>,
     pub(crate) login_limits: Arc<Mutex<crate::owner::LoginLimits>>,
     pub(crate) store: Arc<HubStore>,
@@ -43,6 +47,11 @@ impl fmt::Debug for HubState {
 }
 
 impl HubState {
+    pub fn with_claude_refresh(mut self, refresh: Refresh) -> Self {
+        self.claude_refresh = Some(refresh);
+        self
+    }
+
     /// The CLI provides this only on a local Hub with matching user settings.
     pub fn with_claude_setup(mut self, setup: fn(bool) -> &'static str) -> Self {
         self.claude_setup = Some(setup);
@@ -62,6 +71,8 @@ impl HubState {
         let data_version = store.data_version().map_err(store_err)?;
         Ok(Self {
             claude_setup: None,
+            claude_refresh: None,
+            refresh_lock: Default::default(),
             login_limits: Default::default(),
             store: Arc::new(store),
             blobs: Arc::new(LocalFsBlobStore::new(data_dir)),

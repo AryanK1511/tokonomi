@@ -15,6 +15,16 @@ pub(crate) fn run(args: &[String], now: jiff::Timestamp) -> Result<String, CliEr
         [prefix @ .., flag, file] if flag == "--config" => (prefix, Some(Path::new(file))),
         _ => (args, None),
     };
+    if matches!(args,[name, op] if name=="claude" && op=="refresh") {
+        let cfg = load_config(path, &default_config_path())?;
+        if !cfg.sources.enabled(Tool::ClaudeCode) {
+            return Err(invalid("Enable the Claude Code source in Tokonomi first"));
+        }
+        let store = TokonomiStore::open(&cfg.db_path.unwrap_or_else(default_db_path))?;
+        let samples = super::claude_refresh::read().map_err(invalid)?;
+        store.record_plan_usage(&samples)?;
+        return Ok(super::statusline::display(&samples));
+    }
     if let [op, id, n, opts @ ..] = args
         && op == "profile"
     {

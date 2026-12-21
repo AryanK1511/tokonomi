@@ -294,6 +294,9 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
         }
         ["serve"] | ["serve", "--no-scan"] => {
             let mut hub = load_config(open_hub(&db)?, &config)?;
+            if hub.bind_addr().parse::<std::net::SocketAddr>().is_ok_and(|addr|addr.ip().is_loopback()) {
+                hub = hub.with_claude_refresh(super::claude_refresh::read);
+            }
             if !no_scan && hub.local_collection_enabled() && config == default_config_path()
                 && db == default_db(None) && hub.bind_addr().parse::<std::net::SocketAddr>().is_ok_and(|addr|addr.ip().is_loopback()) {
                 hub = hub.with_claude_setup(super::plans::local_setup);

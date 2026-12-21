@@ -58,7 +58,11 @@ fn collect(
     let samples = tokonomi_integrations::parsers::claude::status_limits(&value, now.as_second());
     let db = config.db_path.unwrap_or_else(default_db_path);
     TokonomiStore::open(&db)?.record_status_line(&samples, now.as_second())?;
-    Ok(samples
+    Ok(display(&samples))
+}
+
+pub(super) fn display(samples: &[tokonomi_store::PlanUsage]) -> String {
+    samples
         .iter()
         .map(|s| {
             format!(
@@ -69,5 +73,5 @@ fn collect(
             )
         })
         .collect::<Vec<_>>()
-        .join(" · "))
+        .join(" · ")
 }

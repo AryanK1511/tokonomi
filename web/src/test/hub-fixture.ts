@@ -809,8 +809,12 @@ class HubFixture {
   configVersion = 1;
   parseError: string | null = null;
 
+  refreshClaude(): string | null {
+    return null;
+  }
+
   getPlanUsage(): import("@/api/hub/plan-usage").PlanReport {
-    return { cycles: [], claude_setup: "manual", claude_seen: null, claude_supplied: false };
+    return { cycles: [], claude_refresh: false, claude_setup: "manual", claude_seen: null, claude_supplied: false };
   }
 
   reset(): void {
