@@ -120,6 +120,7 @@ const routes: Array<[method: string, path: RegExp, handler: Handler]> = [
     /^\/api\/v1\/plan-usage$/,
     () => json(f.getPlanUsage()),
   ],
+  ["POST", /^\/api\/v1\/plan-usage\/claude$/, () => json(true)],
   [
     "GET",
     /^\/api\/v1\/overview$/,

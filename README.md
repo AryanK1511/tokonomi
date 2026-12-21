@@ -109,31 +109,61 @@ TOKONOMI_QUERY_TOKEN=tkq_... tokonomi query usage --hub https://ops.example.com/
 
 ### Compare plan usage
 
-**Overview → Plan usage** shows five-hour and seven-day percentages reported on the Hub machine.
-Codex imports readings from available local session logs, including older logs that contain rate limits.
-These readings describe the Codex allowance on a ChatGPT plan. API-equivalent dollar values are calculated separately.
+**Overview** shows the latest five-hour and weekly percentages each tool reports.
+**View history** shows the highest reading observed in each of the last 30 windows per tool and profile.
+Activity between samples can be missed. After a reset, the meter waits for a new reading.
+Activity filters and dollar estimates do not affect these account limits.
 
-For Claude Code, merge this field into your Claude Code settings on the Hub machine if you have no existing status line.
+Codex reports the Codex allowance on a ChatGPT plan in session logs. Tokonomi imports available
+readings, including older ones. For Claude Code, run the following on the machine where you use
+the terminal CLI, with `tokonomi` on your PATH.
 
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "tokonomi claude-statusline"
-  }
-}
+```sh
+tokonomi integrations claude status
+tokonomi integrations claude enable-usage
 ```
 
-If you already use a status line, have its script pass a copy of the input JSON to
-`tokonomi claude-statusline` and discard the command's output. Use `--config <path>` if you
-use a custom Tokonomi config. Both commands must use the same database. The command displays
-the percentages and saves only the tool, window duration, percentage, observation and reset times.
-It skips disabled Claude Code sources. Claude history begins with the first reported reading.
+On a loopback HTTP Hub using the default configuration and local collection, you can also open
+**Integrations > Claude Code > Set up Claude Code plan tracking** and select **Enable on this Hub**
+if Claude's settings directory exists and no user status line is configured. This changes the Hub
+user's settings. Use the CLI for other machines or a Hub running under a different user.
 
-**View history** shows the peak observed in each of the last 30 reported windows per tool.
-A window can reset between readings. After reset the meter waits for a new observation.
-Readings assume one account per tool, ignore activity filters and stay local to the Hub.
-Remote Agents do not send these readings.
+The setup command adds a [Claude Code status line](https://code.claude.com/docs/en/statusline)
+to the user settings under `CLAUDE_CONFIG_DIR` or `~/.claude`. Use `--config <path>` for a custom
+Tokonomi configuration. The collector and the Hub or Agent must use the same database.
+After an eligible API response, Claude Code supplies the percentage and reset time for each
+available window. The collector records these fields, observation time, tool and numeric profile.
+It also records when it last ran and whether any limits were present. Claude history starts
+with the first reading. Desktop activity can count toward a shared allowance, but Desktop Chat
+and Cowork alone do not run the terminal status line.
+
+Existing status lines are left alone by default. For a simple command, opt into
+`tokonomi integrations claude enable-usage --chain` to pipe the original input through
+`tokonomi claude-statusline --forward` to your command. It still gets the input if storage fails.
+Keep Tokonomi on PATH. For a complex script, pass a copy of its JSON input to
+`tokonomi claude-statusline` and discard the output instead. Run
+`tokonomi integrations claude disable-usage` before uninstalling to remove the integration
+or restore the original command. History stays in the database.
+
+#### Multiple accounts and computers
+
+Profile 0 is local only. Before switching accounts, choose a separate number (1 through 99) for
+each account and tool. Tokonomi cannot infer an account change from a percentage. Selection applies
+to observations from that time forward. Use the same number on machines sharing the same account.
+Choose a profile on Overview to compare its readings. Percentages are never added together.
+
+```sh
+tokonomi integrations profile claude_code 1
+tokonomi integrations profile codex 2
+# On an enrolled Agent, explicitly share future readings for this profile
+tokonomi integrations profile claude_code 1 --sync
+```
+
+Repeat without `--sync` to turn off sharing. Sharing requires a compatible Hub, enabled usage sync,
+an allowed tool and no project exclusions, because these readings cover the whole account.
+An Agent sends only the measurement fields and numeric profile. Use unique numbers across the
+Hub for unrelated accounts. Only the selected sharing profile uploads its queued readings.
+Selecting it again with sharing enabled resumes outstanding uploads.
 
 ### Add a remote machine (optional)
 

@@ -293,7 +293,11 @@ pub fn run_hub_with(args: &[String], installer: &dyn ServiceInstaller) -> Result
             Ok(format!("Revoked query token {token_id}\n"))
         }
         ["serve"] | ["serve", "--no-scan"] => {
-            let hub = load_config(open_hub(&db)?, &config)?;
+            let mut hub = load_config(open_hub(&db)?, &config)?;
+            if !no_scan && hub.local_collection_enabled() && config == default_config_path()
+                && db == default_db(None) && hub.bind_addr().parse::<std::net::SocketAddr>().is_ok_and(|addr|addr.ip().is_loopback()) {
+                hub = hub.with_claude_setup(super::plans::local_setup);
+            }
             let collector: Option<LocalCollectorFn> = if !no_scan && hub.local_collection_enabled() {
                 let local=hub.clone();
                 let archive=std::sync::Arc::new(tokonomi_core::blob::LocalFsBlobStore::new(db.parent().unwrap_or(std::path::Path::new("."))));

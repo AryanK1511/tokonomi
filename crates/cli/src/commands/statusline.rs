@@ -4,6 +4,39 @@ use std::path::Path;
 use tokonomi_store::TokonomiStore;
 
 pub(crate) fn record(args: &[String], now: jiff::Timestamp) -> Result<String, CliError> {
+    use std::io::{IsTerminal, Read, Write};
+    let forward = args.first().is_some_and(|a| a == "--forward");
+    let mut input = Vec::new();
+    if forward {
+        if std::io::stdout().is_terminal() {
+            return Err(CliError::Args(
+                "--forward requires a pipe to your existing status line".into(),
+            ));
+        }
+        std::io::stdin()
+            .read_to_end(&mut input)
+            .map_err(crate::config::ConfigError::Io)?;
+        std::io::stdout()
+            .write_all(&input)
+            .map_err(crate::config::ConfigError::Io)?;
+        std::io::stdout()
+            .flush()
+            .map_err(crate::config::ConfigError::Io)?;
+        // Forward first. A disabled source, unreadable config or unavailable database
+        // must never take the user's original status line down.
+        if collect(&args[1..], now, input.as_slice()).is_err() {
+            eprintln!("Tokonomi could not save the plan reading.");
+        }
+        return Ok(String::new());
+    }
+    collect(args, now, std::io::stdin().lock())
+}
+
+fn collect(
+    args: &[String],
+    now: jiff::Timestamp,
+    input: impl std::io::Read,
+) -> Result<String, CliError> {
     let path = match args {
         [] => None,
         [flag, path] if flag == "--config" => Some(Path::new(path)),
@@ -14,7 +47,7 @@ pub(crate) fn record(args: &[String], now: jiff::Timestamp) -> Result<String, Cl
         }
     };
     let config = load_config(path, &default_config_path())?;
-    let value = serde_json::from_reader(std::io::stdin().lock())
+    let value = serde_json::from_reader(input)
         .map_err(|_| CliError::Args("Expected Claude Code status line JSON on stdin".into()))?;
     if !config
         .sources
@@ -23,11 +56,8 @@ pub(crate) fn record(args: &[String], now: jiff::Timestamp) -> Result<String, Cl
         return Ok(String::new());
     }
     let samples = tokonomi_integrations::parsers::claude::status_limits(&value, now.as_second());
-    if samples.is_empty() {
-        return Ok(String::new());
-    }
     let db = config.db_path.unwrap_or_else(default_db_path);
-    TokonomiStore::open(&db)?.record_plan_usage(&samples)?;
+    TokonomiStore::open(&db)?.record_status_line(&samples, now.as_second())?;
     Ok(samples
         .iter()
         .map(|s| {

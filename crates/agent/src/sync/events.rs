@@ -225,6 +225,7 @@ impl EventSyncer {
         let mut events_synced = 0u64;
         let mut cursor: Option<(Timestamp, String)> = None;
         loop {
+            let mut plans = Vec::new();
             let policy = client.policy().filter(|_| !heartbeat);
             let (endpoint, body, mut batch) = if let Some(remote) = &policy {
                 let filter = client.filter(capture, sync, remote);
@@ -279,12 +280,18 @@ impl EventSyncer {
                         }
                     }
                 }
-                if batch.is_empty() {
+                if batch.is_empty() && client.supports_plans() && filter.exclude_projects.is_empty()
+                {
+                    plans = store.pending_plans(&filter.tools)?;
+                }
+                if batch.is_empty() && plans.is_empty() {
                     break;
                 }
                 #[derive(Serialize)]
                 struct Ingest<'a> {
                     events: &'a [UsageEvent],
+                    #[serde(skip_serializing_if = "Vec::is_empty")]
+                    plans: &'a Vec<tokonomi_store::PlanUsage>,
                     #[serde(skip_serializing_if = "Vec::is_empty")]
                     corrections: Vec<&'a tokonomi_store::Correction>,
                 }
@@ -303,6 +310,7 @@ impl EventSyncer {
                 }
                 let body = serde_json::to_string(&Ingest {
                     events: &wire,
+                    plans: &plans,
                     corrections,
                 })?;
                 // The live settings or the other transport's policy may have changed
@@ -352,6 +360,14 @@ impl EventSyncer {
                     }
                     self.backoff.reset();
                     self.next_retry_at = None;
+                    if !plans.is_empty() {
+                        let ack: serde_json::Value = serde_json::from_str(&resp.body)?;
+                        if ack["plans_saved"].as_u64() != u64::try_from(plans.len()).ok() {
+                            break;
+                        }
+                        store.acknowledge_plans(&plans)?;
+                        batches_sent += 1;
+                    }
                     if !batch.is_empty() {
                         batches_sent += 1;
                         batch.retain(|e| {
@@ -531,6 +547,46 @@ mod tests {
             machine_secret: "tks_1".to_owned(),
         };
         Ok((HubClient::new(creds, Box::new(transport), false)?, seen))
+    }
+
+    #[test]
+    fn profile_upload_requires_capability_and_acknowledgement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = TokonomiStore::open_in_memory()?;
+        let tool = Tool::ClaudeCode;
+        store.select_profile(tool, 2, 1, true)?;
+        let row = tokonomi_store::PlanUsage::new(tool, 300, 20, 30, 4000).ok_or("missing")?;
+        store.record_plan_usage(&[row])?;
+        let advertised =
+            r#"{"collection_policy":{"tools":["claude_code"]},"capabilities":{"plan_usage":true}}"#;
+        let ack = r#"{"collection_policy":{"tools":["claude_code"]},"plans_saved":1}"#;
+        for (capability, reply, count) in [
+            (POLICY, POLICY, 1),
+            (advertised, POLICY, 1),
+            (advertised, ack, 0),
+        ] {
+            let (mut hub, seen) = client(&[(200, capability), (200, reply)])?;
+            EventSyncer::new().drain_once(
+                &mut store,
+                &mut hub,
+                &tokonomi_integrations::config::default_capture(),
+                &SyncPolicy::default(),
+                Instant::now(),
+                Timestamp::UNIX_EPOCH,
+                &mut ZeroRng,
+            )?;
+            assert_eq!(store.pending_plans(&[tool])?.len(), count);
+            let calls = seen.lock().map_err(|e| e.to_string())?;
+            if capability == POLICY {
+                assert_eq!(calls.len(), 1);
+            } else {
+                let body: serde_json::Value = serde_json::from_str(&calls[1].1)?;
+                assert_eq!(body["plans"][0]["profile"], 2);
+                assert_eq!(body["plans"][0]["used_bps"], 4000);
+                assert_eq!(body["events"], serde_json::json!([]));
+            }
+        }
+        Ok(())
     }
 
     fn event(key: &str) -> UsageEvent {

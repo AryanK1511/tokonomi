@@ -1,12 +1,16 @@
 use crate::{StoreError, TokonomiStore};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Text};
+use serde::{Deserialize, Serialize};
 use tokonomi_core::model::Tool;
 
-#[derive(Debug, QueryableByName)]
+#[derive(Debug, QueryableByName, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct PlanUsage {
     #[diesel(sql_type = Text)]
     pub tool: String,
+    #[diesel(sql_type = BigInt)]
+    pub profile: i64,
     #[diesel(sql_type = BigInt)]
     pub minutes: i64,
     #[diesel(sql_type = BigInt)]
@@ -35,6 +39,7 @@ impl PlanUsage {
         }
         Some(Self {
             tool: tool.as_str().to_owned(),
+            profile: 0,
             minutes,
             observed,
             resets,
@@ -43,18 +48,133 @@ impl PlanUsage {
     }
 }
 
+#[derive(QueryableByName)]
+struct Profile {
+    #[diesel(sql_type = BigInt)]
+    profile: i64,
+    #[diesel(sql_type = BigInt)]
+    share: i64,
+}
+
 pub(crate) fn record(conn: &mut SqliteConnection, samples: &[PlanUsage]) -> QueryResult<()> {
-    for s in samples {
-        diesel::sql_query("INSERT INTO plan_usage(tool,minutes,resets,observed,used_bps) VALUES(?,?,?,?,?)
-            ON CONFLICT(tool,minutes,resets,observed) DO UPDATE SET used_bps = max(used_bps,excluded.used_bps)
-            WHERE excluded.used_bps > used_bps")
-            .bind::<Text,_>(&s.tool).bind::<BigInt,_>(s.minutes).bind::<BigInt,_>(s.resets)
-            .bind::<BigInt,_>(s.observed).bind::<BigInt,_>(s.used_bps).execute(conn)?;
+    for sample in samples {
+        let slot = diesel::sql_query("SELECT profile,share FROM plan_profiles WHERE tool=? AND since<=? ORDER BY since DESC LIMIT 1")
+            .bind::<Text,_>(&sample.tool).bind::<BigInt,_>(sample.observed)
+            .get_result::<Profile>(conn).optional()?;
+        let mut row = sample.clone();
+        if let Some(p) = &slot {
+            row.profile = p.profile;
+        }
+        insert(conn, &row, slot.is_some_and(|p| p.share == 1))?;
     }
     Ok(())
 }
 
+fn insert(conn: &mut SqliteConnection, s: &PlanUsage, share: bool) -> QueryResult<()> {
+    diesel::sql_query("INSERT INTO plan_usage(tool,profile,minutes,resets,observed,used_bps,pending) VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(tool,profile,minutes,resets,observed) DO UPDATE SET used_bps=excluded.used_bps,pending=excluded.pending
+        WHERE excluded.used_bps > used_bps")
+        .bind::<Text,_>(&s.tool).bind::<BigInt,_>(s.profile).bind::<BigInt,_>(s.minutes).bind::<BigInt,_>(s.resets)
+        .bind::<BigInt,_>(s.observed).bind::<BigInt,_>(s.used_bps).bind::<BigInt,_>(i64::from(share)).execute(conn)?;
+    Ok(())
+}
+
 impl TokonomiStore {
+    pub fn select_profile(
+        &self,
+        tool: Tool,
+        profile: u8,
+        since: i64,
+        share: bool,
+    ) -> Result<(), StoreError> {
+        if profile > 99 || (profile == 0 && share) {
+            return Err(StoreError::Other("Invalid plan profile".into()));
+        }
+        diesel::sql_query(
+            "INSERT INTO plan_profiles(tool,since,profile,share) VALUES(?,?,?,?)
+            ON CONFLICT(tool,since) DO UPDATE SET profile=excluded.profile,share=excluded.share",
+        )
+        .bind::<Text, _>(tool.as_str())
+        .bind::<BigInt, _>(since)
+        .bind::<BigInt, _>(i64::from(profile))
+        .bind::<BigInt, _>(i64::from(share))
+        .execute(&mut *self.conn()?)?;
+        Ok(())
+    }
+
+    pub fn pending_plans(&self, tools: &[Tool]) -> Result<Vec<PlanUsage>, StoreError> {
+        let mut rows = Vec::new();
+        let mut conn = self.conn()?;
+        for tool in tools {
+            if rows.len() >= 100 {
+                break;
+            }
+            let page=diesel::sql_query("SELECT u.* FROM plan_usage u
+                JOIN plan_profiles p ON u.tool=p.tool AND u.profile=p.profile
+                WHERE u.pending=1 AND u.tool=? AND p.share=1 AND p.since=(SELECT max(since) FROM plan_profiles WHERE tool=u.tool)
+                ORDER BY u.observed LIMIT ?")
+                .bind::<Text,_>(tool.as_str()).bind::<BigInt,_>(100-i64::try_from(rows.len()).unwrap_or(100))
+                .load::<PlanUsage>(&mut *conn)?;
+            rows.extend(page);
+        }
+        Ok(rows)
+    }
+
+    pub fn acknowledge_plans(&self, rows: &[PlanUsage]) -> Result<(), StoreError> {
+        self.conn()?.immediate_transaction(|conn|{
+            for s in rows {
+                diesel::sql_query("UPDATE plan_usage SET pending=2 WHERE tool=? AND profile=? AND minutes=? AND resets=? AND observed=? AND used_bps=? AND pending=1")
+                    .bind::<Text,_>(&s.tool).bind::<BigInt,_>(s.profile).bind::<BigInt,_>(s.minutes).bind::<BigInt,_>(s.resets)
+                    .bind::<BigInt,_>(s.observed).bind::<BigInt,_>(s.used_bps).execute(conn)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn ingest_plans(&self, rows: &[PlanUsage]) -> Result<(), StoreError> {
+        self.conn()?.immediate_transaction(|conn| {
+            for s in rows {
+                insert(conn, s, false)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn record_status_line(&self, rows: &[PlanUsage], now: i64) -> Result<(), StoreError> {
+        self.conn()?.immediate_transaction(|conn|{
+            // Claude can render several times per second from the same response.
+            for s in rows {
+                let last=diesel::sql_query("SELECT * FROM plan_usage WHERE tool=? AND minutes=? AND resets=?
+                    AND profile=coalesce((SELECT profile FROM plan_profiles WHERE tool=? AND since<=? ORDER BY since DESC LIMIT 1),0)
+                    ORDER BY observed DESC LIMIT 1")
+                    .bind::<Text,_>(&s.tool).bind::<BigInt,_>(s.minutes).bind::<BigInt,_>(s.resets)
+                    .bind::<Text,_>(&s.tool).bind::<BigInt,_>(now).get_result::<PlanUsage>(conn).optional()?;
+                if !last.is_some_and(|r|r.used_bps==s.used_bps && now-r.observed<300){
+                    record(conn,std::slice::from_ref(s))?;
+                }
+            }
+            diesel::sql_query("INSERT INTO status_line(singleton,seen,supplied) VALUES(1,?,?)
+                ON CONFLICT(singleton) DO UPDATE SET seen=excluded.seen,supplied=excluded.supplied
+                WHERE excluded.seen>=seen+300 OR excluded.supplied!=supplied")
+                .bind::<BigInt,_>(now).bind::<BigInt,_>(i64::from(!rows.is_empty())).execute(conn)?;
+            Ok(())
+        })
+    }
+
+    pub fn status_line(&self) -> Result<Option<(i64, bool)>, StoreError> {
+        #[derive(QueryableByName)]
+        struct Status {
+            #[diesel(sql_type=BigInt)]
+            seen: i64,
+            #[diesel(sql_type=BigInt)]
+            supplied: i64,
+        }
+        Ok(diesel::sql_query("SELECT seen,supplied FROM status_line")
+            .get_result::<Status>(&mut *self.conn()?)
+            .optional()?
+            .map(|s| (s.seen, s.supplied != 0)))
+    }
+
     pub fn record_plan_usage(&self, samples: &[PlanUsage]) -> Result<(), StoreError> {
         Ok(self
             .conn()?
@@ -71,11 +191,11 @@ impl TokonomiStore {
             peak: i64,
         }
         let cycles = diesel::sql_query("WITH periods AS (
-            SELECT tool, minutes, resets, max(observed) AS observed, max(used_bps) AS peak,
-              row_number() OVER (PARTITION BY tool, minutes ORDER BY max(observed) DESC, resets DESC) AS n
-            FROM plan_usage WHERE observed <= ? GROUP BY tool, minutes, resets
-        ) SELECT tool, minutes, resets, observed, used_bps, peak FROM periods
-          JOIN plan_usage USING(tool, minutes, resets, observed)
+            SELECT tool, profile, minutes, resets, max(observed) AS observed, max(used_bps) AS peak,
+              row_number() OVER (PARTITION BY tool, profile, minutes ORDER BY max(observed) DESC, resets DESC) AS n
+            FROM plan_usage WHERE observed <= ? GROUP BY tool, profile, minutes, resets
+        ) SELECT tool, profile, minutes, resets, observed, used_bps, peak FROM periods
+          JOIN plan_usage USING(tool, profile, minutes, resets, observed)
           WHERE n <= 30 ORDER BY observed DESC, resets DESC")
           .bind::<BigInt,_>(now).load::<Cycle>(&mut *self.conn()?)?;
         Ok(cycles.into_iter().map(|c| (c.latest, c.peak)).collect())
@@ -85,6 +205,36 @@ impl TokonomiStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_separate_accounts_and_keep_remote_replays_out_of_the_queue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let local = TokonomiStore::open_in_memory()?;
+        let hub = TokonomiStore::open_in_memory()?;
+        let tool = Tool::ClaudeCode;
+        let sample = |t| PlanUsage::new(tool, 300, t, 900, 2500).ok_or("invalid");
+        local.record_status_line(&[sample(1)?], 1)?;
+        local.select_profile(tool, 1, 2, true)?;
+        local.record_status_line(&[sample(3)?], 3)?;
+        local.record_status_line(&[sample(4)?], 4)?;
+        assert!(local.pending_plans(&[Tool::Codex])?.is_empty());
+        let rows = local.pending_plans(&[tool])?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].observed, 3);
+        assert_eq!(local.plan_usage(10)?.len(), 2);
+        local.select_profile(tool, 2, 5, false)?;
+        local.record_status_line(&[sample(6)?], 6)?;
+        assert!(local.pending_plans(&[tool])?.is_empty());
+        hub.ingest_plans(&rows)?;
+        hub.ingest_plans(&rows)?;
+        assert!(hub.pending_plans(&[tool])?.is_empty());
+        assert_eq!(hub.plan_usage(10)?.len(), 1);
+        local.select_profile(tool, 1, 7, true)?;
+        assert_eq!(local.pending_plans(&[tool])?.len(), 1);
+        local.acknowledge_plans(&rows)?;
+        assert!(local.pending_plans(&[tool])?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn readings_follow_scan_rollback_and_keep_peaks_across_resets() -> Result<(), StoreError> {
