@@ -10,6 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Covers: R-PLAN-10
 it("separates expired, missing and zero readings and switches history windows", async () => {
   hubFixture.reset();
   vi.stubGlobal("fetch", hubFetchMock);
@@ -33,6 +34,7 @@ it("separates expired, missing and zero readings and switches history windows", 
   expect(panel.queryByText("4%")).toBeNull();
 });
 
+// Covers: R-PLAN-10
 it("keeps account profiles separate when reviewing peaks", async () => {
   hubFixture.reset();
   vi.stubGlobal("fetch", hubFetchMock);
@@ -54,6 +56,7 @@ it("keeps account profiles separate when reviewing peaks", async () => {
   expect(panel.queryByText("40%")).toBeNull();
 });
 
+// Covers: R-PLAN-10
 it("only offers local enablement when the Hub has verified there is no conflicting line", async () => {
   hubFixture.reset();
   vi.stubGlobal("fetch", hubFetchMock);
@@ -72,6 +75,7 @@ it("only offers local enablement when the Hub has verified there is no conflicti
 });
 
 // Covers: R-NAV-2
+// Covers: R-PLAN-10
 it("reloads saved readings with one GET and never requests an agent action", async () => {
   hubFixture.reset();
   const fetch = vi.fn(hubFetchMock);

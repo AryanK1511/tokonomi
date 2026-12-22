@@ -111,7 +111,9 @@ impl Legacy {
             "tokens":{"input_tokens":6,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":4,"cache_write_5m_tokens":0,"cache_write_1h_tokens":0}
         }))?;
         for (path, second, total) in [(&first, 1, 15), (&dir.path().join("b.jsonl.zst"), 2, 30)] {
-            let data = log(&response(second, total));
+            let mut sample: serde_json::Value = serde_json::from_str(&response(second, total))?;
+            sample["payload"]["rate_limits"] = json!({"limit_id":"codex","primary":{"window_minutes":300,"resets_at":1772367000, "used_percent":if second==1 {41.25}else{32.5}}});
+            let data = log(&format!("{sample}\n"));
             archive(path, &data)?;
             let checkpoint = json!({"session_id":"split","active_model":"gpt-5","project":"/repo","is_subagent":false,
                 "event_seq":1,"last_total":{"input_tokens":total/3*2,"cached_input_tokens":total/15*4,"cache_write_input_tokens":0,
@@ -151,7 +153,7 @@ impl Legacy {
     }
 }
 
-// Covers: R-DISC-8 R-STOR-40 R-CX-8
+// Covers: R-DISC-8 R-STOR-40 R-CX-8 R-PLAN-1 R-PLAN-6
 #[test]
 fn completed_archive_cursors_are_repaired_once_without_resetting_traces_or_identity() -> ResultTest
 {
@@ -172,12 +174,18 @@ fn completed_archive_cursors_are_repaired_once_without_resetting_traces_or_ident
         ["2026-03-01T12:00:01Z", "2026-03-01T12:00:02Z"]
     );
     assert_eq!(store.list_sessions(None)?[0].tokens.total(), 30);
-    assert_eq!(legacy.scan()?.events_upserted, 0);
+    for _ in 0..2 {
+        let cycles = store.plan_usage(i64::MAX)?;
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].0.used_bps, 3250);
+        assert_eq!(cycles[0].1, 4125);
+        assert_eq!(legacy.scan()?.events_upserted, 0);
+    }
     assert_eq!(store.query_local_events(&QueryFilter::default())?, rows);
     Ok(())
 }
 
-// Covers: R-DISC-9 R-STOR-40
+// Covers: R-DISC-9 R-STOR-40 R-PLAN-6
 #[test]
 fn missing_archive_keeps_prior_usage_warns_and_retries_when_restored() -> ResultTest {
     let legacy = Legacy::new()?;
@@ -199,13 +207,15 @@ fn missing_archive_keeps_prior_usage_warns_and_retries_when_restored() -> Result
             .iter()
             .any(|w| w.message.to_lowercase().contains("codex") && !w.message.contains("/repo"))
     );
+    assert!(store.plan_usage(i64::MAX)?.is_empty());
     fs::write(&legacy.first, original)?;
     legacy.scan()?;
+    assert_eq!(store.plan_usage(i64::MAX)?.len(), 1);
     assert_eq!(store.list_sessions(None)?[0].tokens.total(), 30);
     Ok(())
 }
 
-// Covers: R-STOR-40 R-DISC-8
+// Covers: R-STOR-40 R-DISC-8 R-PLAN-6
 #[test]
 fn failed_replacement_preserves_old_cursor_and_rollup_until_successful_retry() -> ResultTest {
     let legacy = Legacy::new()?;
@@ -215,6 +225,7 @@ fn failed_replacement_preserves_old_cursor_and_rollup_until_successful_retry() -
     let conn = rusqlite::Connection::open(&legacy.db)?;
     conn.execute_batch("CREATE TRIGGER reject_repair BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
     let _attempt = legacy.scan();
+    assert!(store.plan_usage(i64::MAX)?.is_empty());
     assert_eq!(store.get_source_cursor(&path)?, before);
     assert_eq!(store.list_sessions(None)?[0].tokens.total(), 15);
     assert_eq!(
@@ -223,6 +234,7 @@ fn failed_replacement_preserves_old_cursor_and_rollup_until_successful_retry() -
     );
     conn.execute_batch("DROP TRIGGER reject_repair;")?;
     legacy.scan()?;
+    assert_eq!(store.plan_usage(i64::MAX)?.len(), 1);
     assert_eq!(store.list_sessions(None)?[0].tokens.total(), 30);
     Ok(())
 }
@@ -309,4 +321,48 @@ proptest::proptest! {
         let ids=full.events.iter().map(|e|&e.event_id).collect::<std::collections::BTreeSet<_>>();
         proptest::prop_assert_eq!(ids.len(),prefix+suffix);
     }
+}
+
+// Covers: R-PLAN-7
+#[test]
+fn shared_windows_wait_for_capability_and_matching_acknowledgement() -> ResultTest {
+    let dir = TempDir::new()?;
+    let mut store = TokonomiStore::open(&dir.path().join("plans.sqlite"))?;
+    store.select_profile(Tool::Codex, 3, 1, true)?;
+    let row = tokonomi_store::PlanUsage::new(Tool::Codex, 300, 10, 50, 4250).ok_or("window")?;
+    store.record_plan_usage(&[row])?;
+    let advertised =
+        r#"{"collection_policy":{"tools":["codex"]},"capabilities":{"plan_usage":true}}"#;
+    let excluded = r#"{"collection_policy":{"tools":["codex"],"exclude_projects":["private"]},"capabilities":{"plan_usage":true}}"#;
+    let ack = r#"{"collection_policy":{"tools":["codex"]},"plans_saved":1}"#;
+    let wrong = r#"{"collection_policy":{"tools":["codex"]},"plans_saved":2}"#;
+    for (policy, reply, send, remaining) in [
+        (POLICY_ALL, ack, false, 1),
+        (excluded, ack, false, 1),
+        (advertised, POLICY_ALL, true, 1),
+        (advertised, wrong, true, 1),
+        (advertised, ack, true, 0),
+    ] {
+        let transport = Recorder::new(vec![Ok((200, policy)), Ok((200, reply))]);
+        EventSyncer::new().drain_once(
+            &mut store,
+            &mut client(&transport)?,
+            &default_capture(),
+            &SyncPolicy::default(),
+            Instant::now(),
+            Timestamp::UNIX_EPOCH,
+            &mut NoJitter,
+        )?;
+        let requests = transport.requests();
+        let upload = requests.iter().find(|r| r.url.ends_with("/ingest"));
+        assert_eq!(upload.is_some(), send);
+        if let Some(request) = upload {
+            let body: Value = serde_json::from_slice(&request.body)?;
+            assert_eq!(body["plans"][0]["profile"], 3);
+            assert_eq!(body["events"], json!([]));
+            assert!(body["corrections"].as_array().is_none_or(Vec::is_empty));
+        }
+        assert_eq!(store.pending_plans(&[Tool::Codex])?.len(), remaining);
+    }
+    Ok(())
 }
