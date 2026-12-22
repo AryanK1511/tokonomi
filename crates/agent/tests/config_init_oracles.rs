@@ -27,6 +27,31 @@ fn dir_entries(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 
 // Covers: R-INIT-3
 #[test]
+fn claude_desktop_defaults_select_only_project_trees() -> TestResult {
+    let home = TempDir::new()?;
+    let h = home.path();
+    let desktop = h.join("Library/Application Support/Claude/local-agent-mode-sessions");
+    let mut expected = vec![h.join(".claude/projects")];
+    for name in ["local-a", "local-b"] {
+        let session = desktop.join("account/profile").join(name);
+        let projects = session.join(".claude/projects");
+        fs::create_dir_all(&projects)?;
+        fs::write(session.join("audit.jsonl"), "{}")?;
+        expected.push(projects);
+    }
+    let defaults = resolve_sources(&SourcesSection::default(), h);
+    assert_eq!(defaults.dirs(Tool::ClaudeCode), expected);
+    for dirs in [vec![], vec![h.join("custom")]] {
+        let sources = serde_json::from_value(serde_json::json!({
+            "claude_code": {"projects_dirs": dirs}
+        }))?;
+        assert_eq!(resolve_sources(&sources, h).dirs(Tool::ClaudeCode), dirs);
+    }
+    Ok(())
+}
+
+// Covers: R-INIT-3
+#[test]
 fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
