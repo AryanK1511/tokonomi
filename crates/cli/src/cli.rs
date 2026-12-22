@@ -122,6 +122,7 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "session <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
             "machines [activity filters] [--limit <N>] [--offset <N>] [--json]",
             "progress [--json]",
+            "subscriptions [--limit <N>] [--offset <N>] [--json]",
             "integrations [--limit <N>] [--offset <N>] [--json]",
             "traces --search <text> [activity filters] [--measure <tokens|cost>] [--bucket-start-us <us>] [--limit <N>] [--offset <N>] [--json]",
             "traces <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
@@ -194,7 +195,7 @@ where
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  integrations  Manage Claude Code plan tracking and account profiles\n  claude-statusline  Record Claude Code plan usage from status line JSON on stdin\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
+            "Usage: tokonomi <local|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  integrations  Manage Claude Code plan tracking and account profiles\n  claude-statusline  Record Claude Code plan usage from status line JSON on stdin\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `subscriptions`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(

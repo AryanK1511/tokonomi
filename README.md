@@ -92,6 +92,7 @@ tokonomi query session <machine_id> <session_id> --json
 tokonomi query billing --range 30d --json
 tokonomi query machines --json
 tokonomi query progress --json
+tokonomi query subscriptions --json
 tokonomi query integrations --json
 tokonomi query traces --search "authentication" --json
 tokonomi query traces <machine_id> <session_id> --json

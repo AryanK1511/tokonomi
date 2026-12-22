@@ -9,6 +9,15 @@ focus a bar to see its percentage and reset time.
 
 [View the mobile layout with weekly history](images/subscriptions-mobile.png)
 
+## Read the saved report from the CLI
+
+Use `tokonomi query subscriptions --json` with a Hub query token. Both `analytics`
+and `analytics+traces` can read this report. It never scans files, configures tracking
+or prompts Claude. Use `--limit` and `--offset` to page through the windows. The
+default page contains up to 100 cycles. The response includes `total`, `returned`
+and `truncated`. Observation and reset times use Unix seconds. A past reset time
+identifies an expired window, even when its historical percentage is nonzero.
+
 ## Where the numbers come from
 
 | Source | Reported field | Example |

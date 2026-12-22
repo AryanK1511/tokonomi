@@ -29,9 +29,10 @@ fn query_route_scope(path: &str) -> Option<QueryTokenScope> {
     let rest = path.strip_prefix("/api/v1/")?;
     let segments: Vec<&str> = rest.split('/').collect();
     match segments.as_slice() {
-        ["overview" | "attribution" | "sessions" | "machines" | "progress" | "integrations"] => {
-            Some(QueryTokenScope::Analytics)
-        }
+        [
+            "overview" | "attribution" | "sessions" | "machines" | "progress" | "plan-usage"
+            | "integrations",
+        ] => Some(QueryTokenScope::Analytics),
         ["sessions", machine_id, session_id]
             if !machine_id.is_empty() && !session_id.is_empty() =>
         {

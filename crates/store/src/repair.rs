@@ -67,6 +67,7 @@ impl TokonomiStore {
         cursors: &[SourceCursor],
         events: &[UsageEvent],
         positions: &[Vec<String>],
+        limits: &[crate::PlanUsage],
     ) -> Result<bool, StoreError> {
         let machine = &self.local_machine_id;
         self.conn()?.immediate_transaction(|conn| {
@@ -112,6 +113,7 @@ impl TokonomiStore {
                     )?;
                 }
             }
+            crate::limits::record(conn, limits)?;
             upsert_events(conn, machine, events)?;
             for cursor in cursors {
                 write_source_cursor(conn, cursor)?;

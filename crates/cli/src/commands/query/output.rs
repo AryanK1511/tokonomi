@@ -365,6 +365,65 @@ pub(super) fn render_machines(
     Ok(out)
 }
 
+#[derive(Serialize)]
+struct SubscriptionPage {
+    #[serde(flatten)]
+    report: tokonomi_client::PlanReport,
+    total: usize,
+    returned: usize,
+    offset: usize,
+    limit: usize,
+    truncated: bool,
+}
+
+pub(super) fn render_subscriptions(
+    mut report: tokonomi_client::PlanReport,
+    pagination: &Pagination,
+    json: bool,
+) -> Result<String, CliError> {
+    let page = paginate(report.cycles, pagination, DEFAULT_ROWS_LIMIT);
+    report.cycles = page.items;
+    if json {
+        return to_json(&SubscriptionPage {
+            report,
+            total: page.total,
+            returned: page.returned,
+            offset: page.offset,
+            limit: page.limit,
+            truncated: page.truncated,
+        });
+    }
+    let mut out = format!(
+        "Claude setup={} last_seen={} limits_supplied={}\n",
+        report.claude_setup,
+        report
+            .claude_seen
+            .map_or_else(|| "never".to_owned(), |n| n.to_string()),
+        report.claude_supplied
+    );
+    for row in report.cycles {
+        out.push_str(&format!(
+            "{}\tprofile={}\t{}m\tused={}.{:02}%\tpeak={}.{:02}%\tobserved={}\tresets={}\n",
+            row.tool.as_str(),
+            row.profile,
+            row.minutes,
+            row.used_bps / 100,
+            row.used_bps % 100,
+            row.peak_bps / 100,
+            row.peak_bps % 100,
+            row.observed,
+            row.resets
+        ));
+    }
+    if page.truncated {
+        out.push_str(&format!(
+            "... showing {} of {} windows (use --limit / --offset)\n",
+            page.returned, page.total
+        ));
+    }
+    Ok(out)
+}
+
 pub(super) fn render_progress(report: &ProgressResponse, json: bool) -> Result<String, CliError> {
     if json {
         return to_json(report);
@@ -494,4 +553,58 @@ pub(super) fn render_trace_session(
         out.push_str("... more turns available (use --limit / --offset)\n");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use super::*;
+    use tokonomi_client::{PlanCycle, PlanReport};
+
+    #[test]
+    fn subscription_pages_preserve_percentages_and_status() -> Result<(), CliError> {
+        let cycle = PlanCycle {
+            tool: Tool::Codex,
+            profile: 7,
+            minutes: 300,
+            observed: 123,
+            resets: 456,
+            used_bps: 4257,
+            peak_bps: 5103,
+        };
+        let report = PlanReport {
+            cycles: vec![
+                cycle.clone(),
+                PlanCycle {
+                    profile: 8,
+                    ..cycle
+                },
+            ],
+            claude_setup: "disabled".into(),
+            claude_seen: None,
+            claude_supplied: false,
+        };
+        let mut page = Pagination {
+            limit: std::num::NonZeroUsize::new(1),
+            offset: 0,
+        };
+        assert_eq!(
+            render_subscriptions(report.clone(), &page, false)?,
+            "Claude setup=disabled last_seen=never limits_supplied=false\ncodex\tprofile=7\t300m\tused=42.57%\tpeak=51.03%\tobserved=123\tresets=456\n... showing 1 of 2 windows (use --limit / --offset)\n"
+        );
+        page.offset = 1;
+        let last = render_subscriptions(report.clone(), &page, false)?;
+        assert!(last.contains("profile=8"));
+        assert!(!last.contains("showing"));
+        let json = render_subscriptions(report, &page, true)?;
+        let parsed = serde_json::from_str::<serde_json::Value>(&json).ok();
+        assert_eq!(
+            parsed,
+            Some(serde_json::json!({
+                "cycles":[{"tool":"codex","profile":8,"minutes":300,"observed":123,"resets":456,"used_bps":4257,"peak_bps":5103}],
+                "claude_setup":"disabled","claude_seen":null,"claude_supplied":false,
+                "total":2,"returned":1,"offset":1,"limit":1,"truncated":false
+            }))
+        );
+        Ok(())
+    }
 }
