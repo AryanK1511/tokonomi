@@ -10,6 +10,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { AnalyticsPage } from "@/pages/AnalyticsPage";
 import { ProjectsPage, type ProjectState } from "@/pages/ProjectsPage";
 import { MachinesPage } from "@/pages/MachinesPage";
+import { SubscriptionsPage } from "@/pages/SubscriptionsPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { SessionDetailPage } from "@/pages/SessionDetailPage";
 import { SessionsPage } from "@/pages/SessionsPage";
@@ -61,6 +62,7 @@ function Dashboard() {
         >
           <Routes>
             <Route path="/" element={<OverviewPage />} />
+            <Route path="/subscriptions" element={<SubscriptionsPage />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
             <Route path="/projects" element={<ProjectsPage memory={projects} />} />
             <Route path="/sessions" element={<SessionsPage />} />

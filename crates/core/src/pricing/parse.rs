@@ -74,7 +74,7 @@ fn fill_rates(
     }
 }
 
-fn parse_decimal_to_scaled_u64(raw: &str, scale_exp: i32) -> Option<u64> {
+pub fn parse_decimal_to_scaled_u64(raw: &str, scale_exp: i32) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return None;

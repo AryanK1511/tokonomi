@@ -124,10 +124,12 @@ impl Scanner<'_> {
             events: &mut batch.events,
         });
         if changed {
-            self.store
-                .commit_local_scan_batch_if(&batch.cursor, &batch.events, || {
-                    (self.allowed)(tool, path)
-                })?;
+            self.store.commit_scan_with_limits(
+                &batch.cursor,
+                &batch.events,
+                &batch.limits,
+                || (self.allowed)(tool, path),
+            )?;
         }
         Ok(())
     }

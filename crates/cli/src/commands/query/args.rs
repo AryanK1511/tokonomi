@@ -123,6 +123,7 @@ pub(super) enum QueryCommand {
         filter: ActivityFilterSpec,
     },
     Progress,
+    Subscriptions,
     Integrations,
     TraceSearch {
         filter: SessionsFilterSpec,
@@ -384,7 +385,7 @@ pub(super) fn parse_query_args(args: &[String]) -> Result<QueryOptions, CliError
 
     let Some(subcommand) = subcommand else {
         return Err(CliError::Args(
-            "missing subcommand for `tokonomi query` (expected `overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `integrations`, `traces`, or `auth`)"
+            "missing subcommand for `tokonomi query` (expected `overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `subscriptions`, `integrations`, `traces`, or `auth`)"
                 .to_owned(),
         ));
     };
@@ -419,6 +420,16 @@ pub(super) fn parse_query_args(args: &[String]) -> Result<QueryOptions, CliError
                 &mut pagination,
             )?;
             QueryCommand::Machines { filter }
+        }
+        "subscriptions" => {
+            parse_no_extra(
+                "subscriptions",
+                &remaining,
+                &mut conn,
+                &mut json,
+                &mut pagination,
+            )?;
+            QueryCommand::Subscriptions
         }
         "progress" => {
             parse_no_extra(

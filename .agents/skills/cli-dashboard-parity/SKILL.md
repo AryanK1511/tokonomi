@@ -25,6 +25,7 @@ Keep `tokonomi-client` and `tokonomi query` in full read-only feature parity wit
 | Sessions (`GET /api/v1/sessions`) | `analytics` (metadata-only `q`) / `analytics+traces` (full `q`) | `sessions(&SessionsFilter)` | `tokonomi query sessions` |
 | Session detail (`GET /api/v1/sessions/{m}/{s}`) | `analytics` | `session_detail(m, s, tool)` | `tokonomi query session <m> <s>` |
 | Machines (`GET /api/v1/machines`) | `analytics` | `machines(&ActivityFilter)` | `tokonomi query machines` |
+| Subscriptions (`GET /api/v1/plan-usage`) | `analytics` | `subscriptions()` | `tokonomi query subscriptions` |
 | Progress (`GET /api/v1/progress`) | `analytics` | `progress()` | `tokonomi query progress` |
 | Integrations (`GET /api/v1/integrations`) | `analytics` | `integrations()` | `tokonomi query integrations` |
 | Trace search (`GET /api/v1/traces/search`) | `analytics+traces` | `search_traces(&SessionsFilter)` | `tokonomi query traces --search <text>` |

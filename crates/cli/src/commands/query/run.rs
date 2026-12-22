@@ -15,7 +15,8 @@ use super::args::{
 };
 use super::output::{
     render_attribution, render_billing, render_integrations, render_machines, render_overview,
-    render_progress, render_session_detail, render_sessions, render_trace_session,
+    render_progress, render_session_detail, render_sessions, render_subscriptions,
+    render_trace_session,
 };
 use crate::cli::CliError;
 use crate::config::{default_config_path, load_config};
@@ -202,6 +203,9 @@ fn execute_query<T: QueryTransport>(
             let filter = resolve_activity_filter(&client, filter)?;
             let report = client.machines(&filter)?;
             render_machines(report, &options.pagination, options.json)
+        }
+        QueryCommand::Subscriptions => {
+            render_subscriptions(client.subscriptions()?, &options.pagination, options.json)
         }
         QueryCommand::Progress => {
             let report = client.progress()?;

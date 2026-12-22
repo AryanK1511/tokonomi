@@ -8,6 +8,7 @@ use tokonomi_store::{SourceCursor, StoreError, effective_jsonl_cursor};
 
 #[derive(Debug, Default)]
 pub struct Batch {
+    pub limits: Vec<tokonomi_store::PlanUsage>,
     pub events: Vec<UsageEvent>,
     pub warnings: Vec<ParseWarning>,
     pub cursor: SourceCursor,

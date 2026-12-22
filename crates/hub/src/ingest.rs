@@ -85,11 +85,13 @@ pub(super) async fn heartbeat_route(
         format_ts_us(now),
         machine_id.clone(),
     ));
-    Json(json!({"collection_policy":state.collection_policy(&machine_id),"capabilities":{"session_titles":true}})).into_response()
+    Json(json!({"collection_policy":state.collection_policy(&machine_id),"capabilities":{"session_titles":true,"plan_usage":true}})).into_response()
 }
 
 #[derive(Deserialize)]
 struct IngestRequest {
+    #[serde(default)]
+    plans: Vec<tokonomi_store::PlanUsage>,
     #[serde(default)]
     events: Vec<IncomingUsage>,
     #[serde(default)]
@@ -102,6 +104,40 @@ struct IncomingUsage {
     event: UsageEvent,
     response_identity: Option<String>,
     origin_machine_id: Option<String>,
+}
+
+fn valid_plan(row: &tokonomi_store::PlanUsage, now: i64) -> bool {
+    let Ok(tool) = row.tool.parse::<tokonomi_core::model::Tool>() else {
+        return false;
+    };
+    matches!(
+        tool,
+        tokonomi_core::model::Tool::ClaudeCode | tokonomi_core::model::Tool::Codex
+    ) && (1..=99).contains(&row.profile)
+        && row.observed <= now.saturating_add(60)
+        && tokonomi_store::PlanUsage::new(tool, row.minutes, row.observed, row.resets, row.used_bps)
+            .is_some()
+}
+
+// Plan readings cover the whole account and must travel in a separate batch.
+fn check_plan_batch(
+    rows: &[tokonomi_store::PlanUsage],
+    events: usize,
+    corrections: usize,
+    now_us: i64,
+    policy: &CollectionPolicy,
+) -> Result<bool, ()> {
+    if events != 0
+        || corrections != 0
+        || rows.len() > 100
+        || rows.iter().any(|s| !valid_plan(s, now_us / 1_000_000))
+    {
+        return Err(());
+    }
+    Ok(policy.exclude_projects.is_empty()
+        && rows
+            .iter()
+            .all(|s| s.tool.parse().is_ok_and(|tool| policy.allows_tool(tool))))
 }
 
 pub(super) async fn ingest_route(
@@ -131,6 +167,24 @@ pub(super) async fn ingest_route(
         return error_response(&store_err(err));
     }
     let policy = state.collection_policy(&machine_id);
+    if !request.plans.is_empty() {
+        match check_plan_batch(
+            &request.plans,
+            request.events.len(),
+            request.corrections.len(),
+            now,
+            &policy,
+        ) {
+            Err(()) => return (StatusCode::BAD_REQUEST, "invalid plan batch").into_response(),
+            Ok(false) => return policy_response(&policy),
+            Ok(true) => {}
+        }
+        if let Err(e) = state.store.ingest_plans(&request.plans) {
+            return error_response(&store_err(e));
+        }
+        return Json(json!({"collection_policy":policy,"plans_saved":request.plans.len()}))
+            .into_response();
+    }
     let inventory = match state.store.inventory(Some(&machine_id)) {
         Ok(items) => items,
         Err(err) => return error_response(&store_err(err)),
@@ -333,5 +387,64 @@ pub(super) async fn title_route(
         }
         Ok(TitleResult::Conflict) => StatusCode::CONFLICT.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::{CollectionPolicy, check_plan_batch, valid_plan};
+    #[test]
+    fn isolates_plan_uploads_and_applies_account_policy() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use tokonomi_core::model::Tool;
+        let mut row =
+            tokonomi_store::PlanUsage::new(Tool::Codex, 300, 100, 120, 45).ok_or("sample")?;
+        row.profile = 7;
+        let mut policy = CollectionPolicy {
+            tools: vec![Tool::Codex],
+            ..Default::default()
+        };
+        let check = |n, events, corrections, t, policy: &CollectionPolicy| {
+            check_plan_batch(&vec![row.clone(); n], events, corrections, t, policy)
+        };
+        let now = 100_000_000;
+        for n in [1, 100] {
+            assert_eq!(check(n, 0, 0, now, &policy), Ok(true));
+        }
+        for (n, e, c, t) in [
+            (101, 0, 0, now),
+            (1, 1, 0, now),
+            (1, 0, 1, now),
+            (1, 0, 0, 1_000_000),
+        ] {
+            assert!(check(n, e, c, t, &policy).is_err());
+        }
+        policy.exclude_projects.push("private".into());
+        assert_eq!(check(1, 0, 0, now, &policy), Ok(false));
+        policy.exclude_projects.clear();
+        policy.tools = vec![Tool::ClaudeCode];
+        assert_eq!(check(1, 0, 0, now, &policy), Ok(false));
+        Ok(())
+    }
+    #[test]
+    fn untrusted_plan_fields_are_checked() -> Result<(), Box<dyn std::error::Error>> {
+        let mut sample = tokonomi_store::PlanUsage::new(
+            tokonomi_core::model::Tool::ClaudeCode,
+            300,
+            100,
+            200,
+            0,
+        )
+        .ok_or("missing")?;
+        assert!(!valid_plan(&sample, 100));
+        sample.profile = 1;
+        assert!(valid_plan(&sample, 100));
+        assert!(!valid_plan(&sample, 1));
+        sample.used_bps = 10001;
+        assert!(!valid_plan(&sample, 100));
+        sample.used_bps = 0;
+        sample.tool = "unregistered".into();
+        assert!(!valid_plan(&sample, 100));
+        Ok(())
     }
 }

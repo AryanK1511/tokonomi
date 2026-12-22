@@ -45,6 +45,7 @@ pub(crate) fn read(_: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadRe
     cursor.checkpoint_json = Some(r#"{"identity_version":2}"#.into());
     cursor.byte_offset = parsed.next_offset;
     Ok(Some(Batch {
+        limits: Vec::new(),
         events: parsed.events,
         warnings: parsed.warnings,
         cursor,

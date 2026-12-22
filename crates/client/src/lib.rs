@@ -20,7 +20,7 @@ pub use transport::{CurlQueryTransport, HttpResponse, QueryTransport};
 pub use types::{
     AttributionResponse, AttributionRow, BillingReport, BurnPoint, Integration,
     IntegrationsResponse, MachineIntegration, MachineProgress, MachineSummary, MachinesResponse,
-    OverviewResponse, ProgressResponse, SessionContribution, SessionDetailResponse, SessionStep,
-    SessionSummary, SessionTreeNode, SessionsResponse, ToolStages, ToolUsageSummary,
-    TraceSessionResponse, TraceTurn, TranscriptMatch,
+    OverviewResponse, PlanCycle, PlanReport, ProgressResponse, SessionContribution,
+    SessionDetailResponse, SessionStep, SessionSummary, SessionTreeNode, SessionsResponse,
+    ToolStages, ToolUsageSummary, TraceSessionResponse, TraceTurn, TranscriptMatch,
 };

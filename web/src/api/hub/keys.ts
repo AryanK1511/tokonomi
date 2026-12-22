@@ -13,6 +13,7 @@ export const hubKeys = {
   account: resource<never>("account"),
   browsers: resource<never>("browsers"),
   progress: resource<never>("progress"),
+  planUsage: resource<never>("plan-usage"),
   integrations: resource<never>("integrations"),
   integration: resource<{ id: string }>("integration"),
   overview: resource<ActivityFilters>("overview"),

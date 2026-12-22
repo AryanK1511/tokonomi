@@ -12,6 +12,7 @@ impl Scanner<'_> {
     ) -> Result<Option<usize>, StoreError> {
         let mut positions: Vec<Vec<String>> = Vec::new();
         let mut events = Vec::new();
+        let mut limits = Vec::new();
         let mut cursors = Vec::new();
         for path in paths {
             let Ok(Some(mut batch)) = registry.read(tool, path, None) else {
@@ -33,6 +34,7 @@ impl Scanner<'_> {
                 }
                 events.push(event);
             }
+            limits.extend(batch.limits);
             cursors.push(batch.cursor);
         }
         if paths.iter().any(|p| !(self.allowed)(tool, p)) {
@@ -40,7 +42,7 @@ impl Scanner<'_> {
         }
         Ok(self
             .store
-            .repair_rollouts(session, &cursors, &events, &positions)?
+            .repair_rollouts(session, &cursors, &events, &positions, &limits)?
             .then_some(events.len()))
     }
 }
