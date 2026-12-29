@@ -205,14 +205,13 @@ impl RateLookup for ConfiguredPrices {
     }
 }
 
-fn selected<'a>(
-    model: &str,
-    prefix: &str,
-    catalog: &'a PriceCatalog,
-) -> Option<(&'a String, &'a RateCard)> {
+struct Ambiguous;
+type Selection<'a> = Result<Option<(&'a String, &'a RateCard)>, Ambiguous>;
+
+fn selected<'a>(model: &str, prefix: &str, catalog: &'a PriceCatalog) -> Selection<'a> {
     let models = &catalog.models;
     if let Some(pair) = models.get_key_value(&format!("{prefix}{model}")) {
-        return Some(pair);
+        return Ok(Some(pair));
     }
     let structural = normalize_structural_base(model);
     let candidates = [
@@ -221,7 +220,7 @@ fn selected<'a>(
     ];
     for target in candidates.into_iter().flatten() {
         if let Some(pair) = models.get_key_value(&format!("{prefix}{target}")) {
-            return Some(pair);
+            return Ok(Some(pair));
         }
         let mut matches = models
             .range(prefix.to_owned()..)
@@ -234,35 +233,36 @@ fn selected<'a>(
                     && normalize_structural_base(id) == target
             });
         if let Some(first) = matches.next() {
-            return matches.all(|(_, v)| v == first.1).then_some(first);
+            if matches.any(|(_, v)| v != first.1) {
+                return Err(Ambiguous);
+            }
+            return Ok(Some(first));
         }
     }
-    None
+    Ok(None)
 }
 
 // Some clients encode a decimal version as 5p3. Restrict this to the
 // version component, so arbitrary letters in model names remain significant.
-fn publisher_card<'a>(
-    model: &str,
-    provider: &str,
-    catalog: &'a PriceCatalog,
-) -> Option<(&'a String, &'a RateCard)> {
+fn publisher_card<'a>(model: &str, provider: &str, catalog: &'a PriceCatalog) -> Selection<'a> {
     let prefix = format!("@{provider}/");
-    if let Some(pair) = selected(model, &prefix, catalog) {
-        return Some(pair);
+    if let Some(pair) = selected(model, &prefix, catalog)? {
+        return Ok(Some(pair));
     }
     let lower = model.to_ascii_lowercase();
-    let (family, rest) = lower.split_once('-')?;
-    let version = rest.split('-').next()?;
+    let Some((family, rest)) = lower.split_once('-') else {
+        return Ok(None);
+    };
+    let version = rest.split('-').next().unwrap_or_default();
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let normalized = if matches!(family, "deepseek" | "glm")
-        && let Some((major, minor)) = version.trim_start_matches('v').split_once('p')
+        && let Some((major, minor)) = version.strip_prefix('v').unwrap_or(version).split_once('p')
         && digits(major)
         && digits(minor)
     {
         let dotted = lower.replacen(version, &version.replace('p', "."), 1);
-        if let Some(pair) = selected(&dotted, &prefix, catalog) {
-            return Some(pair);
+        if let Some(pair) = selected(&dotted, &prefix, catalog)? {
+            return Ok(Some(pair));
         }
         dotted
     } else {
@@ -275,10 +275,12 @@ fn publisher_card<'a>(
         && date.len() == 4
         && digits(date)
     {
-        return selected("deepseek-v4.1-flash", &prefix, catalog)
-            .or_else(|| selected("deepseek-flash", &prefix, catalog));
+        if let Some(pair) = selected("deepseek-v4.1-flash", &prefix, catalog)? {
+            return Ok(Some(pair));
+        }
+        return selected("deepseek-flash", &prefix, catalog);
     }
-    None
+    Ok(None)
 }
 
 fn resolve<'a>(
@@ -288,19 +290,19 @@ fn resolve<'a>(
 ) -> Option<(&'a String, &'a RateCard)> {
     if let Some(provider) = provider.filter(|p| !p.is_empty()) {
         let provider = canonical(provider);
-        if let Some(pair) = publisher_card(model, provider, catalog) {
+        if let Some(pair) = publisher_card(model, provider, catalog).ok()? {
             return Some(pair);
         }
         // The desktop client records its gateway as the provider. Never
         // substitute publisher rates for an arbitrary named reseller.
         if provider == "neon_desktop"
             && let Some(owner) = publisher(&model.to_ascii_lowercase())
-            && let Some(pair) = publisher_card(model, owner, catalog)
+            && let Some(pair) = publisher_card(model, owner, catalog).ok()?
         {
             return Some(pair);
         }
         // Hand-configured and older catalogs can contain only the bare model ID.
-        let bare = selected(model, "", catalog)?;
+        let bare = selected(model, "", catalog).ok()??;
         if catalog
             .models
             .keys()
@@ -311,11 +313,11 @@ fn resolve<'a>(
         return Some(bare);
     }
     if let Some(owner) = publisher(&model.to_ascii_lowercase())
-        && let Some(pair) = publisher_card(model, owner, catalog)
+        && let Some(pair) = publisher_card(model, owner, catalog).ok()?
     {
         return Some(pair);
     }
-    selected(model, "", catalog)
+    selected(model, "", catalog).ok().flatten()
 }
 
 pub fn lookup_rate_card<'a>(model: &str, catalog: &'a PriceCatalog) -> Option<&'a RateCard> {

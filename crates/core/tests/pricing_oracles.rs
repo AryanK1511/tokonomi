@@ -946,7 +946,8 @@ fn publisher_and_recorded_provider_beat_first_reseller_and_ambiguous_matches()
 
 // Covers: R-PR-3 R-PR-7 R-PR-8
 #[test]
-fn conflicting_gateway_and_release_prices_stop_fallback() -> Result<(), Box<dyn std::error::Error>> {
+fn conflicting_gateway_and_release_prices_stop_fallback() -> Result<(), Box<dyn std::error::Error>>
+{
     let catalog = parse_models_dev_catalog(
         r#"{
             "neon_desktop":{"models":{
