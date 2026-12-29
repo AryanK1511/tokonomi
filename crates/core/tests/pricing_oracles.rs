@@ -943,3 +943,43 @@ fn publisher_and_recorded_provider_beat_first_reseller_and_ambiguous_matches()
     assert_eq!(report.total_cost_nanodollars, 0);
     Ok(())
 }
+
+// Covers: R-PR-3 R-PR-7 R-PR-8
+#[test]
+fn conflicting_gateway_and_release_prices_stop_fallback() -> Result<(), Box<dyn std::error::Error>>
+{
+    let catalog = parse_models_dev_catalog(
+        r#"{
+            "neon_desktop":{"models":{
+                "gpt-5-20260101":{"cost":{"input":1,"output":2}},
+                "gpt-5-20260201":{"cost":{"input":3,"output":4}}
+            }},
+            "openai":{"models":{"gpt-5":{"cost":{"input":5,"output":6}}}},
+            "deepseek":{"models":{
+                "deepseek-v4.1-flash-1017":{"cost":{"input":1,"output":2}},
+                "deepseek-v4@1-flash-1017":{"cost":{"input":3,"output":4}},
+                "deepseek-flash":{"cost":{"input":5,"output":6}}
+            }}
+        }"#,
+        ts(0),
+    )?;
+    for (model, provider) in [
+        ("gpt-5", "neon_desktop"),
+        ("DEEPSEEK-V4.1-FLASH-1017", "deepseek"),
+    ] {
+        let mut event = make_event(
+            Tool::Antigravity,
+            model,
+            "one",
+            TokenCounts {
+                input_tokens: 1000,
+                ..Default::default()
+            },
+        );
+        event.provider = Some(provider.to_owned());
+        let report = price_events([&event], &catalog);
+        assert_eq!(report.unpriced_events, 1, "{model}");
+        assert_eq!(report.total_cost_nanodollars, 0);
+    }
+    Ok(())
+}

@@ -77,6 +77,10 @@ pub(super) fn publisher(model: &str) -> Option<&'static str> {
         Some("anthropic")
     } else if model.starts_with("gemini-") {
         Some("google")
+    } else if model.starts_with("glm-") {
+        Some("zai")
+    } else if model.starts_with("deepseek-") {
+        Some("deepseek")
     } else if model.starts_with("grok-") {
         Some("xai")
     } else if ["o1", "o3", "o4", "gpt-", "codex", "chatgpt"]
@@ -173,10 +177,11 @@ impl ConfiguredPrices {
 }
 impl RateLookup for ConfiguredPrices {
     fn rate(&self, model: &str) -> Option<&RateCard> {
-        lookup_rate_card(
-            self.aliases.get(model).map_or(model, String::as_str),
-            &self.catalog,
-        )
+        let id = self.aliases.get(model).map_or(model, String::as_str);
+        if self.overrides.contains(id) {
+            return self.catalog.models.get(id);
+        }
+        lookup_rate_card(id, &self.catalog)
     }
     fn checked_at(&self) -> i64 {
         self.catalog.checked_at()
@@ -200,14 +205,13 @@ impl RateLookup for ConfiguredPrices {
     }
 }
 
-fn selected<'a>(
-    model: &str,
-    prefix: &str,
-    catalog: &'a PriceCatalog,
-) -> Option<(&'a String, &'a RateCard)> {
+struct Ambiguous;
+type Selection<'a> = Result<Option<(&'a String, &'a RateCard)>, Ambiguous>;
+
+fn selected<'a>(model: &str, prefix: &str, catalog: &'a PriceCatalog) -> Selection<'a> {
     let models = &catalog.models;
     if let Some(pair) = models.get_key_value(&format!("{prefix}{model}")) {
-        return Some(pair);
+        return Ok(Some(pair));
     }
     let structural = normalize_structural_base(model);
     let candidates = [
@@ -216,7 +220,7 @@ fn selected<'a>(
     ];
     for target in candidates.into_iter().flatten() {
         if let Some(pair) = models.get_key_value(&format!("{prefix}{target}")) {
-            return Some(pair);
+            return Ok(Some(pair));
         }
         let mut matches = models
             .range(prefix.to_owned()..)
@@ -229,10 +233,54 @@ fn selected<'a>(
                     && normalize_structural_base(id) == target
             });
         if let Some(first) = matches.next() {
-            return matches.all(|(_, v)| v == first.1).then_some(first);
+            if matches.any(|(_, v)| v != first.1) {
+                return Err(Ambiguous);
+            }
+            return Ok(Some(first));
         }
     }
-    None
+    Ok(None)
+}
+
+// Some clients encode a decimal version as 5p3. Restrict this to the
+// version component, so arbitrary letters in model names remain significant.
+fn publisher_card<'a>(model: &str, provider: &str, catalog: &'a PriceCatalog) -> Selection<'a> {
+    let prefix = format!("@{provider}/");
+    if let Some(pair) = selected(model, &prefix, catalog)? {
+        return Ok(Some(pair));
+    }
+    let lower = model.to_ascii_lowercase();
+    let Some((family, rest)) = lower.split_once('-') else {
+        return Ok(None);
+    };
+    let version = rest.split('-').next().unwrap_or_default();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let normalized = if matches!(family, "deepseek" | "glm")
+        && let Some((major, minor)) = version.strip_prefix('v').unwrap_or(version).split_once('p')
+        && digits(major)
+        && digits(minor)
+    {
+        let dotted = lower.replacen(version, &version.replace('p', "."), 1);
+        if let Some(pair) = selected(&dotted, &prefix, catalog)? {
+            return Ok(Some(pair));
+        }
+        dotted
+    } else {
+        lower
+    };
+    // DeepSeek publishes dated V4.1 Flash builds under one API ID.
+    // https://api-docs.deepseek.com/updates/
+    if provider == "deepseek"
+        && let Some(date) = normalized.strip_prefix("deepseek-v4.1-flash-")
+        && date.len() == 4
+        && digits(date)
+    {
+        if let Some(pair) = selected("deepseek-v4.1-flash", &prefix, catalog)? {
+            return Ok(Some(pair));
+        }
+        return selected("deepseek-flash", &prefix, catalog);
+    }
+    Ok(None)
 }
 
 fn resolve<'a>(
@@ -242,11 +290,19 @@ fn resolve<'a>(
 ) -> Option<(&'a String, &'a RateCard)> {
     if let Some(provider) = provider.filter(|p| !p.is_empty()) {
         let provider = canonical(provider);
-        if let Some(pair) = selected(model, &format!("@{provider}/"), catalog) {
+        if let Some(pair) = publisher_card(model, provider, catalog).ok()? {
+            return Some(pair);
+        }
+        // The desktop client records its gateway as the provider. Never
+        // substitute publisher rates for an arbitrary named reseller.
+        if provider == "neon_desktop"
+            && let Some(owner) = publisher(&model.to_ascii_lowercase())
+            && let Some(pair) = publisher_card(model, owner, catalog).ok()?
+        {
             return Some(pair);
         }
         // Hand-configured and older catalogs can contain only the bare model ID.
-        let bare = selected(model, "", catalog)?;
+        let bare = selected(model, "", catalog).ok()??;
         if catalog
             .models
             .keys()
@@ -256,9 +312,112 @@ fn resolve<'a>(
         }
         return Some(bare);
     }
-    selected(model, "", catalog)
+    if let Some(owner) = publisher(&model.to_ascii_lowercase())
+        && let Some(pair) = publisher_card(model, owner, catalog).ok()?
+    {
+        return Some(pair);
+    }
+    selected(model, "", catalog).ok().flatten()
 }
 
 pub fn lookup_rate_card<'a>(model: &str, catalog: &'a PriceCatalog) -> Option<&'a RateCard> {
-    selected(model, "", catalog).map(|(_, card)| card)
+    resolve(model, None, catalog).map(|(_, card)| card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-PR-7 R-PR-8 R-PR-11
+    #[test]
+    fn desktop_and_release_spellings_reuse_publisher_history() {
+        let mut catalog = PriceCatalog::default();
+        let card = RateCard::default();
+        let mut history = PriceHistory::new();
+        for (model, provider, key) in [
+            ("gpt-6.2-sol", Some("neon_desktop"), "@openai/gpt-6.2-sol"),
+            (
+                "gemini-4-neon",
+                Some("neon_desktop"),
+                "@google/gemini-4-neon",
+            ),
+            ("glm-5p3-flash", None, "@zai/glm-5.3-flash"),
+            ("deepseek-v4p1-flash-1017", None, "@deepseek/deepseek-flash"),
+            ("deepseek-v4p1-flash-1214", None, "@deepseek/deepseek-flash"),
+        ] {
+            catalog.models.insert(key.into(), card);
+            history.insert(
+                key.into(),
+                vec![Observation {
+                    observed_at_us: 42,
+                    source: "models.dev".into(),
+                    card,
+                }],
+            );
+            assert_eq!(
+                resolve(model, provider, &catalog).map(|p| p.0.as_str()),
+                Some(key)
+            );
+            assert_eq!(resolve(model, Some("unrelated"), &catalog), None);
+        }
+        let prices = ConfiguredPrices {
+            catalog,
+            aliases: BTreeMap::new(),
+            overrides: BTreeSet::new(),
+            history: Arc::new(history),
+        };
+        assert_eq!(
+            prices.observations("glm-5p3-flash", None)[0].observed_at_us,
+            42
+        );
+        assert!(
+            prices
+                .observations("deepseek-v5p2-flash-0101", None)
+                .is_empty()
+        );
+        let mut catalog = prices.catalog;
+        catalog
+            .models
+            .insert("@neon_desktop/gpt-6.2-sol".into(), card);
+        assert_eq!(
+            resolve("gpt-6.2-sol", Some("neon_desktop"), &catalog).map(|p| p.0.as_str()),
+            Some("@neon_desktop/gpt-6.2-sol")
+        );
+    }
+
+    // Covers: R-PR-7 R-PR-8 R-MAN-4
+    #[test]
+    fn preserve_exact_rates_and_reject_unrelated_suffixes() {
+        let mut catalog = PriceCatalog::default();
+        let publisher = RateCard::default();
+        let mut custom = publisher;
+        custom.base.input_micro_per_mtok = 99;
+        catalog
+            .models
+            .insert("@deepseek/deepseek-flash".into(), publisher);
+        catalog.models.insert("@zai/glm-5.3".into(), publisher);
+        catalog.models.insert("glm-5p3".into(), custom);
+        let prices = ConfiguredPrices {
+            catalog,
+            aliases: BTreeMap::from([("alias".into(), "glm-5p3".into())]),
+            overrides: BTreeSet::from(["glm-5p3".into()]),
+            history: Arc::default(),
+        };
+        assert_eq!(prices.rate("alias"), Some(&custom));
+        assert_eq!(prices.rate("glm-5.3"), Some(&publisher));
+        assert_eq!(prices.observations("alias", None)[0].source, "override");
+        for model in [
+            "deepseek-v4p1-flash-abc1",
+            "deepseek-v4p1-flash-101",
+            "deepseek-v4p1-flash-10171",
+            "glm-5p3-preview",
+        ] {
+            assert_eq!(prices.rate(model), None);
+        }
+        let mut catalog = prices.catalog;
+        catalog
+            .models
+            .insert("@deepseek/deepseek-v4.1-flash-1017".into(), custom);
+        assert_eq!(catalog.rate("deepseek-v4p1-flash-1017"), Some(&custom));
+    }
 }
