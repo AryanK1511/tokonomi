@@ -43,40 +43,67 @@ fn known_tools(conn: &mut SqliteConnection, local: bool) -> Result<Vec<Tool>, St
         .collect()
 }
 
+fn historical_tools(conn: &mut SqliteConnection) -> Result<Vec<Tool>, StoreError> {
+    sessions::table
+        .select(sessions::tool)
+        .union(trace_chunks::table.select(trace_chunks::tool))
+        .load::<String>(conn)?
+        .into_iter()
+        .map(|key| parse_tool(&key))
+        .collect()
+}
+
+fn inventory(
+    conn: &mut SqliteConnection,
+    machine: Option<&str>,
+) -> Result<Vec<(String, InventoryItem)>, StoreError> {
+    let mut query = inventory::table
+        .inner_join(machines::table)
+        .filter(inventory::advertised.eq(true))
+        .filter(machines::revoked_at_us.is_null())
+        .select((inventory::machine_id, inventory::metadata))
+        .order_by((inventory::machine_id, inventory::integration_id))
+        .into_boxed();
+    if let Some(id) = machine {
+        query = query.filter(inventory::machine_id.eq(id));
+    }
+    query
+        .load::<(String, String)>(conn)?
+        .into_iter()
+        .map(|(id, data)| Ok((id, serde_json::from_str(&data)?)))
+        .collect()
+}
+
+/// Read the Hub's advertised and historical tool names without opening a writer.
+pub fn peek_tool_names(
+    path: &Path,
+) -> Result<std::collections::BTreeMap<Tool, String>, StoreError> {
+    let mut names = std::collections::BTreeMap::new();
+    if let Some(mut conn) = read_only(path)? {
+        for (_, item) in inventory(&mut conn, None)? {
+            names.entry(item.id).or_insert(item.name);
+        }
+        for id in historical_tools(&mut conn)? {
+            names.entry(id).or_insert_with(|| id.as_str().to_owned());
+        }
+    }
+    Ok(names)
+}
+
 impl TokonomiStore {
     pub fn fleet_tools(&self) -> Result<Vec<Tool>, StoreError> {
         known_tools(&mut *self.conn()?, false)
     }
 
     pub fn historical_tools(&self) -> Result<Vec<Tool>, StoreError> {
-        sessions::table
-            .select(sessions::tool)
-            .union(trace_chunks::table.select(trace_chunks::tool))
-            .load::<String>(&mut *self.conn()?)?
-            .into_iter()
-            .map(|key| parse_tool(&key))
-            .collect()
+        historical_tools(&mut *self.conn()?)
     }
 
     pub fn inventory(
         &self,
         machine: Option<&str>,
     ) -> Result<Vec<(String, InventoryItem)>, StoreError> {
-        let mut query = inventory::table
-            .inner_join(machines::table)
-            .filter(inventory::advertised.eq(true))
-            .filter(machines::revoked_at_us.is_null())
-            .select((inventory::machine_id, inventory::metadata))
-            .order_by((inventory::machine_id, inventory::integration_id))
-            .into_boxed();
-        if let Some(id) = machine {
-            query = query.filter(inventory::machine_id.eq(id));
-        }
-        query
-            .load::<(String, String)>(&mut *self.conn()?)?
-            .into_iter()
-            .map(|(id, data)| Ok((id, serde_json::from_str(&data)?)))
-            .collect()
+        inventory(&mut *self.conn()?, machine)
     }
 
     pub fn local_inventory(&self) -> Result<Vec<InventoryItem>, StoreError> {

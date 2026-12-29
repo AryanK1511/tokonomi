@@ -23,7 +23,7 @@ pub use cursors::{SourceCursor, TraceCursor, effective_jsonl_cursor, effective_t
 pub use error::StoreError;
 pub use events::{LocalQueueStats, QueryFilter, query_local_queue_stats};
 pub use hub::SessionRollup as UnifiedSessionRollup;
-pub use inventory::{KnownTools, peek_known_tools};
+pub use inventory::{KnownTools, peek_known_tools, peek_tool_names};
 pub use machines::LocalMachineRecord;
 pub use tokonomi_core::model::SubagentFilter;
 pub use traces::{LocalTraceChunkRecord, NewLocalTraceChunk, PurgeReport, ResyncReport};

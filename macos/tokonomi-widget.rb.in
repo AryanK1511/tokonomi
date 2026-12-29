@@ -1,0 +1,30 @@
+cask "tokonomi-widget" do
+  version "@VERSION@"
+  sha256 "@SHA@"
+
+  url "https://github.com/AryanK1511/tokonomi/releases/download/widget-v#{version}/@ZIP@"
+  name "Tokonomi Widget"
+  desc "Desktop and Notification Centre views of local Tokonomi usage"
+  homepage "https://github.com/AryanK1511/tokonomi"
+
+  depends_on arch: :@ARCH@
+  depends_on macos: :sonoma
+  depends_on formula: "python"
+  depends_on formula: "aryank1511/tap/tokonomi"
+
+  app "Tokonomi.app"
+
+  command_wrapper "tokonomi-widget-setup",
+                  executable: "#{HOMEBREW_PREFIX}/bin/python3",
+                  args:       ["#{appdir}/Tokonomi.app/Contents/Resources/schedule.py",
+                               "#{HOMEBREW_PREFIX}/bin/tokonomi"]
+
+  uninstall launchctl: "sh.tokonomi.widget.refresh",
+            quit:      "sh.tokonomi.desktop",
+            delete:    "~/Library/LaunchAgents/sh.tokonomi.widget.refresh.plist"
+
+  caveats <<~EOS
+    After installing or upgrading, run tokonomi-widget-setup as your login user.
+    Open Tokonomi once and choose Edit Widgets on the desktop.
+  EOS
+end
