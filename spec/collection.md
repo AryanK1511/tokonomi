@@ -67,7 +67,7 @@ Keep each built-in **Integration** in one folder under `crates/integrations/src/
 
 ## Claude Code Parser (`CL`)
 
-Default source root: `~/.claude/projects/` (overridable via config or CLI).
+Default source roots (overridable via config or CLI): `~/.claude/projects/` and `~/Library/Application Support/Claude/local-agent-mode-sessions/*/*/*/.claude/projects/`. The latter selects Claude Desktop project logs and excludes the session-level `audit.jsonl`, which can repeat the same responses.
 
 - `R-CL-1` [golden, proptest]: When Claude assistant records share both nonempty `message.id` and `requestId`, the reader shall use that pair as **Response Identity** across **Sessions** and **Machines**. Within a **Session**, updates for the same pair shall retain the highest observed count in each bucket. If either ID is missing, then the remaining ID or byte offset alone shall not join different **Sessions**.
 - `R-CL-2` [golden]: While scanning a Claude project directory, the Claude parser shall traverse `*/subagents/*.jsonl` and mark events from those files, or records with `isSidechain = true` or a non-empty `agentId`, with `is_subagent = true` and populate `subagent_id` when available.
