@@ -27,6 +27,31 @@ fn dir_entries(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 
 // Covers: R-INIT-3
 #[test]
+fn claude_desktop_defaults_select_only_project_trees() -> TestResult {
+    let home = TempDir::new()?;
+    let h = home.path();
+    let desktop = h.join("Library/Application Support/Claude/local-agent-mode-sessions");
+    let mut expected = vec![h.join(".claude/projects")];
+    for name in ["local-a", "local-b"] {
+        let session = desktop.join("account/profile").join(name);
+        let projects = session.join(".claude/projects");
+        fs::create_dir_all(&projects)?;
+        fs::write(session.join("audit.jsonl"), "{}")?;
+        expected.push(projects);
+    }
+    let defaults = resolve_sources(&SourcesSection::default(), h);
+    assert_eq!(defaults.dirs(Tool::ClaudeCode), expected);
+    for dirs in [vec![], vec![h.join("custom")]] {
+        let sources = serde_json::from_value(serde_json::json!({
+            "claude_code": {"projects_dirs": dirs}
+        }))?;
+        assert_eq!(resolve_sources(&sources, h).dirs(Tool::ClaudeCode), dirs);
+    }
+    Ok(())
+}
+
+// Covers: R-INIT-3
+#[test]
 fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestResult {
     let home = TempDir::new()?;
     let h = home.path();
@@ -74,6 +99,39 @@ fn omitted_sources_resolve_to_default_folders_including_orca_sessions() -> TestR
             h.join(ORCA).join("s-b/conversations"),
         ]
     );
+    Ok(())
+}
+
+// Covers: R-INIT-3 R-INIT-4 R-INIT-5
+#[test]
+fn antigravity_discovers_t3_profiles_only_with_default_folders() -> TestResult {
+    let home = TempDir::new()?;
+    let h = home.path();
+    let providers = h.join(".t3/userdata/providers/antigravity");
+    let first = providers.join("a/antigravity-acp/conversations");
+    let second = providers.join("b/antigravity-acp/conversations");
+    fs::create_dir_all(&second)?;
+    fs::create_dir_all(&first)?;
+    fs::create_dir_all(providers.join("c/other/conversations"))?;
+    fs::create_dir_all(h.join(ORCA).join("s/conversations"))?;
+    let defaults = resolve_sources(&SourcesSection::default(), h);
+    assert_eq!(
+        defaults.dirs(Tool::Antigravity),
+        [
+            h.join(".gemini/antigravity-cli/conversations"),
+            h.join(ORCA).join("s/conversations"),
+            first.clone(),
+            second,
+            // Wildcards expand profile directories before a conversation exists.
+            providers.join("c/antigravity-acp/conversations"),
+        ]
+    );
+    for dirs in [vec![first], vec![]] {
+        let sources: SourcesSection = serde_json::from_value(serde_json::json!({
+            "antigravity": {"conversations_dirs": dirs}
+        }))?;
+        assert_eq!(resolve_sources(&sources, h).dirs(Tool::Antigravity), dirs);
+    }
     Ok(())
 }
 

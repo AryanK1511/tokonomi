@@ -15,6 +15,7 @@ use tokonomi_agent::service::{ServiceInstaller, ServicePlatform};
 pub use crate::commands::agent::run_agent_with;
 #[cfg(feature = "hub")]
 pub use crate::commands::hub::{LocalCollectorFn, run_hub_with, serve_hub_with_collector};
+pub use crate::commands::query::run_query_with_transport;
 pub use crate::report::breakdown::GroupBy;
 
 #[derive(Debug, Error)]
@@ -27,6 +28,8 @@ pub enum CliError {
     PricingCache(#[from] PricingCacheError),
     #[error(transparent)]
     AgentAuth(#[from] AgentAuthError),
+    #[error(transparent)]
+    QueryClient(#[from] tokonomi_client::QueryClientError),
     #[cfg(feature = "hub")]
     #[error(transparent)]
     Hub(#[from] tokonomi_hub::HubError),
@@ -101,11 +104,30 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "setup-code [--db <path>] [--config <path>]",
             "reset-password [--db <path>] [--config <path>]",
             "token create [--machine <id>] [--db <path>] [--config <path>]",
+            "query-token create [--label <name>] [--traces] [--db <path>] [--config <path>]",
+            "query-token list [--db <path>] [--config <path>]",
+            "query-token revoke <id> [--db <path>] [--config <path>]",
             "machine list [--db <path>] [--config <path>]",
             "machine revoke <id> [--db <path>] [--config <path>]",
             "traces reindex [--db <path>] [--config <path>]",
             "traces delete <--machine <id> | --project <project> | --session <machine_id> <tool> <session_id>> [--db <path>] [--config <path>]",
             "install-service [--no-scan] [--db <path>] [--config <path>]",
+        ],
+        "query" => &[
+            "auth set <hub_url> [--token <tkq_...>] [--credentials <path>] [--allow-insecure-http] [--json]",
+            "auth status [--credentials <path>] [--json]",
+            "auth clear [--credentials <path>] [--json]",
+            "overview [--range <24h|7d|30d|90d|all> | --since <ts|date> --until <ts|date>] [--interval <auto|minute|hour|day|week|month>] [--time-zone <IANA>] [--tool <id>] [--machine <id>] [--project <key>] [--model <name>] [--provider <name>] [--subagents <all|only|exclude>] [--json]",
+            "usage [--by <project|machine|tool|model|provider|subagent|day>] [activity filters] [--limit <N>] [--offset <N>] [--json]",
+            "projects [--search <text>] [activity filters] [--limit <N>] [--offset <N>] [--json]",
+            "billing [activity filters] [--json]",
+            "sessions [--search <text>] [--measure <tokens|cost>] [--bucket-start-us <us>] [activity filters] [--limit <N>] [--offset <N>] [--json]",
+            "session <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
+            "machines [activity filters] [--limit <N>] [--offset <N>] [--json]",
+            "progress [--json]",
+            "integrations [--limit <N>] [--offset <N>] [--json]",
+            "traces --search <text> [activity filters] [--measure <tokens|cost>] [--bucket-start-us <us>] [--limit <N>] [--offset <N>] [--json]",
+            "traces <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
         ],
         "local" if path.is_empty() => return Some(crate::commands::local::HELP.into()),
         "pricing" => &["update"],
@@ -139,7 +161,7 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local`, `skill`, `agent`, `pricing`, or `hub`)"
+            "missing subcommand (expected `local`, `skill`, `query`, `agent`, `pricing`, or `hub`)"
                 .to_owned(),
         ));
     };
@@ -158,16 +180,17 @@ where
         "--version" | "upgrade" | "uninstall" => crate::release::maintenance(subcommand, rest).map_err(CliError::Args),
         "skill" => crate::commands::skill::run_skill(rest),
         "local" => crate::commands::local::run_local(&strings[2..], cache_dir, fetcher, now),
+        "query" => crate::commands::query::run_query(&strings[2..]),
         "agent" => crate::commands::agent::run_agent(&strings[2..]),
         "pricing" => crate::commands::pricing::run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|skill|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  skill install  Install the reporting skill for coding tools (see tokonomi skill --help)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
+            "Usage: tokonomi <local|skill|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  skill install  Install the reporting skill for coding tools (see tokonomi skill --help)\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local`, `skill`, `agent`, `pricing`, or `hub`)"
+            "unknown subcommand `{other}` (expected `local`, `skill`, `query`, `agent`, `pricing`, or `hub`)"
         ))),
     }
 }
@@ -267,6 +290,7 @@ mod tests {
                 for cmd in [
                     "serve",
                     "token create",
+                    "query-token",
                     "machine list",
                     "machine revoke",
                     "traces reindex",

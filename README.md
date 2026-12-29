@@ -66,6 +66,47 @@ tokonomi local --no-scan --month 2026-01 --by model --json --top 3
 
 `--no-scan` uses previously collected local usage. Omit it to scan configured sources first. Group by `tool`, `model`, `subagent` or `day`. With `--top N`, the CLI returns one line of JSON ranked by token count, breaking ties by group key. Only `breakdowns` is limited. Totals, reported charges and pricing warnings cover all matching events. `omitted_groups` counts the remaining groups. Omit `--top` for the full report.
 
+### Query a Hub read-only (`tokonomi query`)
+
+Give coding agents or scripts read-only access to the same cross-machine reports shown in the dashboard without opening SQLite or granting administrative privileges.
+
+**1. Create a scoped query token on the Hub host** (`analytics` by default; pass `--traces` only if transcript search and retrieval should be allowed):
+
+```sh
+tokonomi hub query-token create --label "coding-agent"
+# Add --traces to allow `tokonomi query traces`:
+tokonomi hub query-token create --label "trace-reader" --traces
+```
+
+List or revoke tokens at any time with `tokonomi hub query-token list` and `tokonomi hub query-token revoke <token_id>`.
+
+**2. Local Hub example** (loopback `http://` is allowed automatically):
+
+```sh
+tokonomi query auth set http://127.0.0.1:7742 --token tkq_...
+
+tokonomi query overview --range 7d --time-zone America/New_York --json
+tokonomi query usage --by project --range 7d --limit 10 --json
+tokonomi query sessions --tool codex --measure cost --json
+tokonomi query session <machine_id> <session_id> --json
+tokonomi query billing --range 30d --json
+tokonomi query machines --json
+tokonomi query progress --json
+tokonomi query integrations --json
+tokonomi query traces --search "authentication" --json
+tokonomi query traces <machine_id> <session_id> --json
+```
+
+**3. Remote Hub behind an HTTPS reverse proxy** (credentials are stored with mode `0600` and bound to their configured Hub origin; pass `--token` or `TOKONOMI_QUERY_TOKEN` when targeting another Hub explicitly):
+
+```sh
+tokonomi query auth set https://tokonomi.example.com --token tkq_...
+tokonomi query overview --range 30d --json
+
+# Or target a Hub mounted under a proxy subpath without overwriting stored credentials:
+TOKONOMI_QUERY_TOKEN=tkq_... tokonomi query usage --hub https://ops.example.com/tokonomi --by machine --json
+```
+
 ### Add a remote machine (optional)
 
 **On the Hub**, [set up a reachable HTTPS URL](https://tokonomi.sh/docs/machines) and restart the Hub. Open **Machines → Add machine** and copy the enrollment command. Keep it private. The one-time token expires in 15 minutes.

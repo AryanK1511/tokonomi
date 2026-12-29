@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/integrations",
     "crates/store",
+    "crates/client",
     "crates/hub",
     "crates/cli",
     "crates/agent",

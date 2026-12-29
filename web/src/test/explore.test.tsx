@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,6 +126,24 @@ describe("Explore usage", () => {
     await waitFor(() => expect(lastQuery("sessions")?.get("measure")).toBe("tokens"));
   });
 
+  // Covers: R-VIEW-11 R-TIME-6
+  it("restores the day range and filters after zooming into an uncached window", async () => {
+    const user = mount("analytics", "by=day&range=30d&tool=codex&machine_id=box");
+    const points = await screen.findAllByRole("button", { name: /Show sessions for/ });
+    fireEvent.pointerDown(points[1], { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(points[4], { button: 0, pointerId: 1 });
+    await waitFor(() => expect(lastQuery("attribution")?.has("since_us")).toBe(true));
+
+    await screen.findByRole("region", { name: "Daily usage" });
+    await user.click(await screen.findByRole("button", { name: "Undo zoom" }));
+    await waitFor(() => expect(lastQuery("attribution")?.get("range")).toBe("30d"));
+    const query = lastQuery("attribution")!;
+    expect(query.has("since_us")).toBe(false);
+    expect(query.has("until_us")).toBe(false);
+    expect(query.get("tool")).toBe("codex");
+    expect(query.get("machine_id")).toBe("box");
+  });
+
   // Covers: R-VIEW-11 R-TIME-5 R-RANGE-4
   it("uses exact clipped bounds from a reporting day spanning a clock change", async () => {
     hub.config.reporting_time_zone = "America/Toronto";
@@ -136,8 +154,13 @@ describe("Explore usage", () => {
       { ...response.rows[0], key: "2026-11-01", label: "2026-11-01", start_us, end_us },
     ];
     vi.spyOn(hub, "getAttribution").mockReturnValue(response);
+    const overview = hub.getOverview();
+    overview.burn_series = [{
+      ...overview.burn_series[0], start_us, end_us, total_nanodollars: 0, by_tool_nanodollars: {},
+    }];
+    vi.spyOn(hub, "getOverview").mockReturnValue({ ...overview, since_us: start_us, until_us: end_us });
     const user = mount("analytics", "by=day&range=30d&interval=hour&tool=codex&machine_id=box");
-    await user.click(await screen.findByText("2026-11-01"));
+    await user.click(await screen.findByRole("button", { name: /^Show sessions for / }));
     await waitFor(() => expect(lastQuery("sessions")?.get("since_us")).toBe(String(start_us)));
     const query = lastQuery("sessions")!;
     expect(query.has("range")).toBe(false);
