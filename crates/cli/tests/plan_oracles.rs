@@ -129,3 +129,16 @@ echo "$STREAM"
     assert_eq!(rows[0].0.used_bps, 4100);
     Ok(())
 }
+
+// Covers: R-QRY-6
+#[test]
+fn query_help_lists_subscription_pagination() -> TestResult {
+    let home = tempfile::tempdir()?;
+    let out = isolated(home.path()).args(["query", "--help"]).output()?;
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8(out.stdout)?
+            .contains("tokonomi query subscriptions [--limit <N>] [--offset <N>] [--json]")
+    );
+    Ok(())
+}

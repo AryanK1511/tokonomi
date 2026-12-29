@@ -415,3 +415,49 @@ fn compressed_and_rotated_subagent_logs_preserve_usage_and_reject_unrelated_file
     }
     Ok(())
 }
+
+// Covers: R-PLAN-6 R-DISC-8
+#[test]
+fn completed_codex_archive_backfills_limits_once_without_replaying_usage() -> ResultTest {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl.zst");
+    let log = concat!(
+        r#"{"type":"session_meta","payload":{"id":"s"}}"#,
+        "\n",
+        r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-01-01T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}},"rate_limits":{"primary":{"window_minutes":300,"used_percent":41.25,"resets_at":1767229200}}}}"#,
+        "\n"
+    );
+    fs::write(
+        &path,
+        tokonomi_core::trace::encode_chunk(log.as_bytes())?.compressed,
+    )?;
+    let registry = Registry::builtin();
+    let initial = registry
+        .read(Tool::Codex, &path, None)?
+        .ok_or("initial scan")?;
+    assert_eq!(initial.events.len(), 1);
+    let mut saved = initial.cursor;
+    let mut checkpoint: Value =
+        serde_json::from_str(saved.checkpoint_json.as_deref().ok_or("checkpoint")?)?;
+    assert_eq!(checkpoint["identity_version"], 2);
+    checkpoint
+        .as_object_mut()
+        .ok_or("object")?
+        .remove("limits_scanned");
+    saved.checkpoint_json = Some(checkpoint.to_string());
+    let backfill = registry
+        .read(Tool::Codex, &path, Some(&saved))?
+        .ok_or("missing backfill")?;
+    assert!(backfill.events.is_empty());
+    assert_eq!(backfill.cursor.byte_offset, saved.byte_offset);
+    assert_eq!(backfill.limits.len(), 1);
+    assert_eq!(backfill.limits[0].used_bps, 4125);
+    assert!(
+        registry
+            .read(Tool::Codex, &path, Some(&backfill.cursor))?
+            .is_none()
+    );
+    Ok(())
+}
