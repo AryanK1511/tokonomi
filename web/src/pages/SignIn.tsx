@@ -121,8 +121,8 @@ export function SignIn({ setup = false, retry }: { setup?: boolean; retry?: () =
                 {message(signIn.error, setup)}
               </p>
             )}
-            <Button className="h-10 w-full" size="lg" variant="default" disabled={signIn.isPending}>
-              {setup ? "Create owner account" : "Sign in"} <ArrowRight size={16} />
+            <Button className="h-10 w-full" size="lg" variant="default" busy={signIn.isPending}>
+              {setup ? "Create owner account" : "Sign in"} {!signIn.isPending && <ArrowRight size={16} />}
             </Button>
           </form>
         )}

@@ -163,3 +163,15 @@ diesel::table! {
         expires_at_us -> BigInt,
     }
 }
+
+diesel::table! {
+    query_tokens (token_id) {
+        token_id -> Text,
+        label -> Text,
+        scope -> Text,
+        token_hash -> Binary,
+        created_at_us -> BigInt,
+        last_used_at_us -> Nullable<BigInt>,
+        revoked_at_us -> Nullable<BigInt>,
+    }
+}

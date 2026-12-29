@@ -115,8 +115,32 @@
 .copy-error:empty {
   margin: 0;
 }
+.agent-setup a,
 .requirements a {
   color: var(--accent);
+}
+.agent-setup,
+.agent-setup button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-setup {
+  margin-top: 8px;
+  justify-content: space-between;
+  font: 500 13px/1.5 var(--font-sans);
+}
+.agent-setup button {
+  min-height: 32px;
+  color: var(--text-secondary);
+}
+.agent-setup button:hover {
+  color: var(--text-primary);
+}
+.setup-prompt {
+  user-select: all;
+  overflow-wrap: anywhere;
 }
 @container (max-width:440px) {
   .command {
@@ -148,6 +172,7 @@
   }
 }
 @media (scripting: none) {
+  .agent-setup button,
   .platforms button:not([aria-pressed="true"]),
   .command button {
     display: none;

@@ -53,6 +53,7 @@ export function Install({ docs = false }: { docs?: boolean }) {
           {requirements[platform]} <a href={release}>Latest stable release</a>
         </div>
       )}
+      <AgentSetup />
       <noscript>
         {(["Linux", "Windows"] as const).map((os) => (
           <details key={os}>
@@ -66,8 +67,28 @@ export function Install({ docs = false }: { docs?: boolean }) {
   );
 }
 
-function Command({ platform }: { platform: Platform }) {
-  const command = commands[platform];
+const setupPrompt = "Read https://tokonomi.sh/agents.md and help me set up Tokonomi on this machine.";
+
+function AgentSetup() {
+  const { message, copy } = useCopy(setupPrompt);
+  return (
+    <>
+      <div className="agent-setup">
+        <a href="/agents.md">Set up with a coding agent</a>
+        <button type="button" onClick={copy}>
+          {message === "Copied" ? <Check size={14} /> : <Copy size={14} />}
+          {message === "Copied" ? "Copied" : "Copy prompt"}
+        </button>
+      </div>
+      <span role="status" className={message === "Copied" ? "sr-only" : "copy-error"}>
+        {message}
+      </span>
+      {message && message !== "Copied" && <code className="setup-prompt">{setupPrompt}</code>}
+    </>
+  );
+}
+
+function useCopy(text: string, onCopy?: () => void) {
   const box = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState("");
   useEffect(() => {
@@ -78,10 +99,13 @@ function Command({ platform }: { platform: Platform }) {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(command);
+      await navigator.clipboard.writeText(text);
     } catch {
       const code = box.current?.querySelector("code");
-      if (!code) return;
+      if (!code) {
+        setMessage("Copy failed. Select the prompt below and copy it manually.");
+        return;
+      }
       const range = document.createRange();
       range.selectNodeContents(code);
       const selection = window.getSelection();
@@ -91,9 +115,14 @@ function Command({ platform }: { platform: Platform }) {
       return;
     }
     setMessage("Copied");
-    trackInstallCopy(platform);
+    onCopy?.();
   }
+  return { message, copy, box };
+}
 
+function Command({ platform }: { platform: Platform }) {
+  const command = commands[platform];
+  const { message, copy, box } = useCopy(command, () => trackInstallCopy(platform));
   const copied = message === "Copied";
   return (
     <>

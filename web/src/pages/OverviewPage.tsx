@@ -1,3 +1,4 @@
+import { LoadingChart, LoadingRows } from "@/components/ui/Loading";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useProgressQuery } from "@/api/hub/progress";
@@ -7,7 +8,7 @@ import { ChevronDown, Undo2, X } from "lucide-react";
 import { useOverviewQuery, type BurnPoint, type OverviewResponse } from "@/api/hub/overview";
 import { useSessionsQuery } from "@/api/hub/sessions";
 import type { Measure } from "@/api/hub/types";
-import { UsageChart } from "@/components/activity/UsageChart";
+import { UsageChart, useChartZoom } from "@/components/activity/UsageChart";
 import { ToolUsage } from "@/components/activity/ToolUsage";
 import { SessionRows } from "@/components/sessions/SessionRows";
 import { Button, HubUnavailableBanner } from "@/components/ui/primitives";
@@ -131,7 +132,7 @@ function Contributors({
       {error ? (
         <HubUnavailableBanner error={error} onRetry={() => void refetch()} />
       ) : !data ? (
-        <p role="status">Loading contributors…</p>
+        <LoadingRows label="Loading contributors" kind="sessions" count={3} />
       ) : data.sessions.length === 0 ? (
         <p>No sessions in this interval.</p>
       ) : (
@@ -159,9 +160,6 @@ function UsageProgress({ processed, total, to }: { processed: number; total: num
     </div>
   );
 }
-
-type Window = Pick<BurnPoint, "start_us" | "end_us">;
-const rangeKeys = ["range", "since_us", "until_us"];
 
 export function OverviewPage() {
   const { filters, params, setParams, zone } = useActivity();
@@ -199,7 +197,7 @@ export function OverviewPage() {
       void refetch();
     }
   }, [importing, refetch]);
-  const [previous, setPrevious] = useState<URLSearchParams>();
+  const { previous, zoom } = useChartZoom();
   const measure = params.get("measure") === "cost" ? "cost" : "tokens";
   const selected = data?.burn_series.find(
     (p) => String(p.start_us) === params.get("bucket_start_us"),
@@ -214,23 +212,6 @@ export function OverviewPage() {
     query.set("frozen_since_us", String(data.since_us));
     query.set("frozen_until_us", String(data.until_us));
     query.set("frozen_interval", data.interval);
-    setParams(query);
-  }
-
-  function zoom(window?: Window) {
-    const query = next();
-    for (const key of rangeKeys) query.delete(key);
-    if (window) {
-      setPrevious(params);
-      query.set("since_us", String(window.start_us));
-      query.set("until_us", String(window.end_us));
-    } else {
-      for (const key of rangeKeys) {
-        const value = previous?.get(key);
-        if (value) query.set(key, value);
-      }
-      setPrevious(undefined);
-    }
     setParams(query);
   }
 
@@ -277,7 +258,7 @@ export function OverviewPage() {
         {error ? (
           <HubUnavailableBanner error={error} onRetry={() => void refetch()} />
         ) : !data ? (
-          <p role="status" className="activity-state mt-4">Loading activity…</p>
+          <LoadingChart overview />
         ) : data.burn_series.length > 0 ? (
           <UsageChart
             report={data}

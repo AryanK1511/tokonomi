@@ -306,30 +306,60 @@ impl ScanPlan {
         }
         let mut unresolved = Vec::new();
         // Resolve ancestry independently of usage, including child-first discovery.
-        let attempt = |store: &mut TokonomiStore, tool, path: &Path, project: Option<String>| {
+        let mut titles = crate::capture::titles::TitlePass::default();
+        let attempt = |titles: &mut crate::capture::titles::TitlePass,
+                       store: &mut TokonomiStore,
+                       tool,
+                       path: &Path,
+                       project: Option<String>| {
             let check = || allowed(tool, path, project.as_deref());
             if check() {
                 capture_trace(store, blobs, policy, project.as_deref(), tool, path, &check);
+                if policy.allows_trace_capture(tool, project.as_deref())
+                    && titles
+                        .collect(store, blobs, tool, path, &|stored| {
+                            check()
+                                && policy.allows_trace_capture(tool, stored)
+                                && allowed(tool, path, stored)
+                        })
+                        .is_err()
+                {
+                    eprintln!("warning: {tool:?} could not read trace title");
+                }
             }
         };
         for (tool, path, live) in self.work() {
             if trace_format(tool).is_none() || !policy.allows_trace_capture(tool, None) {
                 continue;
             }
-            if allowed(tool, &path, None) && !unchanged_archive(store, &path, false) {
+            if allowed(tool, &path, None) && unchanged_archive(store, &path, false) {
+                // Completed archives need no source reads. Backfill from retained chunks.
+                let check = |project: Option<&str>| {
+                    policy.allows_trace_capture(tool, project) && allowed(tool, &path, project)
+                };
+                if titles.collect(store, blobs, tool, &path, &check).is_err() {
+                    eprintln!("warning: {tool:?} could not read archived title");
+                }
+            } else if allowed(tool, &path, None) {
                 let project = collector.trace_project(tool, &path);
                 if !live && project.is_none() {
                     unresolved.push((tool, path));
                     continue;
                 }
-                attempt(store, tool, &path, project);
+                attempt(&mut titles, store, tool, &path, project);
             }
             if !live {
                 finished(tool);
             }
         }
         for (tool, path) in unresolved {
-            attempt(store, tool, &path, collector.trace_project(tool, &path));
+            attempt(
+                &mut titles,
+                store,
+                tool,
+                &path,
+                collector.trace_project(tool, &path),
+            );
             finished(tool);
         }
     }

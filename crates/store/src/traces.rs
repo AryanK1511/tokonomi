@@ -72,7 +72,7 @@ pub(crate) struct ChunkRow {
     pub(crate) indexed_at_us: Option<i64>,
 }
 
-fn row_to_chunk(row: ChunkRow) -> Result<LocalTraceChunkRecord, StoreError> {
+pub(crate) fn row_to_chunk(row: ChunkRow) -> Result<LocalTraceChunkRecord, StoreError> {
     Ok(LocalTraceChunkRecord {
         machine_id: row.machine_id,
         tool: parse_tool(&row.tool)?,
@@ -434,6 +434,11 @@ impl TokonomiStore {
                 trace_chunks::table.filter(trace_chunks::machine_id.eq(&self.local_machine_id)),
             )
             .set(trace_chunks::synced_at_us.eq(None::<i64>))
+            .execute(conn)?;
+            diesel::sql_query(
+                "UPDATE trace_titles SET pending=1 WHERE machine_id=? AND revision>0",
+            )
+            .bind::<diesel::sql_types::Text, _>(&self.local_machine_id)
             .execute(conn)?;
             Ok(ResyncReport {
                 events_reset: u64::try_from(events).unwrap_or(u64::MAX),

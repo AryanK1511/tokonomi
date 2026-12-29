@@ -1705,3 +1705,6 @@ async fn hub_archives_the_exact_uploaded_trace_even_on_replay() -> TestResult {
 
 #[path = "contracts/calculations.rs"]
 mod calculations;
+
+#[path = "contracts/titles.rs"]
+mod titles;

@@ -65,6 +65,7 @@
   .activity-breakdown,
   .activity-breakdown > tbody,
   .activity-breakdown > tbody > tr,
+  .activity-breakdown > tbody > tr > th[colspan],
   .activity-breakdown > tbody > tr > td {
     display: block;
   }
@@ -155,5 +156,100 @@
   .session-rows td > div > a {
     font-size: 13px;
     line-height: 24px;
+  }
+}
+
+.project-section {
+  padding: 20px 12px 8px;
+  font: 500 13px/1.5 var(--font-sans);
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+[data-projects] .activity-summary th {
+  font-family: var(--font-sans);
+}
+
+.project-sessions {
+  margin-inline: 16px;
+  padding-bottom: 6px;
+}
+
+.project-session {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) 4rem;
+  align-items: center;
+  min-height: 52px;
+  gap: 12px;
+  padding-block: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.project-session:is(:hover, :focus-visible) {
+  background: var(--bg-elevated);
+}
+
+@container (width < 44rem) {
+  .project-section {
+    padding-inline: 0;
+  }
+
+  [data-projects] .activity-summary {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1.4fr);
+    gap: 6px 10px;
+    align-items: center;
+    padding-block: 8px 12px;
+  }
+
+  [data-projects] .activity-summary th {
+    grid-column: 1 / 3;
+    grid-row: 1;
+  }
+
+  [data-projects] .activity-summary td[data-label="API-equivalent value"] {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  [data-projects] .activity-summary td[data-label="Sessions"],
+  [data-projects] .activity-summary td[data-label="Tokens"] {
+    display: flex;
+    flex-flow: row-reverse wrap;
+    justify-content: flex-end;
+    gap: 4px;
+    text-align: left;
+  }
+
+  [data-projects] [data-folder] td[data-label="Tokens"] {
+    grid-column: 1 / 4;
+  }
+
+  [data-projects] [data-folder] td[data-label="Sessions"] {
+    display: none;
+  }
+
+  [data-projects] .activity-summary td[data-label="Tokens"] {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    justify-content: flex-start;
+  }
+
+  [data-projects] .activity-summary td::before {
+    margin: 0;
+  }
+
+  .project-sessions {
+    margin-inline: 0;
+  }
+
+  .project-session {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
+    gap: 0 8px;
+  }
+  .project-session > :is(:first-child, :nth-child(2)) {
+    grid-row: span 2;
+  }
+  .project-session > :last-child {
+    grid-column: 3;
   }
 }

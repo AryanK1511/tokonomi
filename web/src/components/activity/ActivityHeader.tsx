@@ -1,3 +1,4 @@
+import { InlineLoading } from "@/components/ui/Loading";
 import { useState } from "react";
 import { Check, SlidersHorizontal, X } from "lucide-react";
 import { useAttributionQuery, type AttributionGroupBy } from "@/api/hub/attribution";
@@ -85,9 +86,7 @@ function FilterValues({ field, onChange }: { field: Field; onChange: (values: st
       )}
       <div className="mt-1 max-h-64 overflow-y-auto">
         {!matches && (
-          <p role="status" className="p-2">
-            Loading…
-          </p>
+          <div className="px-2"><InlineLoading label="Loading options" /></div>
         )}
         {matches?.length === 0 && <p className="p-2 text-sm">No matches</p>}
         {matches?.map(({ key, label }) => (

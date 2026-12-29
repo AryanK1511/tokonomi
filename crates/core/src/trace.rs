@@ -17,3 +17,6 @@ pub use upload::{BACKFILL_BYTES_PER_SEC, blob_key, compute_source_hash, throttle
 
 #[cfg(test)]
 mod tests;
+
+mod title;
+pub use title::{ClaudeTitles, TitleUpdate, TraceTitle};

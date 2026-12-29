@@ -631,6 +631,12 @@ LIMIT 50;`,
 
 const LOCAL_ID = "mach-mbp-01";
 
+const builtinIcons = import.meta.glob<string>("../../../crates/integrations/src/*/logo.png", {
+  eager: true,
+  query: "?inline",
+  import: "default",
+});
+
 function makeIntegrations(): Integration[] {
   function item(
     id: string,
@@ -644,7 +650,7 @@ function makeIntegrations(): Integration[] {
       id,
       name,
       color,
-      icon: null,
+      icon: built_in ? builtinIcons[`../../../crates/integrations/src/${id}/logo.png`] ?? null : null,
       capabilities: traces ? ["usage", "traces"] : ["usage"],
       built_in,
       editable: built_in,
@@ -1171,7 +1177,9 @@ class HubFixture {
       if (tools.length && !tools.includes("antigravity")) row.agy = 0;
     }
     const totalCost = rawRows.reduce((s, r) => s + USD(r.claude + r.codex + r.agy), 0);
+    const days = new Map(makeBurnSeries().map((point) => [point.bucket, point]));
     const rows: AttributionRow[] = rawRows.map((r) => {
+      const day = groupBy === "day" ? days.get(r.key) : undefined;
       const cost = USD(r.claude + r.codex + r.agy);
       const totalTok = Math.round((r.claude + r.codex + r.agy) * 310_000);
       const tokens: TokenCounts = {
@@ -1184,6 +1192,8 @@ class HubFixture {
       };
       return {
         key: r.key,
+        start_us: day?.start_us,
+        end_us: day?.end_us,
         label: r.label,
         tool: r.tool,
         is_subagent: r.is_subagent,
@@ -1234,7 +1244,7 @@ class HubFixture {
         }));
       });
       const metadata = members.some((s) =>
-        [s.session_id, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
+        [s.session_id, s.title, s.model, s.project].some((value) => value?.toLowerCase().includes(query)),
       );
       return metadata || matches.length ? [{ ...root, matches }] : [];
     });

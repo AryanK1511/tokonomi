@@ -1,13 +1,14 @@
+import { InlineLoading, LoadingRows } from "@/components/ui/Loading";
 import { useAuthStatusQuery } from "@/api/hub/auth";
 import { SignIn } from "@/pages/SignIn";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { useHubStream } from "@/api/hub/stream";
 import { CatalogProvider } from "@/components/integrations/Catalog";
 import { AppShell } from "@/components/layout/AppShell";
 import { AnalyticsPage } from "@/pages/AnalyticsPage";
-import { ProjectsPage } from "@/pages/ProjectsPage";
+import { ProjectsPage, type ProjectState } from "@/pages/ProjectsPage";
 import { MachinesPage } from "@/pages/MachinesPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { SessionDetailPage } from "@/pages/SessionDetailPage";
@@ -36,9 +37,7 @@ export function HubRoutes() {
     return (
       <main className="grid min-h-dvh place-content-center justify-items-center gap-4">
         <img width={40} height={40} src="/favicon.svg" alt="Tokonomi" />
-        <p role="status" className="font-mono text-sm text-[var(--text-secondary)]">
-          Connecting to Hub…
-        </p>
+        <InlineLoading label="Connecting to Hub" />
       </main>
     );
   }
@@ -50,21 +49,20 @@ export function HubRoutes() {
 
 function Dashboard() {
   const stream = useHubStream();
+  const projects = useRef<ProjectState | null>(null);
 
   return (
     <CatalogProvider>
       <AppShell stream={stream}>
         <Suspense
           fallback={
-            <p role="status" className="text-xs text-[var(--text-secondary)]">
-              Loading dashboard…
-            </p>
+            <LoadingRows label="Loading dashboard" kind="settings" />
           }
         >
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
-            <Route path="/projects" element={<ProjectsPage />} />
+            <Route path="/projects" element={<ProjectsPage memory={projects} />} />
             <Route path="/sessions" element={<SessionsPage />} />
             <Route path="/sessions/:machineId/:sessionId" element={<SessionDetailPage />} />
             <Route path="/machines" element={<MachinesPage />} />

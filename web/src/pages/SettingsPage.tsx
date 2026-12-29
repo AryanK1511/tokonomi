@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/Loading";
 import { AccountSettings } from "@/components/settings/AccountSettings";
 import { useAccountQuery } from "@/api/hub/auth";
 import { Code2, Save, CircleUserRound } from "lucide-react";
@@ -51,9 +52,7 @@ export function SettingsPage() {
     return query.isError ? (
       <HubUnavailableBanner error={query.error} onRetry={() => void query.refetch()} />
     ) : (
-      <p role="status" className="text-sm">
-        Loading settings…
-      </p>
+      <LoadingRows label="Loading settings" kind="settings" />
     );
   }
   const current = draft ?? query.data;
@@ -130,10 +129,11 @@ export function SettingsPage() {
           <Button
             variant="default"
             onClick={() => apply("save")}
+            busy={mutation.isPending}
             disabled={!dirty || blocked || invalidForm}
           >
-            <Save size={14} />
-            {mutation.isPending ? "Saving…" : "Save config.json"}
+            {!mutation.isPending && <Save size={14} />}
+            {mutation.isPending ? "Saving" : "Save config.json"}
           </Button>
         </div>}
       </div>

@@ -124,7 +124,7 @@ mod tests {
             log.push_str(&json!({
                 "type":"assistant","timestamp":"2026-01-03T10:00:00Z","sessionId":"s","requestId":model,
                 "message":{"id":model,"role":"assistant","model":model,
-                    "actual_spend_nanodollars":charge,"usage":{"input_tokens":1,"output_tokens":0}}
+                    "actual_spend_nanodollars":charge,"usage":{"input_tokens":if model == "tiny" { 2 } else { 1 },"output_tokens":0}}
             }).to_string());
             log.push('\n');
         }
@@ -157,7 +157,7 @@ mod tests {
         let grouped = run(&[])?;
         assert_eq!(
             grouped
-                .matches("API-equivalent value $0.000000001 (partial)")
+                .matches("API-equivalent value $0.000000002 (partial)")
                 .count(),
             2,
             "{grouped}"
@@ -167,7 +167,7 @@ mod tests {
         for (model, amount) in [
             ("missing", "n/a"),
             ("free", "$0.00"),
-            ("tiny", "$0.000000001"),
+            ("tiny", "$0.000000002"),
         ] {
             assert!(
                 by_model
@@ -177,9 +177,31 @@ mod tests {
             );
         }
         let json: Value = serde_json::from_str(&run(&["--json"])?)?;
-        assert_eq!(json["cost_nanodollars"], 1);
+        assert!(json.get("omitted_groups").is_none());
+        assert_eq!(json["cost_nanodollars"], 2);
         assert_eq!(json["unpriced_events"], 1);
         assert!(json["breakdowns"][0].get("unpriced_events").is_none());
+
+        let compact = run(&["--no-scan", "--by", "model", "--json", "--top=2"])?;
+        assert_eq!(compact.lines().count(), 1);
+        let top: Value = serde_json::from_str(&compact)?;
+        assert_eq!(top["omitted_groups"], 1);
+        assert_eq!(top["breakdowns"].as_array().map(Vec::len), Some(2));
+        assert_eq!(top["breakdowns"][0]["key"], "tiny");
+        assert_eq!(top["breakdowns"][1]["key"], "free");
+        assert_eq!(top["total_token_count"], 4);
+        assert_eq!(top["cost_nanodollars"], 2);
+        assert_eq!(top["actual_spend_nanodollars"], 1);
+        assert_eq!(top["unpriced_models"], json!(["missing"]));
+        let empty = run(&["--no-scan", "--model", "absent", "--json", "--top", "5"])?;
+        let empty: Value = serde_json::from_str(&empty)?;
+        assert_eq!(empty["omitted_groups"], 0);
+        assert_eq!(empty["breakdowns"], json!([]));
+        assert!(empty["actual_spend_nanodollars"].is_null());
+        assert!(run(&["--top", "1"]).is_err());
+        for invalid in ["0", "-1", "many"] {
+            assert!(run(&["--json", "--top", invalid]).is_err());
+        }
         Ok(())
     }
 }

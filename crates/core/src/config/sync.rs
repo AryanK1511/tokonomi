@@ -56,6 +56,7 @@ impl Default for SyncPolicy {
 pub struct EffectiveSyncFilter {
     pub sync_usage: bool,
     pub sync_traces: bool,
+    pub capture_traces: bool,
     pub tools: Vec<Tool>,
     pub exclude_projects: Vec<String>,
     pub exclude_trace_projects: Vec<String>,
@@ -95,6 +96,7 @@ pub fn resolve_effective_sync_filter(
     };
     EffectiveSyncFilter {
         sync_usage: sync.usage,
+        capture_traces: capture.traces,
         sync_traces: sync.traces && remote.traces,
         tools,
         exclude_projects: union(&capture.exclude_projects, &remote.exclude_projects),

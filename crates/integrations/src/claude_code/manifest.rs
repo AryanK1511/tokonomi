@@ -6,7 +6,10 @@ pub(crate) const MANIFEST: Builtin = Builtin {
     name: "Claude Code",
     color: "#D97757",
     logo: include_bytes!("logo.png"),
-    defaults: &[".claude/projects"],
+    defaults: &[
+        ".claude/projects",
+        "Library/Application Support/Claude/local-agent-mode-sessions/*/*/*/.claude/projects",
+    ],
     setting: "projects_dirs",
     aliases: &["claude", "claude-code"],
     trace: Some(crate::registry::TraceFormat::ClaudeJsonl),

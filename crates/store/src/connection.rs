@@ -136,9 +136,28 @@ fn migrate(
         validate_history(conn, &source)?;
         conn.run_pending_migrations(source)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
+        conn.batch_execute(include_str!("titles.sql"))?;
         conn.batch_execute(include_str!("calculations.sql"))?;
         conn.batch_execute(include_str!("identity.sql"))?;
-        ensure_local_machine(conn)
+        if text_column(
+            conn,
+            "SELECT name AS value FROM sqlite_master WHERE type='table' AND name='credit_keys'",
+        )?
+        .is_empty()
+        {
+            conn.batch_execute(include_str!("credit_cache.sql"))?;
+        }
+        let machine = ensure_local_machine(conn)?;
+        if text_column(conn, "SELECT name AS value FROM pragma_table_info('trace_titles') WHERE name='revision'")?.is_empty() {
+            conn.batch_execute("ALTER TABLE trace_titles ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE trace_titles ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE trace_titles ADD COLUMN generated TEXT;")?;
+            // Byte acknowledgements from older Hubs say nothing about title support.
+            diesel::sql_query("UPDATE trace_titles SET revision=1,pending=1 WHERE machine_id=? AND title IS NOT NULL")
+                .bind::<Text,_>(&machine).execute(conn)?;
+        }
+        conn.batch_execute("CREATE INDEX IF NOT EXISTS pending_titles ON trace_titles(machine_id) WHERE pending=1;")?;
+        Ok(machine)
     })
 }
 
@@ -149,13 +168,31 @@ pub fn peek_local_machine_id(path: &Path) -> Result<Option<String>, StoreError> 
     read_local_machine_id(&mut conn)
 }
 
+// A competing first opener can take the writer lock after migration. SQLite can
+// reject the journal-mode change immediately even with a busy timeout.
+fn retry_wal_setup(mut enable: impl FnMut() -> QueryResult<()>) -> QueryResult<()> {
+    for delay_ms in [5, 10, 20, 40, 80, 160] {
+        match enable() {
+            Err(diesel::result::Error::DatabaseError(_, info))
+                if info.message() == "database is locked" =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            result => return result,
+        }
+    }
+    enable()
+}
+
 impl TokonomiStore {
     fn init(mut conn: SqliteConnection) -> Result<Self, StoreError> {
         conn.batch_execute(BUSY_TIMEOUT)?;
-        conn.batch_execute("PRAGMA foreign_keys = ON;")?;
+        // SQLite only fires delete triggers for REPLACE with recursive triggers enabled.
+        conn.batch_execute("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;")?;
         let local_machine_id = migrate(&mut conn, MIGRATIONS)?;
         // WAL persists across connection lifetimes. Never set it on a refused database.
-        conn.batch_execute("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        retry_wal_setup(|| conn.batch_execute("PRAGMA journal_mode = WAL;"))?;
+        conn.batch_execute("PRAGMA synchronous = NORMAL;")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             local_machine_id,
@@ -230,6 +267,51 @@ impl TokonomiStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Covers: R-LFT-1
+    #[test]
+    fn wal_setup_retries_a_busy_writer_without_rerunning_migrations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("new.db");
+        let writer = rusqlite::Connection::open(&path)?;
+        writer.execute_batch("CREATE TABLE data(id INTEGER); BEGIN IMMEDIATE;")?;
+        let mut conn = SqliteConnection::establish(database_name(&path)?)?;
+        conn.batch_execute("PRAGMA busy_timeout = 0;")?;
+        let mut attempts = 0;
+        retry_wal_setup(|| {
+            attempts += 1;
+            let result = conn.batch_execute("PRAGMA journal_mode = WAL;");
+            if attempts == 1 {
+                writer.execute_batch("COMMIT;").unwrap();
+            }
+            result
+        })?;
+        assert_eq!(attempts, 2);
+        assert_eq!(
+            text_column(
+                &mut conn,
+                "SELECT journal_mode AS value FROM pragma_journal_mode()"
+            )?,
+            ["wal"]
+        );
+        Ok(())
+    }
+
+    // Covers: R-LFT-1
+    #[test]
+    fn wal_setup_propagates_other_database_errors() {
+        let mut attempts = 0;
+        let error = retry_wal_setup(|| {
+            attempts += 1;
+            Err(diesel::result::Error::DatabaseError(
+                diesel::result::DatabaseErrorKind::Unknown,
+                Box::new("disk I/O error".to_owned()),
+            ))
+        });
+        assert!(error.is_err());
+        assert_eq!(attempts, 1);
+    }
 
     fn now_us() -> i64 {
         jiff::Timestamp::now().as_microsecond()

@@ -33,20 +33,22 @@ impl Credits {
     }
 }
 
+fn duplicate_rows(conn: &mut SqliteConnection) -> Result<Vec<EventRow>, StoreError> {
+    // Drive the indexed probes from the sparse duplicate set, even before ANALYZE.
+    Ok(diesel::sql_query(
+        "SELECT e.* FROM credit_keys d
+         CROSS JOIN usage_events e ON e.tool=d.tool AND e.response_hash=d.response_hash
+         LEFT JOIN usage_receipts r ON r.machine=e.machine_id AND r.event=e.event_id
+         ORDER BY coalesce(r.original,0) DESC,r.receipt,e.machine_id,e.session_id,e.event_id",
+    )
+    .load::<EventRow>(conn)?)
+}
+
 impl TokonomiStore {
     pub fn credits(&self, local_only: bool) -> Result<Credits, StoreError> {
         let mut result = Credits::default();
         let mut first = HashMap::<_, ((String, String), String)>::new();
-        let mut conn = self.conn()?;
-        let rows = diesel::sql_query(
-            "SELECT e.* FROM usage_events e
-           JOIN (SELECT tool,response_hash FROM usage_events WHERE response_hash IS NOT NULL
-                 GROUP BY tool,response_hash HAVING count(*)>1) d
-           ON e.tool=d.tool AND e.response_hash=d.response_hash
-           LEFT JOIN usage_receipts r ON r.machine=e.machine_id AND r.event=e.event_id
-           ORDER BY coalesce(r.original,0) DESC,r.receipt,e.machine_id,e.session_id,e.event_id",
-        )
-        .load::<EventRow>(&mut *conn)?;
+        let rows = duplicate_rows(&mut *self.conn()?)?;
         for row in rows {
             let machine = row.machine_id.clone();
             if local_only && machine != self.local_machine_id {
@@ -73,5 +75,95 @@ impl TokonomiStore {
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::HubStore;
+    use diesel::connection::SimpleConnection;
+    use jiff::Timestamp;
+    use tokonomi_core::model::{TokenCounts, Tool};
+
+    // Covers: R-STOR-42
+    #[test]
+    fn refreshes_duplicate_keys_without_caching_owners() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.sqlite");
+        let mut local_store = TokonomiStore::open(&path)?;
+        local_store.create_remote_machine("remote", "build", &[2; 32], 100)?;
+        let hub = HubStore::from_store(local_store);
+        let writer = HubStore::open(&path)?;
+        let local = hub.local_machine_id()?;
+        let event = UsageEvent {
+            provider: None,
+            billing_observed_us: None,
+            actual_spend_nanodollars: None,
+            response_hash: Some("shared".into()),
+            event_id: "a".into(),
+            tool: Tool::Codex,
+            session_id: "original".into(),
+            model: "model".into(),
+            timestamp: Timestamp::UNIX_EPOCH,
+            tokens: TokenCounts::default(),
+            is_subagent: false,
+            subagent_id: None,
+            project: None,
+            parent_session_id: None,
+        };
+        let copy = UsageEvent {
+            session_id: "copy".into(),
+            event_id: "b".into(),
+            ..event.clone()
+        };
+        hub.ingest_events(&local, &[event])?;
+        assert!(hub.credits(false)?.copies.is_empty());
+        writer.ingest_events("remote", std::slice::from_ref(&copy))?;
+        assert_eq!(
+            hub.credits(false)?.owner("remote", &copy),
+            Some(&(local, "original".into()))
+        );
+        assert!(hub.credits(true)?.copies.is_empty());
+        // A warm lookup must reuse the keys, without writing another row.
+        let changes = || {
+            hub.connection().and_then(|mut c| {
+                #[derive(QueryableByName)]
+                struct Changes {
+                    #[diesel(sql_type = diesel::sql_types::BigInt)]
+                    n: i64,
+                }
+                Ok(diesel::sql_query("SELECT total_changes() AS n")
+                    .get_result::<Changes>(&mut *c)?
+                    .n)
+            })
+        };
+        let before = changes()?;
+        assert_eq!(hub.credits(false)?.copies.len(), 1);
+        assert_eq!(before, changes()?);
+        let run = |sql: &str| {
+            hub.connection()?
+                .batch_execute(sql)
+                .map_err(StoreError::from)
+        };
+        run("UPDATE usage_events SET response_hash='different' WHERE machine_id='remote'")?;
+        assert!(hub.credits(false)?.copies.is_empty());
+        run("UPDATE usage_events SET response_hash='shared' WHERE machine_id='remote'")?;
+        assert_eq!(hub.credits(false)?.copies.len(), 1);
+        run("DELETE FROM usage_events WHERE machine_id='remote'")?;
+        assert!(hub.credits(false)?.copies.is_empty());
+        hub.ingest_events("remote", &[copy])?;
+        run("BEGIN; DELETE FROM usage_events; ROLLBACK;")?;
+        assert_eq!(hub.credits(false)?.copies.len(), 1);
+        // Simulate upgrading an existing store.
+        run("DROP TRIGGER credit_insert; DROP TRIGGER credit_update;
+             DROP TRIGGER credit_delete; DROP TABLE credit_keys;")?;
+        let reopened = HubStore::open(&path)?;
+        assert_eq!(reopened.credits(false)?.copies.len(), 1);
+        run("UPDATE usage_events SET response_hash=NULL WHERE machine_id='remote'")?;
+        assert!(reopened.credits(false)?.copies.is_empty());
+        run("UPDATE usage_events SET response_hash='shared' WHERE machine_id='remote'")?;
+        assert_eq!(hub.credits(false)?.copies.len(), 1);
+        Ok(())
     }
 }

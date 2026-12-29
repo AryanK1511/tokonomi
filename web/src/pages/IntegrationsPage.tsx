@@ -1,3 +1,4 @@
+import { LoadingRows } from "@/components/ui/Loading";
 import { Plus, Search, Settings2 } from "lucide-react";
 import { useState } from "react";
 import {
@@ -6,6 +7,7 @@ import {
   type IntegrationStatus,
   type IntegrationError,
 } from "@/api/hub/integrations";
+import { useProgressQuery } from "@/api/hub/progress";
 import { useMachinesQuery } from "@/api/hub/machines";
 import { IntegrationIcon, matchesSearch, useCatalog } from "@/components/integrations/Catalog";
 import { SourceEditor } from "@/components/integrations/SourceEditor";
@@ -29,13 +31,16 @@ function MachineState({
   row,
   host,
   local,
+  scanning,
 }: {
   row: MachineIntegration;
   host: string;
   local: boolean;
+  scanning: boolean;
 }) {
   const last =
     row.last_success_us == null ? null : new Date(row.last_success_us / 1000).toISOString();
+  const pending = scanning && row.status === "missing" && !last && !row.error;
   return (
     <div className="min-w-0 text-xs leading-5">
       <div className="flex flex-wrap items-center gap-x-2">
@@ -48,7 +53,7 @@ function MachineState({
             row.status === "detected" ? "text-[var(--status-ok)]" : "text-[var(--text-secondary)]"
           }
         >
-          {statuses[row.status]}
+          {pending ? "Scanning…" : statuses[row.status]}
         </span>
         {row.error && <span className="text-[var(--status-err)]">{errors[row.error]}</span>}
       </div>
@@ -61,7 +66,7 @@ function MachineState({
           </span>
         )}
         <span title={last ?? undefined}>
-          {last ? "Last success " + formatRelativeTime(last) : "No successful scan yet"}
+          {pending ? "Waiting for first scan results" : last ? "Last success " + formatRelativeTime(last) : "No successful scan yet"}
         </span>
       </div>
     </div>
@@ -74,6 +79,18 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
   const [saved, setSaved] = useState("");
   const query = useIntegrationsQuery();
   const { data: machines } = useMachinesQuery();
+  const { data: progress } = useProgressQuery();
+  const stages = new Map(
+    progress?.machines.filter((m) => m.status === "online").map((m) => [m.machine_id, m.tools]),
+  );
+  function scanning(machine: string, id: string) {
+    const tool = stages.get(machine)?.[id];
+    return !!tool && (
+      tool.indexing === "running" ||
+      tool.usage.processed < tool.usage.total ||
+      tool.capture.processed < tool.capture.total
+    );
+  }
   const { tools, local } = useCatalog();
   const hosts = new Map(machines?.map((m) => [m.machine_id, m.hostname]));
   const visible = tools.filter(
@@ -96,7 +113,7 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
         <Button onClick={() => void query.refetch()}>Retry</Button>
       </div>
     );
-  if (!query.data) return <p role="status">Loading integrations…</p>;
+  if (!query.data) return <LoadingRows label="Loading integrations" kind="sessions" />;
   return (
     <section aria-label="Integration catalog" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -158,6 +175,7 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
                 <MachineState
                   key={row.machine_id}
                   row={row}
+                  scanning={scanning(row.machine_id, item.id)}
                   local={row.machine_id === local}
                   host={
                     row.machine_id === local

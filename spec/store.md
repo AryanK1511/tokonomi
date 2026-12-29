@@ -65,6 +65,8 @@
 - `R-STOR-23` [negative]: If a key is not a **Blob key** as specified in Formats (including absolute paths, `..` segments, or empty segments), then every `ChunkBlobStore` method of `LocalFsBlobStore` shall return `InvalidKey` without touching the filesystem.
 - `R-STOR-24` [golden]: When `delete` is called, the blob store shall remove the object so `exists` returns false, and shall succeed when the key is already absent.
 
+- `R-TITLE-8` [golden, negative]: The **Tokonomi Store** shall persist titles and pending revisions independently of trace upload acknowledgements, scoped to the owning **Machine**, **Tool**, **Session** and retained **Trace Chunk**. Chunk deletion or expiry shall remove its title and pending changes without altering usage. A title removal shall prevent older names from resurfacing.
+
 ## Hub-Side Store Operations (`STOR`)
 
 - `R-STOR-26` [golden, proptest]: When ingesting **Usage Events** for a **Machine**, `TokonomiStore` shall upsert on `(machine_id, event_id)` keeping the maximum of each token bucket and of `timestamp_us` and the merged metadata of `R-STOR-2` and `R-STOR-38`, so re-ingesting any subset leaves stored rows unchanged.

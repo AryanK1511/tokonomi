@@ -3,3 +3,4 @@
 
 pub mod capturer;
 pub mod source;
+pub(crate) mod titles;

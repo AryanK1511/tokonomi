@@ -1,3 +1,4 @@
+import { InlineLoading, LoadingRows } from "@/components/ui/Loading";
 import { ArrowLeft } from "lucide-react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { useMachinesQuery } from "@/api/hub/machines";
@@ -59,9 +60,7 @@ export function SessionDetailPage() {
           <Button onClick={() => void refetch()}>Retry</Button>
         </div>
       ) : !data ? (
-        <p role="status" className="border-y py-5 text-sm text-[var(--text-secondary)]">
-          Loading session…
-        </p>
+        <LoadingRows label="Loading session" kind="transcript" count={3} />
       ) : (
         <SessionContent
           key={JSON.stringify([machineId, data.session.tool, sessionId])}
@@ -109,7 +108,7 @@ function SessionContent({
         </div>
         <h1 className="text-2xl font-semibold" title={s.project ?? undefined}>
           {s.project ? shortProjectName(s.project) : "Unattributed"} ·{" "}
-          {s.parent_session_id ? "Subagent session" : "Session"}
+          {s.title ?? (s.parent_session_id ? "Subagent session" : "Session")}
         </h1>
         <p className="font-mono text-xs">
           {s.session_id} · {s.model}
@@ -175,9 +174,11 @@ function SessionContent({
         </p>
       )}
       {bucket != null && !results.error && !contribution && (
-        <p role="status" className="text-sm">
-          {results.data ? "No usage in this interval." : "Loading interval…"}
-        </p>
+        results.data ? (
+          <p role="status" className="text-sm">No usage in this interval.</p>
+        ) : (
+          <InlineLoading label="Loading interval" />
+        )
       )}
       <div className="grid min-w-0 gap-7 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="min-w-0 space-y-4">

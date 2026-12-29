@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use axum::Json;
 use axum::extract::{Path as UrlPath, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use tokonomi_core::model::{TokenCounts, Tool, UsageEvent};
 use tokonomi_core::pricing::{ConfiguredPrices, grouped_prices, price_events};
@@ -16,6 +16,7 @@ use super::{
     groups::{SessionGroups, SessionKey},
     not_found, ratio_bps,
 };
+use crate::browser::CallerAccess;
 use crate::{HubState, error_response, store_err};
 
 #[derive(Serialize, TS)]
@@ -24,6 +25,9 @@ struct SessionSummaryDto {
     machine_id: String,
     machine_hostname: String,
     session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    title: Option<String>,
     parent_session_id: Option<String>,
     tool: Tool,
     model: String,
@@ -86,6 +90,7 @@ fn build_session_summary(
         machine_id: rollup.machine_id.clone(),
         machine_hostname: hostname,
         session_id: rollup.session_id.clone(),
+        title: None,
         parent_session_id: rollup.parent_session_id.clone(),
         tool: rollup.tool,
         model: dominant_model(events),
@@ -211,13 +216,34 @@ fn contributions(
 
 pub(crate) async fn sessions_route(
     State(state): State<HubState>,
+    access: Option<Extension<CallerAccess>>,
     RawQuery(raw): RawQuery,
 ) -> Result<impl IntoResponse, Response> {
-    let (scope, mut rows) =
-        Activity::load(&state, raw.as_deref(), &["q", "measure", "bucket_start_us"])?;
+    let allow_traces = access.is_none_or(|Extension(a)| a.traces);
+    run_sessions_query(&state, raw.as_deref(), allow_traces, false)
+}
+
+pub(crate) async fn trace_search_route(
+    State(state): State<HubState>,
+    RawQuery(raw): RawQuery,
+) -> Result<impl IntoResponse, Response> {
+    run_sessions_query(&state, raw.as_deref(), true, true)
+}
+
+fn run_sessions_query(
+    state: &HubState,
+    raw: Option<&str>,
+    allow_traces: bool,
+    traces_only: bool,
+) -> Result<Json<SessionsResponseDto>, Response> {
+    let (scope, mut rows) = Activity::load(state, raw, &["q", "measure", "bucket_start_us"])?;
     let measure = scope.get("measure");
     if !matches!(measure, None | Some("cost" | "tokens")) {
         return Err(bad_request("invalid measure"));
+    }
+    let query = scope.get("q").unwrap_or_default().trim().to_lowercase();
+    if traces_only && query.is_empty() {
+        return Err(bad_request("missing search query q"));
     }
     let catalog = state.configured_prices(&scope.config);
     let mut cost = price_events(rows.iter().map(|r| &r.event), &catalog).total_cost_nanodollars;
@@ -245,8 +271,11 @@ pub(crate) async fn sessions_route(
         .iter()
         .map(|r| r.event.tokens.total())
         .fold(0, u64::saturating_add);
-    let query = scope.get("q").unwrap_or_default().trim().to_lowercase();
-    let index = SessionGroups::load(&state)?;
+    let index = SessionGroups::load(state)?;
+    let mut titles = state
+        .store
+        .trace_titles()
+        .map_err(|e| error_response(&store_err(e)))?;
     let traced = state
         .store
         .sessions_with_traces()
@@ -267,22 +296,28 @@ pub(crate) async fn sessions_route(
         let group = groups.entry(root.clone()).or_default();
         group.has_traces |= traced.contains(&key) || traced.contains(&root);
         if !query.is_empty() {
-            let contains = |s: &str| s.to_lowercase().contains(&query);
-            group.metadata_match |= contains(&root.2)
-                || contains(&event.session_id)
-                || contains(&event.model)
-                || event.project.as_deref().is_some_and(contains)
-                || index
-                    .sessions
-                    .get(&root)
-                    .and_then(|s| s.project.as_deref())
-                    .is_some_and(contains);
-            keys.insert(key);
+            if !traces_only {
+                let contains = |s: &str| s.to_lowercase().contains(&query);
+                group.metadata_match |= contains(&root.2)
+                    || matches_title(&titles, &root, &key, &query)
+                    || contains(&event.session_id)
+                    || contains(&event.model)
+                    || event.project.as_deref().is_some_and(contains)
+                    || index
+                        .sessions
+                        .get(&root)
+                        .and_then(|s| s.project.as_deref())
+                        .is_some_and(contains);
+            }
+            if allow_traces {
+                keys.insert(key);
+            }
         }
         group.events.push(event);
     }
-    let matches_truncated =
-        !query.is_empty() && collect_matches(&state, &query, &window, &keys, &index, &mut groups)?;
+    let matches_truncated = !query.is_empty()
+        && allow_traces
+        && collect_matches(state, &query, &window, &keys, &index, &mut groups)?;
     let prices = grouped_prices(
         groups.iter().map(|(key, g)| (key, g.events.as_slice())),
         &catalog,
@@ -290,7 +325,10 @@ pub(crate) async fn sessions_route(
     );
     let mut sessions = Vec::new();
     for ((key, group), price) in groups.into_iter().zip(prices.into_values()) {
-        if !query.is_empty() && !group.metadata_match && group.matches.is_empty() {
+        if traces_only && group.matches.is_empty() {
+            continue;
+        }
+        if !traces_only && !query.is_empty() && !group.metadata_match && group.matches.is_empty() {
             continue;
         }
         let Some(rollup) = index.sessions.get(&key) else {
@@ -313,6 +351,7 @@ pub(crate) async fn sessions_route(
             price.total_nanodollars,
             price.unpriced_events,
         );
+        summary.title = titles.remove(&key);
         summary.parent_session_id = None;
         summary.matches = group.matches;
         summary.contributions = members;
@@ -502,7 +541,7 @@ pub(crate) async fn session_detail_route(
         .unwrap_or(&[]);
     let subagent_count = u64::try_from(detail.descendants.len()).unwrap_or(u64::MAX);
     let price = price_events(root_events, &catalog);
-    let session = build_session_summary(
+    let mut session = build_session_summary(
         &detail.session,
         hostname,
         root_events,
@@ -512,6 +551,14 @@ pub(crate) async fn session_detail_route(
         price.unpriced_events,
     );
 
+    session.title =
+        match state
+            .store
+            .session_title(&session.machine_id, session.tool, &session.session_id)
+        {
+            Ok(title) => title,
+            Err(err) => return error_response(&store_err(err)),
+        };
     let mut visited = BTreeSet::new();
     visited.insert(detail.session.session_id.clone());
     let tree = build_tree_node(
@@ -573,4 +620,38 @@ pub(crate) async fn session_detail_route(
         }),
     )
         .into_response()
+}
+
+fn matches_title(
+    titles: &BTreeMap<SessionKey, String>,
+    root: &SessionKey,
+    key: &SessionKey,
+    query: &str,
+) -> bool {
+    let matches = |k| {
+        titles
+            .get(k)
+            .is_some_and(|t| t.to_lowercase().contains(query))
+    };
+    matches(root) || (key != root && matches(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Covers: R-DRILL-4
+    #[test]
+    fn child_title_matches_within_its_session_group() {
+        let key = |id: &str| ("machine".to_owned(), Tool::Codex, id.to_owned());
+        let root = key("parent");
+        let child = key("worker");
+        let titles = BTreeMap::from([
+            (root.clone(), "Parent task".to_owned()),
+            (child.clone(), "Review Billing".to_owned()),
+        ]);
+        assert!(matches_title(&titles, &root, &child, "parent"));
+        assert!(matches_title(&titles, &root, &child, "bill"));
+        assert!(!matches_title(&titles, &root, &key("other"), "bill"));
+    }
 }

@@ -44,7 +44,7 @@ it("uses the local brand typefaces and preserves filters across activity destina
     screen.queryByRole("button", { name: /launch agent|resume session|send prompt|switch to light theme/i }),
   ).toBeNull();
   for (const name of ["geist", "space-grotesk", "ibm-plex-mono"]) expect(entry).toContain(name);
-  for (const token of ["Space Grotesk", "IBM Plex Mono", "Geist", "tabular-nums", "#DA7856", "#08090A", "#F9F8F4"]) {
+  for (const token of ["Space Grotesk", "IBM Plex Mono", "Geist", "tabular-nums", "--accent: #FF4925", "#08090A", "#F9F8F4"]) {
     expect(styles).toContain(token);
   }
   expect(styles).not.toContain("#F8F6EF");

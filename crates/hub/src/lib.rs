@@ -13,6 +13,7 @@ mod error;
 mod indexer;
 mod ingest;
 mod owner;
+mod query_tokens;
 mod routes;
 mod server;
 mod sse;
@@ -23,10 +24,13 @@ pub use clock::{Clock, SystemClock};
 pub use enrollment::IssuedJoinToken;
 pub use error::HubError;
 pub use indexer::TRACE_INDEX_INTERVAL;
+pub use query_tokens::IssuedQueryToken;
 pub use routes::router;
 pub use server::{serve, serve_with_shutdown, serve_with_startup};
 pub use sse::HubStreamEvent;
 pub use state::HubState;
-pub use tokonomi_store::hub::{DeletionReport, IndexReport, MachineInfo, TraceDeletion};
+pub use tokonomi_store::hub::{
+    DeletionReport, IndexReport, MachineInfo, QueryTokenInfo, QueryTokenScope, TraceDeletion,
+};
 
 pub(crate) use error::{error_response, store_err};

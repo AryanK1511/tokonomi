@@ -13,7 +13,7 @@ use tokonomi_store::StoreError;
 use tokonomi_store::{LocalTraceChunkRecord, TokonomiStore};
 
 use super::backoff::{BackoffState, SystemJitterRng};
-use crate::auth::{AgentAuthError, HubClient};
+use crate::auth::{AgentAuthError, AgentEndpoint, HubClient};
 
 const SYNC_BATCH: usize = 256;
 
@@ -33,6 +33,7 @@ pub struct TraceSyncOutcome {
     pub chunks_skipped: u64,
     pub stopped: bool,
     pub retry_after: Option<Duration>,
+    pub title_retry_after: Option<Duration>,
     pub warnings: Vec<String>,
 }
 
@@ -41,6 +42,8 @@ pub struct TraceSyncer {
     started: Instant,
     backfill_bytes: u64,
     backoff: BackoffState,
+    title_backoff: BackoffState,
+    title_retry: Option<Instant>,
     progress: Option<Arc<Mutex<CollectionProgress>>>,
 }
 
@@ -77,8 +80,80 @@ impl TraceSyncer {
             started,
             backfill_bytes: 0,
             backoff: BackoffState::new(),
+            title_backoff: BackoffState::new(),
+            title_retry: None,
             progress: None,
         }
+    }
+
+    fn drain_titles(
+        &mut self,
+        store: &TokonomiStore,
+        client: &mut HubClient,
+        capture: &CapturePolicy,
+        sync: &SyncPolicy,
+        out: &mut TraceSyncOutcome,
+    ) -> Result<(), StoreError> {
+        if !client.supports_titles() {
+            return Ok(());
+        }
+        if let Some(delay) = self
+            .title_retry
+            .and_then(|at| at.checked_duration_since(Instant::now()))
+        {
+            out.title_retry_after = Some(delay);
+            return Ok(());
+        }
+        let mut failed = false;
+        for pending in store.pending_titles()? {
+            let c = &pending.chunk;
+            let Some(policy) = client.policy() else { break };
+            let filter = client.filter(capture, sync, &policy);
+            if !filter.capture_traces
+                || !filter.allows_trace(c.tool, c.project.as_deref())
+                || tokonomi_integrations::registry::trace_format(c.tool).is_none()
+            {
+                continue;
+            }
+            let body = serde_json::json!({
+                "tool": c.tool, "session_id": c.session_id, "source_hash": c.source_hash,
+                "seq": c.seq, "sha256": c.sha256, "title": pending.title,
+                "custom": pending.custom, "revision": pending.revision,
+            });
+            match client.post(AgentEndpoint::TraceTitles, &body.to_string()) {
+                Ok(reply)
+                    if reply.status == 200
+                        && serde_json::from_str::<serde_json::Value>(&reply.body).is_ok_and(
+                            |v| {
+                                v["missing_chunk"] == true
+                                    || v["acknowledged_revision"] == pending.revision
+                            },
+                        ) =>
+                {
+                    store.acknowledge_title(&pending)?;
+                }
+                Err(AgentAuthError::ReEnrollRequired) => {
+                    out.stopped = true;
+                    break;
+                }
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+                _ => failed = true,
+            }
+        }
+        if failed {
+            let delay = self.title_backoff.record_failure(&mut SystemJitterRng);
+            self.title_retry = Some(Instant::now() + delay);
+            out.title_retry_after = Some(delay);
+            out.warnings
+                .push("session title sync incomplete, retrying".into());
+        } else {
+            self.title_backoff.reset();
+            self.title_retry = None;
+        }
+        Ok(())
     }
 
     pub fn track_progress(&mut self, progress: Arc<Mutex<CollectionProgress>>) {
@@ -139,6 +214,7 @@ impl TraceSyncer {
         loop {
             let mut batch = store.list_local_unsynced_chunks_after(after.as_ref(), SYNC_BATCH)?;
             if batch.is_empty() {
+                self.drain_titles(store, client, capture, sync, &mut outcome)?;
                 return Ok(outcome);
             }
             for chunk in &batch {
@@ -171,7 +247,7 @@ impl TraceSyncer {
                     self.stage(chunk.tool, StageStatus::Idle);
                     continue;
                 }
-                let headers = [
+                let headers = vec![
                     ("X-Tokonomi-Tool", chunk.tool.as_str().to_owned()),
                     ("X-Tokonomi-Session-Id", chunk.session_id.clone()),
                     ("X-Tokonomi-Source-Hash", chunk.source_hash.clone()),
@@ -190,12 +266,7 @@ impl TraceSyncer {
                             continue;
                         }
                         store
-                            .mark_local_chunk_synced(
-                                chunk.tool,
-                                &chunk.source_hash,
-                                chunk.seq,
-                                now_wall.as_microsecond(),
-                            )
+                            .acknowledge_trace(chunk, now_wall.as_microsecond())
                             .inspect_err(|_| self.stage(chunk.tool, StageStatus::Error))?;
                         outcome.chunks_uploaded += 1;
                     }

@@ -115,10 +115,10 @@ function Profile({ account }: { account: OwnerAccount }) {
           </p>
         )}
         <div className="flex flex-wrap gap-3">
-          <Button variant="default" value="profile" disabled={!dirty || save.isPending}>
+          <Button variant="default" value="profile" busy={save.isPending && !("password" in save.variables)} disabled={!dirty || save.isPending}>
             Save profile
           </Button>
-          <Button value="password" disabled={!password || !current || save.isPending}>
+          <Button value="password" busy={save.isPending && "password" in save.variables} disabled={!password || !current || save.isPending}>
             Change password
           </Button>
           {saved && (
@@ -142,6 +142,7 @@ function Browsers() {
         <h2>Browser sessions</h2>
         <Button
           onClick={() => signOut.mutate("others")}
+          busy={signOut.isPending && signOut.variables === "others"}
           disabled={signOut.isPending || rows.length < 2}
         >
           Sign out all other browsers
@@ -186,6 +187,7 @@ function Browsers() {
                 {when.toLocaleString()}
               </time>
               <Button
+                busy={signOut.isPending && signOut.variables === (current ? null : id)}
                 disabled={signOut.isPending}
                 variant="ghost"
                 aria-label={current ? "Sign out" : `Sign out ${browser} on ${os}`}

@@ -1,3 +1,4 @@
+import { Spinner } from "@/components/ui/Loading";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
@@ -34,15 +35,22 @@ const buttonVariants = cva(
 );
 
 export interface ButtonProps
-  extends ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {}
+  extends ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
+  busy?: boolean;
+}
 
-export function Button({ className, variant, size, ...props }: ButtonProps) {
+export function Button({ className, variant, size, busy, disabled, children, ...props }: ButtonProps) {
   return (
     <button
       className={cn(buttonVariants({ variant, size }), className)}
       data-variant={variant ?? "secondary"}
+      aria-busy={busy}
+      disabled={busy || disabled}
       {...props}
-    />
+    >
+      {busy && <Spinner />}
+      {children}
+    </button>
   );
 }
 

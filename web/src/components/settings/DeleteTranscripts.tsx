@@ -143,10 +143,10 @@ export function DeleteTranscripts() {
             </Button>
             <Button
               variant="danger"
-              disabled={deletion.isPending}
+              busy={deletion.isPending}
               onClick={() => deletion.mutate(pending.request)}
             >
-              {deletion.isPending ? "Deleting…" : "Delete transcripts"}
+              {deletion.isPending ? "Deleting" : "Delete transcripts"}
             </Button>
           </div>
         </Modal>
