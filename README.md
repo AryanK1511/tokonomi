@@ -92,6 +92,7 @@ tokonomi query session <machine_id> <session_id> --json
 tokonomi query billing --range 30d --json
 tokonomi query machines --json
 tokonomi query progress --json
+tokonomi query subscriptions --json
 tokonomi query integrations --json
 tokonomi query traces --search "authentication" --json
 tokonomi query traces <machine_id> <session_id> --json
@@ -106,6 +107,15 @@ tokonomi query overview --range 30d --json
 # Or target a Hub mounted under a proxy subpath without overwriting stored credentials:
 TOKONOMI_QUERY_TOKEN=tkq_... tokonomi query usage --hub https://ops.example.com/tokonomi --by machine --json
 ```
+
+### Compare subscription usage
+
+Open **Subscriptions** for five-hour and weekly usage, reset times and peak history.
+Codex imports readings from local session logs. `tokonomi integrations claude refresh` sends a short Haiku
+request using your signed-in Claude Code subscription. Passive tracking is optional.
+
+See [Subscriptions](docs/subscriptions.md) for the data sources, calculations, setup,
+status line compatibility and multi-machine profiles.
 
 ### Add a remote machine (optional)
 

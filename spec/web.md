@@ -38,7 +38,7 @@
 
 The dashboard behaviors below apply after sign-in.
 
-- `R-NAV-1` [golden, negative]: The dashboard shall offer Overview, Analytics, Sessions, Projects and Machines as primary destinations plus Settings. Settings includes Account and Integrations. Sessions contains transcript search and viewing.
+- `R-NAV-1` [golden, negative]: The dashboard shall offer Overview, Analytics, Subscriptions, Sessions, Projects and Machines as primary destinations plus Settings. Settings includes Account and Integrations. Sessions contains transcript search and viewing.
 - `R-NAV-2` [negative, lint]: The dashboard shall provide no controls or endpoints for prompting, launching, resuming or steering coding agents. Machine enrollment, collection settings and explicit deletion of captured traces remain available.
 - `R-NAV-3` [golden]: When moving between activity pages, the dashboard shall preserve the selected range, interval and applicable filters in the URL. Reload, bookmarks and browser navigation shall restore the same selection, keeping relative ranges relative and absolute bounds fixed until changed or reset.
 - `R-NAV-4` [golden, negative]: When activity is loading, unavailable or empty, the dashboard shall distinguish those states, retain filter controls and offer retry on failure. It shall never present a previous selection’s totals as the new result.
@@ -96,3 +96,7 @@ The [Doop reference](https://doop-server.aryankhurana.com/c/mDEWoEMNiM) guides t
 - `R-STYLE-1` [golden, lint]: The dashboard shall use Space Grotesk for headings and branding, Geist for body text and IBM Plex Mono for navigation, identifiers and data, with tabular numerals for comparable values.
 - `R-STYLE-2` [golden]: The dashboard shall use a dark canvas (`#08090A`, text `#F9F8F4`, accent `#FF4925`). Chart labels and status text shall identify series and state independently of color.
 - `R-STYLE-3` [differential]: When rendering money and percentage shares, the dashboard shall preserve the **Hub**’s integer nanodollars and basis points through formatting, including values beyond JavaScript’s safe integer range.
+
+## Subscription readings
+
+- `R-PLAN-10` [golden, negative]: When Subscriptions opens, the dashboard shall display the latest five-hour and weekly usage per selected profile, distinguish zero, absent and expired readings, and allow inspection of observed peaks by reset and duration. After the reset time the meter shall wait for another reading. Reload readings and automatic polling shall only read saved data under `R-NAV-2`.

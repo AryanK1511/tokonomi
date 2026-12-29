@@ -336,3 +336,42 @@ fn sparse_charge_replay_uses_independent_field_times_across_restart_and_sync() -
     assert_eq!(mixed.actual_spend_nanodollars, Some(0));
     Ok(())
 }
+
+// Covers: R-STOR-40 R-PLAN-6
+#[test]
+fn incomplete_rollout_repair_leaves_readings_and_cursor_for_retry() -> TestResult {
+    let mut store = TokonomiStore::open_in_memory()?;
+    let mut cursor = SourceCursor {
+        source_path: "rollout.jsonl".into(),
+        ..Default::default()
+    };
+    store.commit_local_scan_batch(&cursor, &[make_event("seq:0", 10)?])?;
+    let reading =
+        tokonomi_store::PlanUsage::new(Tool::Codex, 300, 10, 100, 4200).ok_or("reading")?;
+    cursor.byte_offset = 100;
+    let repair = |events: &[UsageEvent], positions: &[Vec<String>]| {
+        store.repair_rollouts(
+            "s1",
+            std::slice::from_ref(&cursor),
+            events,
+            positions,
+            std::slice::from_ref(&reading),
+        )
+    };
+    assert!(!repair(&[], &[])?);
+    assert!(store.plan_usage(10)?.is_empty());
+    assert_eq!(
+        store
+            .get_source_cursor(&cursor.source_path)?
+            .ok_or("cursor")?
+            .byte_offset,
+        0
+    );
+    let recovered = make_event("recovered", 15)?;
+    let positions = [vec![recovered.event_id.clone()]];
+    assert!(repair(&[recovered], &positions)?);
+    assert_eq!(store.plan_usage(10)?[0].0.used_bps, 4200);
+    assert_eq!(store.get_source_cursor(&cursor.source_path)?, Some(cursor));
+    assert_eq!(store.list_sessions(None)?[0].tokens.total(), 15);
+    Ok(())
+}

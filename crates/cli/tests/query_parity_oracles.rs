@@ -240,6 +240,16 @@ async fn build_multi_machine_fixture() -> TestResult<MultiMachineFixture> {
     })?];
     state.store().ingest_events(&local_id, &local_events)?;
     state.store().ingest_events(&remote_id, &remote_events)?;
+    state
+        .store()
+        .record_plan_usage(&[tokonomi_store::PlanUsage::new(
+            Tool::Codex,
+            300,
+            now_us / 1_000_000 - 5,
+            now_us / 1_000_000 + 60,
+            4125,
+        )
+        .ok_or("sample")?])?;
 
     // Add indexed Trace chunks on the local session containing a transcript-only phrase.
     let raw_trace = concat!(
@@ -360,7 +370,7 @@ fn run_bin_json(home: &std::path::Path, args: &[&str]) -> TestResult<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
-// Covers: R-QRY-1 R-QRY-5 R-QRY-6 R-POL-11
+// Covers: R-QRY-1 R-QRY-5 R-QRY-6 R-POL-11 R-PLAN-8
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn query_cli_matches_dashboard_api_across_machines_and_enforces_scopes() -> TestResult {
     let fixture = build_multi_machine_fixture().await?;
@@ -656,6 +666,23 @@ async fn query_cli_matches_dashboard_api_across_machines_and_enforces_scopes() -
         ],
     )?;
     assert_eq!(cli_progress, dash_progress);
+    let dash = dashboard_get(&fixture, "/api/v1/plan-usage").await?;
+    let cli = run_bin_json(
+        cli_home.path(),
+        &[
+            "query",
+            "subscriptions",
+            "--hub",
+            &fixture.base_url,
+            "--token",
+            &fixture.analytics_token,
+            "--json",
+        ],
+    )?;
+    assert_eq!(cli["cycles"][0]["used_bps"], 4125);
+    for key in ["cycles", "claude_setup", "claude_seen", "claude_supplied"] {
+        assert_eq!(cli[key], dash[key]);
+    }
 
     let dash_integrations = dashboard_get(&fixture, "/api/v1/integrations").await?;
     let cli_integrations = run_bin_json(

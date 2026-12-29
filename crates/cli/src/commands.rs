@@ -1,7 +1,10 @@
 pub(crate) mod agent;
+pub(crate) mod claude_refresh;
 #[cfg(feature = "hub")]
 pub(crate) mod hub;
 pub(crate) mod local;
+pub(crate) mod plans;
 pub(crate) mod pricing;
 pub(crate) mod query;
 pub(crate) mod skill;
+pub(crate) mod statusline;

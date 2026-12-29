@@ -262,6 +262,25 @@ pub struct MachineProgress {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanCycle {
+    pub tool: Tool,
+    pub profile: i64,
+    pub minutes: i64,
+    pub observed: i64,
+    pub resets: i64,
+    pub used_bps: i64,
+    pub peak_bps: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanReport {
+    pub cycles: Vec<PlanCycle>,
+    pub claude_setup: String,
+    pub claude_seen: Option<i64>,
+    pub claude_supplied: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProgressResponse {
     pub machines: Vec<MachineProgress>,
 }

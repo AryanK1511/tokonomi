@@ -228,8 +228,19 @@ impl TokonomiStore {
         events: &[UsageEvent],
         allowed: impl Fn() -> bool,
     ) -> Result<u64, StoreError> {
+        self.commit_scan_with_limits(cursor, events, &[], allowed)
+    }
+
+    pub fn commit_scan_with_limits(
+        &mut self,
+        cursor: &SourceCursor,
+        events: &[UsageEvent],
+        limits: &[crate::PlanUsage],
+        allowed: impl Fn() -> bool,
+    ) -> Result<u64, StoreError> {
         let mut discarded = false;
         let result = self.conn()?.immediate_transaction(|conn| {
+            crate::limits::record(conn, limits)?;
             let inserted = upsert_events(conn, &self.local_machine_id, events)?;
             write_source_cursor(conn, cursor)?;
             if !allowed() {

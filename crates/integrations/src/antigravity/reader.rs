@@ -53,6 +53,7 @@ pub(crate) fn read(_: Tool, db_path: &Path, saved: Option<&SourceCursor>) -> Rea
         return Ok(None);
     }
     Ok(Some(Batch {
+        limits: Vec::new(),
         events: result.events,
         warnings: result.warnings,
         cursor,

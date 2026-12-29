@@ -11,7 +11,7 @@ use crate::filters::{
 use crate::transport::{CurlQueryTransport, HttpResponse, QueryTransport};
 use crate::types::{
     AttributionResponse, BillingReport, IntegrationsResponse, MachinesResponse, OverviewResponse,
-    ProgressResponse, SessionDetailResponse, SessionsResponse, TraceSessionResponse,
+    PlanReport, ProgressResponse, SessionDetailResponse, SessionsResponse, TraceSessionResponse,
 };
 
 pub struct HubQueryClient<T: QueryTransport = CurlQueryTransport> {
@@ -101,6 +101,10 @@ impl<T: QueryTransport> HubQueryClient<T> {
         let mut pairs = Vec::new();
         filter.append_query_pairs(&mut pairs);
         self.get_json("/api/v1/machines", &pairs)
+    }
+
+    pub fn subscriptions(&self) -> Result<PlanReport, QueryClientError> {
+        self.get_json("/api/v1/plan-usage", &[])
     }
 
     pub fn progress(&self) -> Result<ProgressResponse, QueryClientError> {

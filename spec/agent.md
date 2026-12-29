@@ -108,3 +108,8 @@ The authenticated heartbeat accepts an optional `integrations` array. Each entry
 - `R-AGNT-26` [golden]: When invoked as `tokonomi agent status`, the CLI shall report enrollment state (or the credentials error), the **Local Machine**'s **Tokonomi Store** queue counts (total, synced, unsynced), and watched versus missing source directories, as JSON when `--json` is passed.
 - `R-AGNT-27` [golden]: When invoked as `tokonomi agent resync`, the CLI shall reset sync state on the configured **Tokonomi Store** as specified in `R-LFT-20` and report the number of **Usage Event** rows reset.
 - `R-POL-9` [golden]: When `tokonomi agent run` receives `SIGTERM` or `SIGINT`, the **Agent** shall trigger its `ShutdownSignal`, stop the live filesystem watcher without error, exit with status `0`, and print its completed run summary.
+
+## Subscription readings
+
+- `R-PLAN-6` [golden, negative]: When upgrading Codex checkpoints that predate limit collection, the **Agent** shall backfill readings from eligible history including completed compressed segments. A failed or incomplete repair shall not advance the scan marker or publish partial readings. A retry shall commit readings with the repair under `R-STOR-40`.
+- `R-PLAN-7` [golden, negative]: While usage sync is enabled, the **Agent** shall upload pending readings only for the currently selected sharing profile of each allowed tool, only when the **Hub** advertises support and no project exclusions apply. Batches shall contain at most 100 readings, separate from events and corrections. A missing or mismatched acknowledgement shall leave the readings pending.

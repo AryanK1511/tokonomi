@@ -445,6 +445,17 @@ fn run_collector(
     } else {
         None
     };
+    // The database can become visible to a supervisor before the startup scan finishes.
+    let shutdown = match (shutdown, a.once) {
+        (Some(stop), _) => stop,
+        (None, true) => ShutdownSignal::new(),
+        (None, false) => {
+            let stop = ShutdownSignal::new();
+            stop.register_os_signals()
+                .map_err(|e| CliError::Args(e.to_string()))?;
+            stop
+        }
+    };
     let plan = plan_watch_directories(&env.sources);
     let mut ctx = AgentRunContext::new(&env, client, Box::new(std::thread::sleep))?;
 
@@ -463,15 +474,6 @@ fn run_collector(
         ));
     }
 
-    let shutdown = if let Some(stop) = shutdown {
-        stop
-    } else {
-        let shutdown = ShutdownSignal::new();
-        shutdown
-            .register_os_signals()
-            .map_err(|e| CliError::Args(e.to_string()))?;
-        shutdown
-    };
     if let Some(client) = &mut ctx.client {
         let active = ctx.collection.active.clone();
         client.follow_settings(move |remote| {

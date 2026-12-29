@@ -21,3 +21,26 @@ CREATE TABLE IF NOT EXISTS rate_history (
     card TEXT NOT NULL,
     PRIMARY KEY(model,observed)
 );
+CREATE TABLE IF NOT EXISTS plan_usage (
+    tool TEXT NOT NULL,
+    minutes INTEGER NOT NULL,
+    resets INTEGER NOT NULL,
+    observed INTEGER NOT NULL,
+    used_bps INTEGER NOT NULL,
+    profile INTEGER NOT NULL DEFAULT 0,
+    pending INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(tool, profile, minutes, resets, observed)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS plan_queue ON plan_usage(observed) WHERE pending=1;
+CREATE TABLE IF NOT EXISTS plan_profiles (
+    tool TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    profile INTEGER NOT NULL,
+    share INTEGER NOT NULL,
+    PRIMARY KEY(tool, since)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS status_line (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    seen INTEGER NOT NULL,
+    supplied INTEGER NOT NULL
+);

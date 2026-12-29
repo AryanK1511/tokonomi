@@ -25,6 +25,8 @@ pub struct CodexCheckpoint {
     pub forked_from_id: Option<String>,
     #[serde(default)]
     pub identity_version: u8,
+    #[serde(default)]
+    pub limits_scanned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub session_id: Option<String>,
@@ -104,8 +106,18 @@ fn parse_usage_snapshot(val: &Value) -> CodexTotalSnapshot {
 pub fn parse_codex_bytes(
     bytes: &[u8],
     start_offset: u64,
-    mut checkpoint: CodexCheckpoint,
+    checkpoint: CodexCheckpoint,
 ) -> ParseOutput<CodexCheckpoint> {
+    parse_with_limits(bytes, start_offset, checkpoint, &mut Vec::new())
+}
+
+pub(super) fn parse_with_limits(
+    bytes: &[u8],
+    start_offset: u64,
+    mut checkpoint: CodexCheckpoint,
+    limits: &mut Vec<tokonomi_store::PlanUsage>,
+) -> ParseOutput<CodexCheckpoint> {
+    checkpoint.limits_scanned = true;
     checkpoint.identity_version = 2;
     let start = usize::try_from(start_offset)
         .unwrap_or(bytes.len())
@@ -198,6 +210,23 @@ pub fn parse_codex_bytes(
             "event_msg" => {
                 if payload.get("type").and_then(Value::as_str) != Some("token_count") {
                     continue;
+                }
+                if let Some(rate) = payload.get("rate_limits")
+                    && (rate["limit_id"].is_null() || rate["limit_id"] == "codex")
+                    && let Some(time) = value["timestamp"]
+                        .as_str()
+                        .and_then(|s| s.parse::<Timestamp>().ok())
+                {
+                    limits.extend(["primary", "secondary"].into_iter().filter_map(|key| {
+                        let w = &rate[key];
+                        tokonomi_store::PlanUsage::new(
+                            Tool::Codex,
+                            w["window_minutes"].as_i64()?,
+                            time.as_second(),
+                            w["resets_at"].as_i64()?,
+                            crate::sources::usage::basis_points(&w["used_percent"])?,
+                        )
+                    }));
                 }
                 let Some(info) = payload.get("info").filter(|v| v.is_object()) else {
                     continue;
@@ -326,6 +355,19 @@ pub fn parse_codex_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_without_tokens_ignore_other_buckets_and_partial_lines() {
+        let line = r#"{"timestamp":"2026-01-01T00:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"window_minutes":300,"used_percent":33.5,"resets_at":1767229200}}}}"#;
+        let other = line.replace("codex", "review");
+        let input = format!("{line}\n{other}\n{line}");
+        let mut limits = Vec::new();
+        let result =
+            parse_with_limits(input.as_bytes(), 0, CodexCheckpoint::default(), &mut limits);
+        assert!(result.events.is_empty());
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].used_bps, 3350);
+    }
 
     #[test]
     fn null_subagent_source_is_not_a_subagent() {

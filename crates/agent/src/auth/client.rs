@@ -270,6 +270,7 @@ pub struct HubClient {
     transport: Box<dyn HubTransport>,
     stopped: Arc<AtomicBool>,
     title_support: Arc<AtomicBool>,
+    plan_support: Arc<AtomicBool>,
     policy: Arc<Mutex<Option<CollectionPolicy>>>,
 }
 
@@ -295,6 +296,7 @@ impl HubClient {
             live_filter: None,
             stopped: Default::default(),
             title_support: Default::default(),
+            plan_support: Default::default(),
             policy: Default::default(),
         })
     }
@@ -307,6 +309,7 @@ impl HubClient {
             live_filter: self.live_filter.clone(),
             stopped: self.stopped.clone(),
             title_support: self.title_support.clone(),
+            plan_support: self.plan_support.clone(),
             policy: self.policy.clone(),
         }
     }
@@ -337,6 +340,10 @@ impl HubClient {
         if let Ok(mut current) = self.policy.lock() {
             *current = None;
         }
+    }
+
+    pub fn supports_plans(&self) -> bool {
+        self.plan_support.load(Ordering::Acquire)
     }
 
     pub fn supports_titles(&self) -> bool {
@@ -422,6 +429,10 @@ impl HubClient {
                 decoded.tools = tokonomi_integrations::registry::Registry::builtin().tools();
             }
             if endpoint == AgentEndpoint::Heartbeat {
+                self.plan_support.store(
+                    response.status == 200 && capabilities["plan_usage"] == true,
+                    Ordering::Release,
+                );
                 self.title_support.store(
                     response.status == 200 && capabilities["session_titles"] == true,
                     Ordering::Release,

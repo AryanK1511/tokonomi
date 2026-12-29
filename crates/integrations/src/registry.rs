@@ -280,10 +280,17 @@ impl Registry {
         } else {
             None
         };
-        if snapshot.is_some() && saved.is_some_and(|c| c.file_id == snapshot) {
-            return Ok(None);
-        }
-        let saved = saved.filter(|_| snapshot.is_none());
+        let saved = match (snapshot.as_ref(), saved) {
+            (Some(id), Some(cursor)) if cursor.file_id.as_ref() == Some(id) => {
+                // Keep the completed cursor so the Codex reader imports only missing limits.
+                if tool != Tool::Codex || !tools::codex::reader::needs_limits(cursor) {
+                    return Ok(None);
+                }
+                Some(cursor)
+            }
+            (Some(_), _) => None,
+            (None, saved) => saved,
+        };
         let batch = if let Some(m) = builtin(tool) {
             (m.read)(tool, file, saved)
         } else {
