@@ -6,4 +6,5 @@ pub(crate) mod local;
 pub(crate) mod plans;
 pub(crate) mod pricing;
 pub(crate) mod query;
+pub(crate) mod skill;
 pub(crate) mod statusline;

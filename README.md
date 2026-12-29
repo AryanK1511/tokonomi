@@ -136,6 +136,20 @@ Confirm the machine appears under **Machines** on the Hub. To keep syncing, leav
 tokonomi agent run
 ```
 
+## Ask a coding agent about usage
+
+Install the [Tokonomi skill](crates/cli/src/skills/tokonomi/SKILL.md) once for your user. Choose Codex, Claude Code or Cursor at the prompt, or pass tool names directly.
+
+```sh
+tokonomi skill install
+```
+
+For example, `tokonomi skill install codex claude` installs for both tools across projects. The installer works offline and leaves existing skills and project files untouched. Restart your coding tool if needed, then ask "Which model used the most tokens on this machine last month?"
+
+The skill uses your configured read-only Hub connection for questions like “Which projects drove last week's spike across my machines?” It uses stored local data for questions about this machine or when the Hub is unavailable and local data is sufficient. It labels the scope of each answer.
+
+Run `tokonomi query --help` for Hub reports or `tokonomi local --help` for local examples and JSON fields.
+
 ## Contributing
 
 See the [contributing guide](CONTRIBUTING.md) to run Tokonomi from source, report a bug or open a pull request. Please follow our [code of conduct](CODE_OF_CONDUCT.md).

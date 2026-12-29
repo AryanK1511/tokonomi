@@ -88,6 +88,9 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
         _ => return None,
     };
     let usage: &[&str] = match command {
+        "skill" if path.is_empty() || matches!(path, [cmd] if cmd == "install") => {
+            return Some(crate::commands::skill::HELP.into());
+        }
         "agent" => &[
             "enroll <hub_url> <join_token> [--allow-insecure-http] [--force] [--hostname <name>]",
             "run [--once] [--config <path>] [--credentials <path>] [--allow-insecure-http]",
@@ -127,9 +130,7 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "traces --search <text> [activity filters] [--measure <tokens|cost>] [--bucket-start-us <us>] [--limit <N>] [--offset <N>] [--json]",
             "traces <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
         ],
-        "local" if path.is_empty() => &[
-            "[--config <path>] [--no-scan] [--json [--top <N>]] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]\n  --top N  Return compact JSON with the N largest groups by tokens and full totals.",
-        ],
+        "local" if path.is_empty() => return Some(crate::commands::local::HELP.into()),
         "integrations" => &[
             "claude enable-usage [--chain] [--config <path>]",
             "claude refresh [--config <path>]  Send one short Haiku request using your subscription",
@@ -169,7 +170,7 @@ where
 
     let Some(subcommand) = strings.get(1).map(String::as_str) else {
         return Err(CliError::Args(
-            "missing subcommand (expected `local`, `query`, `agent`, `pricing`, or `hub`)"
+            "missing subcommand (expected `local`, `skill`, `query`, `agent`, `pricing`, or `hub`)"
                 .to_owned(),
         ));
     };
@@ -186,6 +187,7 @@ where
 
     match subcommand {
         "--version" | "upgrade" | "uninstall" => crate::release::maintenance(subcommand, rest).map_err(CliError::Args),
+        "skill" => crate::commands::skill::run_skill(rest),
         "local" => crate::commands::local::run_local(&strings[2..], cache_dir, fetcher, now),
         "query" => crate::commands::query::run_query(&strings[2..]),
         "integrations" => crate::commands::plans::run(rest, now),
@@ -195,11 +197,11 @@ where
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  integrations  Manage Claude Code plan tracking and account profiles\n  claude-statusline  Record Claude Code plan usage from status line JSON on stdin\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `subscriptions`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
+            "Usage: tokonomi <local|skill|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  integrations  Manage Claude Code plan tracking and account profiles\n  claude-statusline  Record Claude Code plan usage from status line JSON on stdin\n  skill install  Install the reporting skill for coding tools (see tokonomi skill --help)\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `subscriptions`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
-            "unknown subcommand `{other}` (expected `local`, `query`, `agent`, `pricing`, or `hub`)"
+            "unknown subcommand `{other}` (expected `local`, `skill`, `query`, `agent`, `pricing`, or `hub`)"
         ))),
     }
 }
@@ -288,6 +290,9 @@ mod tests {
                 assert!(help.starts_with(&format!("Usage: tokonomi {cmd} ")));
                 assert!(help.contains(example));
             }
+            let skill = run_cli(["tokonomi", "skill", flag])?;
+            assert_eq!(skill, run_cli(["tokonomi", "skill", "install", flag])?);
+            assert!(run_cli(["tokonomi", "skill", "unknown", flag]).is_err());
             let run = run_cli(["tokonomi", "agent", "run", flag])?;
             assert!(run.contains("agent run [--once]") && !run.contains("status"));
             #[cfg(feature = "hub")]
