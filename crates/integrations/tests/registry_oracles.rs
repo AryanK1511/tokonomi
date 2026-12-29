@@ -459,5 +459,17 @@ fn completed_codex_archive_backfills_limits_once_without_replaying_usage() -> Re
             .read(Tool::Codex, &path, Some(&backfill.cursor))?
             .is_none()
     );
+
+    let replacement = log.replace("41.25", "55").replace("00:00:00Z", "00:01:00Z");
+    fs::remove_file(&path)?;
+    fs::write(
+        &path,
+        tokonomi_core::trace::encode_chunk(replacement.as_bytes())?.compressed,
+    )?;
+    let updated = registry
+        .read(Tool::Codex, &path, Some(&backfill.cursor))?
+        .ok_or("replacement archive skipped")?;
+    assert_eq!(updated.events.len(), 1);
+    assert_eq!(updated.limits[0].used_bps, 5500);
     Ok(())
 }
