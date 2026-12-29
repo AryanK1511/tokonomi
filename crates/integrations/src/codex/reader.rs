@@ -4,13 +4,18 @@ use std::path::Path;
 use tokonomi_core::model::Tool;
 use tokonomi_store::SourceCursor;
 
+pub(crate) fn needs_limits(cursor: &SourceCursor) -> bool {
+    cursor
+        .checkpoint_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<CodexCheckpoint>(s).ok())
+        .is_some_and(|c| !c.limits_scanned)
+}
+
 pub(crate) fn read(_: Tool, path: &Path, saved: Option<&SourceCursor>) -> ReadResult {
     // Read pre-upgrade history once. Keep the token cursor so old events aren't re-enqueued.
     let mut limits = Vec::new();
-    let backfill = saved
-        .and_then(|c| c.checkpoint_json.as_deref())
-        .and_then(|s| serde_json::from_str::<CodexCheckpoint>(s).ok())
-        .is_some_and(|c| !c.limits_scanned);
+    let backfill = saved.is_some_and(needs_limits);
     if backfill && let Some((_, bytes)) = tail(path, None)? {
         parse_with_limits(&bytes, 0, CodexCheckpoint::default(), &mut limits);
     }
