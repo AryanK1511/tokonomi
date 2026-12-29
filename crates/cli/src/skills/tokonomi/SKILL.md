@@ -1,6 +1,6 @@
 ---
 name: tokonomi
-description: Use the Tokonomi CLI to explain AI coding usage spikes, compare projects, machines, tools, models and subagents, and distinguish estimated costs from reported charges. Supports a configured Hub and local reports.
+description: Use the Tokonomi CLI to check Codex and Claude Code subscription limits, explain AI coding usage spikes, compare projects, machines, tools, models and subagents, and distinguish estimated costs from reported charges. Supports a configured Hub and local reports.
 ---
 
 ## Choose the scope
@@ -18,6 +18,12 @@ For example, to find the busiest day in the last week and identify the projects 
 3. Narrow `tokonomi query sessions` to the same period and project key if the user asks which sessions contributed. Use `tokonomi query billing` for pricing coverage and reported charges.
 
 Keep filters and time zone consistent. Check `tokonomi query --help` for supported options. When `truncated` is true, advance `--offset` by the returned row count until complete before ranking. Count the report totals once across pages.
+
+## Check subscription limits
+
+Use `tokonomi query subscriptions --json` to read saved Hub readings. Never run `tokonomi integrations claude refresh` for a report. It sends a request that consumes plan allowance. Local token counts cannot tell you how much allowance remains.
+
+For each tool, profile and window (300 or 10080 minutes), take the latest observation. Compare `resets` with the current Unix time in seconds. If the window expired or has no reading, say the current value is unavailable. Divide `used_bps` by 100 for percent used and subtract that result from 100 for percent remaining. Report the reset time. Use `peak_bps` for historical peaks only. Never sum percentages across machines or profiles.
 
 ## Report local activity
 
