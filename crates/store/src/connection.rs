@@ -137,7 +137,16 @@ fn migrate(
         conn.run_pending_migrations(source)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
         conn.batch_execute(include_str!("titles.sql"))?;
-        conn.batch_execute(include_str!("calculations.sql"))?;
+        if !text_column(conn, "SELECT name AS value FROM pragma_table_info('plan_usage') WHERE name='used_bps'")?.is_empty()
+            && text_column(conn, "SELECT name AS value FROM pragma_table_info('plan_usage') WHERE name='profile'")?.is_empty() {
+            conn.batch_execute("ALTER TABLE plan_usage RENAME TO unscoped_plan_usage;")?;
+            conn.batch_execute(include_str!("calculations.sql"))?;
+            conn.batch_execute("INSERT INTO plan_usage(tool,minutes,resets,observed,used_bps)
+                SELECT tool,minutes,resets,observed,used_bps FROM unscoped_plan_usage;
+                DROP TABLE unscoped_plan_usage;")?;
+        } else {
+            conn.batch_execute(include_str!("calculations.sql"))?;
+        }
         conn.batch_execute(include_str!("identity.sql"))?;
         if text_column(
             conn,

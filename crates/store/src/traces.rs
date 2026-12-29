@@ -440,6 +440,7 @@ impl TokonomiStore {
             )
             .bind::<diesel::sql_types::Text, _>(&self.local_machine_id)
             .execute(conn)?;
+            diesel::sql_query("UPDATE plan_usage SET pending=1 WHERE pending=2").execute(conn)?;
             Ok(ResyncReport {
                 events_reset: u64::try_from(events).unwrap_or(u64::MAX),
                 chunks_reset: u64::try_from(chunks).unwrap_or(u64::MAX),

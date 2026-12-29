@@ -122,6 +122,7 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
             "session <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
             "machines [activity filters] [--limit <N>] [--offset <N>] [--json]",
             "progress [--json]",
+            "subscriptions [--limit <N>] [--offset <N>] [--json]",
             "integrations [--limit <N>] [--offset <N>] [--json]",
             "traces --search <text> [activity filters] [--measure <tokens|cost>] [--bucket-start-us <us>] [--limit <N>] [--offset <N>] [--json]",
             "traces <machine_id> <session_id> [--tool <id>] [--limit <N>] [--offset <N>] [--json]",
@@ -129,6 +130,14 @@ fn command_help(command: &str, args: &[String]) -> Option<String> {
         "local" if path.is_empty() => &[
             "[--config <path>] [--no-scan] [--json [--top <N>]] [--by <tool|model|subagent|day>]\n  [--since <date>] [--until <date>] [--month <YYYY-MM>] [--tool <id>] [--model <name>]\n  [--subagents-only | --exclude-subagents]\n  --top N  Return compact JSON with the N largest groups by tokens and full totals.",
         ],
+        "integrations" => &[
+            "claude enable-usage [--chain] [--config <path>]",
+            "claude refresh [--config <path>]  Send one short Haiku request using your subscription",
+            "claude disable-usage",
+            "claude status",
+            "profile <claude_code|codex> <0-99> [--sync] [--config <path>]",
+        ],
+        "claude-statusline" => &["[--forward] [--config <path>]"],
         "pricing" => &["update"],
         _ => return None,
     };
@@ -179,12 +188,14 @@ where
         "--version" | "upgrade" | "uninstall" => crate::release::maintenance(subcommand, rest).map_err(CliError::Args),
         "local" => crate::commands::local::run_local(&strings[2..], cache_dir, fetcher, now),
         "query" => crate::commands::query::run_query(&strings[2..]),
+        "integrations" => crate::commands::plans::run(rest, now),
+        "claude-statusline" => crate::commands::statusline::record(rest, now),
         "agent" => crate::commands::agent::run_agent(&strings[2..]),
         "pricing" => crate::commands::pricing::run_pricing(&strings[2..], cache_dir, fetcher, now),
         #[cfg(feature = "hub")]
         "hub" => crate::commands::hub::run_hub(&strings[2..]),
         "-h" | "--help" | "help" => Ok(
-            "Usage: tokonomi <local|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
+            "Usage: tokonomi <local|query|agent|pricing|hub> [OPTIONS]\n\nCommands:\n  --version  Show the installed version and source commit\n  upgrade [stable|rc|<label>]  Upgrade this installation\n  uninstall [--purge]  Remove this installation, optionally deleting local data\n  local      Scan local tool logs and display usage and reported charges\n  integrations  Manage Claude Code plan tracking and account profiles\n  claude-statusline  Record Claude Code plan usage from status line JSON on stdin\n  query      Query a local or remote Hub read-only (`overview`, `usage`, `projects`, `billing`, `sessions`, `session`, `machines`, `progress`, `subscriptions`, `integrations`, `traces`, `auth`)\n  agent      Collect usage and sync it to a Hub (`agent enroll <hub_url> <join_token>`, `agent run`, `agent status`, `agent resync`, `agent install-service`)\n  pricing    Manage pricing catalogs (`tokonomi pricing update`)\n  hub        Manage the Hub (`hub serve [--no-scan]`, `hub setup-code`, `hub reset-password`, `hub token create`, `hub query-token`, `hub machine list`, `hub machine revoke <id>`, `hub traces reindex`, `hub traces delete`, `hub install-service [--no-scan]`)\n"
                 .to_owned(),
         ),
         other => Err(CliError::Args(format!(
@@ -315,5 +326,17 @@ mod tests {
         assert_eq!(run_cli(["tokonomi", "agent"])?, help);
         assert_eq!(run_cli(["tokonomi", "agent", "--once"])?, help);
         Ok(())
+    }
+}
+
+#[test]
+fn plan_commands_have_discoverable_help() {
+    for (cmd, expected) in [
+        ("integrations", "claude refresh"),
+        ("claude-statusline", "--forward"),
+    ] {
+        assert!(
+            command_help(cmd, &["--help".into()]).is_some_and(|usage| usage.contains(expected))
+        );
     }
 }

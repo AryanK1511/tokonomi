@@ -27,6 +27,12 @@ pub(crate) fn provider_id(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub(crate) fn basis_points(value: &Value) -> Option<i64> {
+    let raw = value.as_number()?.to_string();
+    let scaled = tokonomi_core::pricing::parse_decimal_to_scaled_u64(&raw, 2)?;
+    i64::try_from(scaled).ok()
+}
+
 pub(crate) fn count(value: &Value) -> Option<u64> {
     u64::try_from(value.as_i64()?).ok()
 }

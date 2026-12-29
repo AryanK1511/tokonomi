@@ -190,7 +190,7 @@ fn query_tokens_persist_only_digests_and_support_listing_and_revocation() -> Tes
     Ok(())
 }
 
-// Covers: R-QRY-2
+// Covers: R-QRY-2 R-PLAN-8
 #[tokio::test]
 async fn query_tokens_enforce_read_only_route_matrix_and_revocation() -> TestResult {
     let (_dir, state, local_id) = setup_hub()?;
@@ -212,6 +212,7 @@ async fn query_tokens_enforce_read_only_route_matrix_and_revocation() -> TestRes
         session_detail.as_str(),
         "/api/v1/machines",
         "/api/v1/progress",
+        "/api/v1/plan-usage",
         "/api/v1/integrations",
     ] {
         for tok in [&analytics.token, &traces.token] {
@@ -233,6 +234,7 @@ async fn query_tokens_enforce_read_only_route_matrix_and_revocation() -> TestRes
     let delete_machine = format!("/api/v1/machines/{local_id}");
     for (method, path) in [
         ("HEAD", "/api/v1/overview"),
+        ("POST", "/api/v1/plan-usage/claude"),
         ("GET", "/api/v1/auth/status"),
         ("POST", "/api/v1/auth/login"),
         ("POST", "/api/v1/auth/setup"),

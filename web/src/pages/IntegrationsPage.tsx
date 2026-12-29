@@ -1,3 +1,4 @@
+import { ClaudeSetup } from "@/components/integrations/ClaudeSetup";
 import { LoadingRows } from "@/components/ui/Loading";
 import { Plus, Search, Settings2 } from "lucide-react";
 import { useState } from "react";
@@ -184,6 +185,7 @@ export function IntegrationsPage({ locked = false }: { locked?: boolean }) {
                   }
                 />
               ))}
+              {item.id === "claude_code" && <ClaudeSetup />}
               {!item.machines.length && <span className="text-xs">Historical usage only</span>}
             </div>
             {item.editable ? (

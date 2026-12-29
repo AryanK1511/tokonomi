@@ -35,6 +35,7 @@ it("uses the local brand typefaces and preserves filters across activity destina
   expect(nav.getAllByRole("link").map((link) => link.textContent?.trim())).toEqual([
     "Overview",
     "Analytics",
+    "Subscriptions",
     "Sessions",
     "Projects",
     "Machines",

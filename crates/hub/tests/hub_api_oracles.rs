@@ -1708,3 +1708,97 @@ mod calculations;
 
 #[path = "contracts/titles.rs"]
 mod titles;
+
+// Covers: R-PLAN-9
+#[tokio::test]
+async fn plan_ingest_checks_entire_batch_before_acknowledging() -> TestResult {
+    let hub = ApiHarness::new(None)?;
+    let (_, secret) = hub.enroll_with_meta("laptop", None, None, None).await?;
+    let headers = [("authorization", format!("Bearer {secret}"))];
+    let now = T0 / 1_000_000;
+    let row = json!({"tool":"codex","profile":99,"observed":now,"resets":now+300,"minutes":300,"used_bps":4150});
+    let path = "/api/v1/agent/ingest";
+    for (key, bad) in [
+        ("profile", json!(0)),
+        ("profile", json!(100)),
+        ("observed", json!(now + 61)),
+        ("minutes", json!(60)),
+        ("tool", json!("antigravity")),
+        ("used_bps", json!(10001)),
+    ] {
+        let mut invalid = row.clone();
+        invalid[key] = bad;
+        let (status, _, _) = hub
+            .json_req("POST", path, &headers, Some(json!({"plans":[row,invalid]})))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+    }
+    let event = event_json(
+        Tool::Codex,
+        "s1",
+        "k1",
+        "gpt-5",
+        T0,
+        1,
+        1,
+        None,
+        None,
+        false,
+    )?;
+    let (status, _, _) = hub
+        .json_req(
+            "POST",
+            path,
+            &headers,
+            Some(json!({"plans":[row],"events":[event]})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for n in [101, 100] {
+        let (status, _, body) = hub
+            .json_req(
+                "POST",
+                path,
+                &headers,
+                Some(json!({"plans":vec![row.clone();n]})),
+            )
+            .await?;
+        if n == 101 {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(hub.state.store().plan_usage(now)?.is_empty());
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["plans_saved"], 100);
+            assert_eq!(hub.state.store().plan_usage(now)?.len(), 1);
+        }
+    }
+    Ok(())
+}
+
+// Covers: R-PLAN-9
+#[tokio::test]
+async fn policy_denied_windows_are_neither_saved_nor_acknowledged() -> TestResult {
+    let now = T0 / 1_000_000;
+    for (tools, excluded) in [
+        (json!(["claude_code"]), json!([])),
+        (json!(["codex"]), json!(["private"])),
+    ] {
+        let hub = ApiHarness::new(Some(
+            json!({"logging":{"tools":tools,"exclude_projects":excluded,"traces":false,"exclude_trace_projects":[]}}),
+        ))?;
+        let (_, secret) = hub.enroll_with_meta("laptop", None, None, None).await?;
+        let row = json!({"tool":"codex","profile":1,"observed":now,"resets":now+300,"minutes":300,"used_bps":4150});
+        let (status, _, body) = hub
+            .json_req(
+                "POST",
+                "/api/v1/agent/ingest",
+                &[("authorization", format!("Bearer {secret}"))],
+                Some(json!({"plans":[row]})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("plans_saved").is_none());
+        assert!(hub.state.store().plan_usage(now)?.is_empty());
+    }
+    Ok(())
+}

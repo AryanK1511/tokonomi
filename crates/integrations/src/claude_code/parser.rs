@@ -11,6 +11,22 @@ use tokonomi_core::model::{
     normalize_event,
 };
 
+pub fn status_limits(value: &serde_json::Value, observed: i64) -> Vec<tokonomi_store::PlanUsage> {
+    [("five_hour", 300), ("seven_day", 10080)]
+        .into_iter()
+        .filter_map(|(key, minutes)| {
+            let w = &value["rate_limits"][key];
+            tokonomi_store::PlanUsage::new(
+                Tool::ClaudeCode,
+                minutes,
+                observed,
+                w["resets_at"].as_i64()?,
+                crate::sources::usage::basis_points(&w["used_percentage"])?,
+            )
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ClaudeParseContext {
     pub path_is_subagent: bool,

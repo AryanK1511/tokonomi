@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   CircleHelp,
+  Gauge,
   CircleUserRound,
   Cpu,
   FolderGit2,
@@ -24,6 +25,7 @@ import "./layout.css";
 const destinations = [
   ["/", "Overview", Activity],
   ["/analytics", "Analytics", BarChart3],
+  ["/subscriptions", "Subscriptions", Gauge],
   ["/sessions", "Sessions", SquareTerminal],
   ["/projects", "Projects", FolderGit2],
   ["/machines", "Machines", Cpu],
@@ -211,7 +213,7 @@ export function AppShell({ stream, children }: { stream: HubStreamState; childre
           >
             {statusText[stream.status]}
           </div>
-          {page && page !== "Settings" && <ActivityHeader title={page} />}
+          {page && page !== "Settings" && page !== "Subscriptions" && <ActivityHeader title={page} />}
           {children}
         </div>
       </main>

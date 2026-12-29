@@ -3,7 +3,9 @@
 
 mod connection;
 mod credit;
+mod limits;
 mod prices;
+pub use limits::PlanUsage;
 mod repair;
 pub use credit::Credits;
 pub use repair::{Correction, PendingRepair};
