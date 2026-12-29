@@ -180,6 +180,11 @@ jobs:
             echo 'No mutations in this PR.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # download-artifact extracts a single matching artifact directly into the workspace.
+          if [[ -f outcomes.json ]]; then
+            mkdir mutants-0
+            mv outcomes.json mutants-0/
+          fi
           jq -nr --argjson expected "$EXPECTED" '
             def row($label):
               "| \($label) | \(join(" | ")) |";
