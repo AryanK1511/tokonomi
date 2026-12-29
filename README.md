@@ -136,7 +136,9 @@ tokonomi skill install
 
 For example, `tokonomi skill install codex claude` installs for both tools across projects. The installer works offline and leaves existing skills and project files untouched. Restart your coding tool if needed, then ask "Which model used the most tokens on this machine last month?"
 
-Run `tokonomi local --help` for report examples and JSON fields.
+The skill uses your configured read-only Hub connection for questions like “Which projects drove last week's spike across my machines?” It uses stored local data for questions about this machine or when the Hub is unavailable and local data is sufficient. It labels the scope of each answer.
+
+Run `tokonomi query --help` for Hub reports or `tokonomi local --help` for local examples and JSON fields.
 
 ## Contributing
 

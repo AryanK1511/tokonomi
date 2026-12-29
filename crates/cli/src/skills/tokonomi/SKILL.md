@@ -1,14 +1,30 @@
 ---
 name: tokonomi
-description: Answer questions about local AI coding token usage, model or tool comparisons, subagent activity, usage spikes and estimated costs or reported charges using the Tokonomi CLI.
+description: Use the Tokonomi CLI to explain AI coding usage spikes, compare projects, machines, tools, models and subagents, and distinguish estimated costs from reported charges. Supports a configured Hub and local reports.
 ---
 
-Run `tokonomi local --help` to check the installed options. If the CLI is missing, offer the [setup guide](https://tokonomi.sh/docs). The `agent` command manages sync to a Hub.
+## Choose the scope
 
-Start with `tokonomi local --no-scan --json`. Add the requested date range and group by day to locate a spike, then by tool or model to compare contributors. For a local calendar day, use explicit timestamps with the correct offsets for both boundaries. Use the report's time zone for month filters.
+For a question about this machine only, go straight to the local report. Otherwise try the relevant read-only `tokonomi query` command with `--json`. Let the CLI resolve its existing Hub connection. Never inspect or print credentials, change settings, issue tokens or retrieve traces for usage reports.
 
-Report the machine-local scope and period. The working directory does not scope reports to a project. If no events matched, say so. Only omit `--no-scan` when the user authorizes refreshing from configured logs.
+Parse stdout only on success. An empty Hub result means no matches. If the Hub is unconfigured or unavailable, explain why and use a **local-only** report when it can answer the question. If the user needs other machines, a specific Hub project or a Hub-only metric, explain the gap instead of substituting local totals. Report access denials without retrying with different credentials. Correct invalid arguments using CLI help. If the CLI is missing, offer the [setup guide](https://tokonomi.sh/docs).
 
-For the largest groups by token count, add `--top N` to the JSON report. Totals still include omitted groups. Use the full report when ranking by cost.
+## Investigate a Hub spike
 
-Parse stdout only on success. Rank rows by the requested metric, using integer nanodollars for estimated cost. Flag missing prices and fallback estimates. Keep tool-reported charges separate from API estimates. Return aggregates and leave logs, traces, credentials and Hub settings alone.
+For example, to find the busiest day in the last week and identify the projects responsible:
+
+1. Run `tokonomi query usage --by day --range 7d --json`. Rank the rows by the requested metric.
+2. For the peak day, run `tokonomi query usage --by project --since YYYY-MM-DD --until YYYY-MM-DD --json` with both dates set to that day in the reporting time zone. Use `--by machine`, `--by tool` or `--by model` for other comparisons.
+3. Narrow `tokonomi query sessions` to the same period and project key if the user asks which sessions contributed. Use `tokonomi query billing` for pricing coverage and reported charges.
+
+Keep filters and time zone consistent. Check `tokonomi query --help` for supported options. When `truncated` is true, advance `--offset` by the returned row count until complete before ranking. Count the report totals once across pages.
+
+## Report local activity
+
+Check `tokonomi local --help`, then use `tokonomi local --no-scan --json` with the requested dates and grouping. This covers stored events across projects on this machine, regardless of the working directory. The CLI can initialize storage and refresh pricing even with `--no-scan`. Only rescan configured logs with permission. Date-only bounds include both UTC dates. Use explicit timestamps with the correct offsets for a local calendar day.
+
+Group with `--by day`, `--by tool`, `--by model` or `--by subagent`. Use `--top N` for the largest token groups. Totals still include omitted groups. Use the full breakdown for cost rankings.
+
+## Explain the result
+
+State the scope, period and time zone. Rank estimated costs using integer nanodollars. Flag missing prices, partial totals and fallback estimates. Keep reported charges separate from API-equivalent value. Distinguish no matches from zero usage.
